@@ -19,7 +19,6 @@
 // --------------------------------------------------------------------------------
 class AppDomain;
 class DomainAssembly;
-class DomainModule;
 class Assembly;
 class Module;
 class DynamicMethodTable;
@@ -261,14 +260,6 @@ class DomainFile
     Module* GetLoadedModule();
     Module* GetModule();
 
-#ifdef FEATURE_PREJIT
-    BOOL IsZapRequired(); // Are we absolutely required to use a native image?
-#endif
-    // The format string is intentionally unicode to avoid globalization bugs
-#ifdef FEATURE_PREJIT
-    void ExternalLog(DWORD level, const WCHAR *fmt, ...);
-    void ExternalLog(DWORD level, const char *msg);
-#endif
 #ifdef DACCESS_COMPILE
     virtual void EnumMemoryRegions(CLRDataEnumMemoryFlags flags);
 #endif
@@ -311,20 +302,6 @@ class DomainFile
 
     // This should be used to permanently set the load to fail. Do not use with transient conditions
     void SetError(Exception *ex);
-
-#ifdef FEATURE_PREJIT
-
-#ifndef DACCESS_COMPILE
-    virtual void FindNativeImage() = 0;
-#endif
-    void VerifyNativeImageDependencies(bool verifyOnly = FALSE);
-
-    // Are we absolutely required to use a native image?
-    void CheckZapRequired();
-
-    void ClearNativeImageStress();
-
-#endif // FEATURE_PREJIT
 
     void SetProfilerNotified() { LIMITED_METHOD_CONTRACT; m_notifyflags|= PROFILER_NOTIFIED; }
     void SetDebuggerNotified() { LIMITED_METHOD_CONTRACT; m_notifyflags|=DEBUGGER_NOTIFIED; }
@@ -409,14 +386,6 @@ class DomainFile
             m_pError->ConvertToHResult();
     };
 
-#ifdef FEATURE_PREJIT
-    // Lock-free enumeration of DomainFiles in an AppDomain.
-public:
-    DomainFile *FindNextDomainFileWithNativeImage();
-private:
-    void InsertIntoDomainFileWithNativeImageList();
-#endif // FEATURE_PREJIT
-
     DWORD                    m_notifyflags;
     BOOL                        m_loading;
     // m_pDynamicMethodTable is used by the light code generation to allow method
@@ -430,12 +399,6 @@ private:
     // See Dev11 bug 358184 for more details
 public:
     DWORD m_dwReasonForRejectingNativeImage; // See code:g_dwLoaderReasonForNotSharing in Assembly.cpp for a similar variable.
-private:
-
-#ifdef FEATURE_PREJIT
-    // This value is to allow lock-free enumeration of all native images in an AppDomain
-    Volatile<DomainFile *> m_pNextDomainFileWithNativeImage;
-#endif
 };
 
 // These will sometimes result in a crash with error code 0x80131506 COR_E_EXECUTIONENGINE
@@ -492,9 +455,6 @@ public:
         LIMITED_METHOD_CONTRACT;
         return m_pLoaderAllocator;
     }
-
-    // Finds only loaded hmods
-    DomainFile *FindIJWModule(HMODULE hMod);
 
     void SetAssembly(Assembly* pAssembly);
 
@@ -601,26 +561,6 @@ public:
         return ModuleIterator::Create(this, moduleIterationOption);
     }
 
-    DomainFile *LookupDomainFile(DWORD index)
-    {
-        WRAPPER_NO_CONTRACT;
-        if (index >= m_Modules.GetCount())
-            return NULL;
-        else
-            return dac_cast<PTR_DomainFile>(m_Modules.Get(index));
-    }
-
-    Module *LookupModule(DWORD index)
-    {
-        WRAPPER_NO_CONTRACT;
-        DomainFile *pModule = LookupDomainFile(index);
-        if (pModule == NULL)
-            return NULL;
-        else
-            return pModule->GetModule();
-    }
-
-
     // ------------------------------------------------------------
     // Resource access
     // ------------------------------------------------------------
@@ -629,18 +569,6 @@ public:
                      PBYTE *pbInMemoryResource, DomainAssembly** pAssemblyRef,
                      LPCSTR *szFileName, DWORD *dwLocation,
                      BOOL fSkipRaiseResolveEvent);
-
-#ifdef FEATURE_PREJIT
-    // ------------------------------------------------------------
-    // Prejitting API
-    // ------------------------------------------------------------
-
-    void GetCurrentVersionInfo(CORCOMPILE_VERSION_INFO *pZapVersionInfo);
-
-    void GetOptimizedIdentitySignature(CORCOMPILE_ASSEMBLY_SIGNATURE *pSignature);
-    BOOL CheckZapDependencyIdentities(PEImage *pNativeImage);
-
-#endif // FEATURE_PREJIT
 
     // ------------------------------------------------------------
     // Debugger control API
@@ -661,8 +589,6 @@ public:
     void SetupDebuggingConfig(void);
     DWORD ComputeDebuggingConfig(void);
 
-    bool GetDebuggingOverrides(DWORD *pdwFlags);
-
     HRESULT GetDebuggingCustomAttributes(DWORD *pdwFlags);
 
     BOOL IsVisibleToDebugger();
@@ -680,7 +606,6 @@ public:
 
     friend class AppDomain;
     friend class Assembly;
-    friend class AssemblyNameNative;
 
 #ifndef DACCESS_COMPILE
 public:
@@ -693,23 +618,14 @@ private:
     // Internal routines
     // ------------------------------------------------------------
 
-    void SetSecurityError(Exception *ex);
-
 #ifndef DACCESS_COMPILE
     void Begin();
     void Allocate();
-    void LoadSharers();
     void DeliverSyncEvents();
     void DeliverAsyncEvents();
 #endif
 
     void UpdatePEFile(PTR_PEFile pFile);
-
-#ifdef FEATURE_PREJIT
-#ifndef DACCESS_COMPILE
-    void FindNativeImage();
-#endif
-#endif // FEATURE_PREJIT
 
     BOOL IsInstrumented();
 
@@ -742,15 +658,8 @@ private:
           _ASSERTE(m_NextDomainAssemblyInSameALC == NULL);
           m_NextDomainAssemblyInSameALC = domainAssembly;
       }
-
-    // Indicates if the assembly can be cached in a binding cache such as AssemblySpecBindingCache.
-    inline bool CanUseWithBindingCache()
-    { STATIC_CONTRACT_WRAPPER; return GetFile()->CanUseWithBindingCache(); }
 };
 
 typedef DomainAssembly::ModuleIterator DomainModuleIterator;
 
-// --------------------------------------------------------------------------------
-// DomainModule is a subclass of DomainFile which specifically represents a module.
-// --------------------------------------------------------------------------------
 #endif  // _DOMAINFILE_H_

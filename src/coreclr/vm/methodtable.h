@@ -105,24 +105,20 @@ struct InterfaceInfo_t
 #endif
 
     // Method table of the interface
-#if defined(FEATURE_NGEN_RELOCS_OPTIMIZATIONS)
-    RelativeFixupPointer<PTR_MethodTable> m_pMethodTable;
-#else
-    FixupPointer<PTR_MethodTable> m_pMethodTable;
-#endif
+    PTR_MethodTable m_pMethodTable;
 
 public:
     FORCEINLINE PTR_MethodTable GetMethodTable()
     {
         LIMITED_METHOD_CONTRACT;
-        return ReadPointerMaybeNull(this, &InterfaceInfo_t::m_pMethodTable);
+        return VolatileLoadWithoutBarrier(&m_pMethodTable);
     }
 
 #ifndef DACCESS_COMPILE
     void SetMethodTable(MethodTable * pMT)
     {
         LIMITED_METHOD_CONTRACT;
-        m_pMethodTable.SetValueMaybeNull(pMT);
+        return VolatileStoreWithoutBarrier(&m_pMethodTable, pMT);
     }
 
     // Get approximate method table. This is used by the type loader before the type is fully loaded.
@@ -132,7 +128,7 @@ public:
 #ifndef DACCESS_COMPILE
     InterfaceInfo_t(InterfaceInfo_t &right)
     {
-        m_pMethodTable.SetValueMaybeNull(right.m_pMethodTable.GetValueMaybeNull());
+        VolatileStoreWithoutBarrier(&m_pMethodTable, VolatileLoadWithoutBarrier(&right.m_pMethodTable));
     }
 #else // !DACCESS_COMPILE
 private:
@@ -312,23 +308,13 @@ struct MethodTableWriteableData
         enum_flag_CanCompareBitsOrUseFastGetHashCode       = 0x00000200,     // Is any field type or sub field type overrode Equals or GetHashCode
         enum_flag_HasCheckedCanCompareBitsOrUseFastGetHashCode   = 0x00000400,  // Whether we have checked the overridden Equals or GetHashCode
 
-#ifdef FEATURE_PREJIT
-        // These flags are used only at ngen time. We store them here since
-        // we are running out of available flags in MethodTable. They may eventually
-        // go into ngen speficic state.
-        enum_flag_NGEN_IsFixedUp            = 0x00010000, // This MT has been fixed up during NGEN
-        enum_flag_NGEN_IsNeedsRestoreCached = 0x00020000, // Set if we have cached the results of needs restore computation
-        enum_flag_NGEN_CachedNeedsRestore   = 0x00040000, // The result of the needs restore computation
-        // enum_unused                      = 0x00080000,
-
-#ifdef FEATURE_READYTORUN_COMPILER
-        enum_flag_NGEN_IsLayoutFixedComputed                    = 0x0010000, // Set if we have cached the result of IsLayoutFixed computation
-        enum_flag_NGEN_IsLayoutFixed                            = 0x0020000, // The result of the IsLayoutFixed computation
-        enum_flag_NGEN_IsLayoutInCurrentVersionBubbleComputed   = 0x0040000, // Set if we have cached the result of IsLayoutInCurrentVersionBubble computation
-        enum_flag_NGEN_IsLayoutInCurrentVersionBubble           = 0x0080000, // The result of the IsLayoutInCurrentVersionBubble computation
-#endif
-
-#endif // FEATURE_PREJIT
+        // enum_unused                      = 0x00010000,
+        // enum_unused                      = 0x00020000,
+        // enum_unused                      = 0x00040000,
+        // enum_unused                      = 0x00080000,        // enum_unused                      = 0x0010000,
+        // enum_unused                      = 0x0020000,
+        // enum_unused                      = 0x0040000,
+        // enum_unused                      = 0x0080000,
 
 #ifdef _DEBUG
         enum_flag_ParentMethodTablePointerValid =  0x40000000,
@@ -373,49 +359,6 @@ public:
         m_dwFlags |= enum_flag_ParentMethodTablePointerValid;
     }
 #endif
-
-#ifdef FEATURE_PREJIT
-
-    void Save(DataImage *image, MethodTable *pMT, DWORD profilingFlags) const;
-    void Fixup(DataImage *image, MethodTable *pMT, BOOL needsRestore);
-
-    inline BOOL IsFixedUp() const
-    {
-        LIMITED_METHOD_CONTRACT;
-
-        return (m_dwFlags & enum_flag_NGEN_IsFixedUp);
-    }
-    inline void SetFixedUp()
-    {
-        LIMITED_METHOD_CONTRACT;
-
-        m_dwFlags |= enum_flag_NGEN_IsFixedUp;
-    }
-
-    inline BOOL IsNeedsRestoreCached() const
-    {
-        LIMITED_METHOD_CONTRACT;
-
-        return (m_dwFlags & enum_flag_NGEN_IsNeedsRestoreCached);
-    }
-
-    inline BOOL GetCachedNeedsRestore() const
-    {
-        LIMITED_METHOD_CONTRACT;
-
-        _ASSERTE(IsNeedsRestoreCached());
-        return (m_dwFlags & enum_flag_NGEN_CachedNeedsRestore);
-    }
-
-    inline void SetCachedNeedsRestore(BOOL fNeedsRestore)
-    {
-        LIMITED_METHOD_CONTRACT;
-
-        _ASSERTE(!IsNeedsRestoreCached());
-        m_dwFlags |= enum_flag_NGEN_IsNeedsRestoreCached;
-        if (fNeedsRestore) m_dwFlags |= enum_flag_NGEN_CachedNeedsRestore;
-    }
-#endif // FEATURE_PREJIT
 
 
     inline LOADERHANDLE GetExposedClassObjectHandle() const
@@ -649,13 +592,6 @@ public:
     // then they will all belong to the same domain.
     PTR_BaseDomain GetDomain();
 
-    // Does this immediate item live in an NGEN module?
-    BOOL IsZapped();
-
-    // For types that are part of an ngen-ed assembly this gets the
-    // Module* that contains this methodtable.
-    PTR_Module GetZapModule();
-
     // For regular, non-constructed types, GetLoaderModule() == GetModule()
     // For constructed types (e.g. int[], Dict<int[], C>) the hash table through which a type
     // is accessed lives in a "loader module". The rule for determining the loader module must ensure
@@ -765,6 +701,9 @@ public:
 
     void SetIDynamicInterfaceCastable();
     BOOL IsIDynamicInterfaceCastable();
+
+    void SetIsTrackedReferenceWithFinalizer();
+    BOOL IsTrackedReferenceWithFinalizer();
 
 #ifdef FEATURE_TYPEEQUIVALENCE
     // mark the type as opted into type equivalence
@@ -926,41 +865,6 @@ public:
     // This is done by forcing a class load which in turn calls the Restore method
     // The pending list is required for restoring types that reference themselves through
     // instantiations of the superclass or interfaces e.g. System.Int32 : IComparable<System.Int32>
-
-
-#ifdef FEATURE_PREJIT
-
-    void Save(DataImage *image, DWORD profilingFlags);
-    void Fixup(DataImage *image);
-
-    // This is different from !IsRestored() in that it checks if restoring
-    // will ever be needed for this ngened data-structure.
-    // This is to be used at ngen time of a dependent module to determine
-    // if it can be accessed directly, or if the restoring mechanism needs
-    // to be hooked in.
-    BOOL ComputeNeedsRestore(DataImage *image, TypeHandleList *pVisited);
-
-    BOOL NeedsRestore(DataImage *image)
-    {
-        WRAPPER_NO_CONTRACT;
-        return ComputeNeedsRestore(image, NULL);
-    }
-
-private:
-    BOOL ComputeNeedsRestoreWorker(DataImage *image, TypeHandleList *pVisited);
-
-public:
-    // This returns true at NGen time if we can eager bind to all dictionaries along the inheritance chain
-    BOOL CanEagerBindToParentDictionaries(DataImage *image, TypeHandleList *pVisited);
-
-    // This returns true at NGen time if we may need to attach statics to
-    // other module than current loader module at runtime
-    BOOL NeedsCrossModuleGenericsStaticsInfo();
-
-    // Returns true at NGen time if we may need to write into the MethodTable at runtime
-    BOOL IsWriteable();
-
-#endif // FEATURE_PREJIT
 
     void AllocateRegularStaticBoxes();
     static OBJECTREF AllocateStaticBox(MethodTable* pFieldMT, BOOL fPinned, OBJECTHANDLE* pHandle = 0);
@@ -1237,6 +1141,22 @@ public:
 
     BOOL ContainsGenericMethodVariables();
 
+    // When creating an interface map, under some circumstances the
+    // runtime will place the special marker type in the interface map instead
+    // of the fully loaded type. This is to reduce the amount of type loading
+    // performed at process startup.
+    //
+    // The current rule is that these interfaces can only appear
+    // on valuetypes that are not shared generic, and that the special
+    // marker type is the open generic type.
+    //
+    inline bool IsSpecialMarkerTypeForGenericCasting()
+    {
+        return IsGenericTypeDefinition();
+    }
+
+    static const DWORD MaxGenericParametersForSpecialMarkerType = 8;
+
     static BOOL ComputeContainsGenericVariables(Instantiation inst);
 
     inline void SetContainsGenericVariables()
@@ -1332,11 +1252,7 @@ public:
         {
             return VTableIndir2_t::GetValueMaybeNullAtPtr(pSlot);
         }
-        else if (IsZapped() && slotNumber >= GetNumVirtuals())
-        {
-            // Non-virtual slots in NGened images are relative pointers
-            return RelativePointer<PCODE>::GetValueAtPtr(pSlot);
-        }
+
         return *dac_cast<PTR_PCODE>(pSlot);
     }
 
@@ -1387,10 +1303,6 @@ public:
     TADDR GetSlotPtr(UINT32 slotNum)
     {
         WRAPPER_NO_CONTRACT;
-
-        // Slots in NGened images are relative pointers
-        CONSISTENCY_CHECK(!IsZapped());
-
         return GetSlotPtrRaw(slotNum);
     }
 
@@ -1449,13 +1361,8 @@ public:
     #define VTABLE_SLOTS_PER_CHUNK 8
     #define VTABLE_SLOTS_PER_CHUNK_LOG2 3
 
-#if defined(FEATURE_NGEN_RELOCS_OPTIMIZATIONS)
-    typedef RelativePointer<PCODE> VTableIndir2_t;
-    typedef RelativePointer<DPTR(VTableIndir2_t)> VTableIndir_t;
-#else
     typedef PlainPointer<PCODE> VTableIndir2_t;
     typedef PlainPointer<DPTR(VTableIndir2_t)> VTableIndir_t;
-#endif
 
     static DWORD GetIndexOfVtableIndirection(DWORD slotNum);
     static DWORD GetStartSlotForVtableIndirection(UINT32 indirectionIndex, DWORD wNumVirtuals);
@@ -1498,12 +1405,7 @@ public:
     VtableIndirectionSlotIterator IterateVtableIndirectionSlots();
     VtableIndirectionSlotIterator IterateVtableIndirectionSlotsFrom(DWORD index);
 
-#ifdef FEATURE_PREJIT
-    static BOOL CanShareVtableChunksFrom(MethodTable *pTargetMT, Module *pCurrentLoaderModule, Module *pCurrentPreferredZapModule);
-    BOOL CanInternVtableChunk(DataImage *image, VtableIndirectionSlotIterator it);
-#else
     static BOOL CanShareVtableChunksFrom(MethodTable *pTargetMT, Module *pCurrentLoaderModule);
-#endif
 
     inline BOOL HasNonVirtualSlots()
     {
@@ -1556,6 +1458,11 @@ public:
     }
 
     inline WORD GetNumNonVirtualSlots();
+
+    inline BOOL HasVirtualStaticMethods() const;
+    inline void SetHasVirtualStaticMethods();
+
+    void VerifyThatAllVirtualStaticMethodsAreImplemented();
 
     inline WORD GetNumVirtuals()
     {
@@ -1905,7 +1812,7 @@ public:
     BOOL ArraySupportsBizarreInterface(MethodTable* pInterfaceMT, TypeHandlePairList* pVisited);
     BOOL ArrayIsInstanceOf(MethodTable* pTargetMT, TypeHandlePairList* pVisited);
 
-    BOOL CanCastByVarianceToInterfaceOrDelegate(MethodTable* pTargetMT, TypeHandlePairList* pVisited);
+    BOOL CanCastByVarianceToInterfaceOrDelegate(MethodTable* pTargetMT, TypeHandlePairList* pVisited, MethodTable* pMTInterfaceMapOwner = NULL);
 
     // The inline part of equivalence check.
 #ifndef DACCESS_COMPILE
@@ -1923,14 +1830,8 @@ public:
     //-------------------------------------------------------------------
     // THE METHOD TABLE PARENT (SUPERCLASS/BASE CLASS)
     //
-
-#if defined(FEATURE_NGEN_RELOCS_OPTIMIZATIONS)
-#define PARENT_MT_FIXUP_OFFSET (-FIXUP_POINTER_INDIRECTION)
-    typedef RelativeFixupPointer<PTR_MethodTable> ParentMT_t;
-#else
 #define PARENT_MT_FIXUP_OFFSET ((SSIZE_T)offsetof(MethodTable, m_pParentMethodTable))
     typedef IndirectPointer<PTR_MethodTable> ParentMT_t;
-#endif
 
     BOOL HasApproxParent()
     {
@@ -1956,13 +1857,7 @@ public:
     inline static PTR_VOID GetParentMethodTableOrIndirection(PTR_VOID pMT)
     {
         WRAPPER_NO_CONTRACT;
-#if defined(FEATURE_NGEN_RELOCS_OPTIMIZATIONS)
-        PTR_MethodTable pMethodTable = dac_cast<PTR_MethodTable>(pMT);
-        PTR_MethodTable pParentMT = ReadPointerMaybeNull((MethodTable*) pMethodTable, &MethodTable::m_pParentMethodTable);
-        return dac_cast<PTR_VOID>(pParentMT);
-#else
         return PTR_VOID(*PTR_TADDR(dac_cast<TADDR>(pMT) + offsetof(MethodTable, m_pParentMethodTable)));
-#endif
     }
 
     inline static BOOL IsParentMethodTableTagged(PTR_MethodTable pMT)
@@ -1974,11 +1869,7 @@ public:
 
     bool GetFlagHasIndirectParent()
     {
-#ifdef FEATURE_PREJIT
-        return !!GetFlag(enum_flag_HasIndirectParent);
-#else
         return false;
-#endif
     }
 
 #ifndef DACCESS_COMPILE
@@ -2163,8 +2054,16 @@ public:
             return (m_i == m_count);
         }
 
-        // Get the interface at the current position
-        inline PTR_MethodTable GetInterface()
+#ifndef DACCESS_COMPILE
+        // Get the interface at the current position. This GetInterfaceMethod
+        // will ensure that the exact correct instantiation of the interface
+        // is found, even if the MethodTable in the interface map is the generic
+        // approximation
+        PTR_MethodTable GetInterface(MethodTable* pMTOwner, ClassLoadLevel loadLevel = CLASS_LOADED);
+#endif
+
+        // Get the interface at the current position, with whatever its normal load level is
+        inline PTR_MethodTable GetInterfaceApprox()
         {
             CONTRACT(PTR_MethodTable)
             {
@@ -2177,6 +2076,56 @@ public:
             CONTRACT_END;
 
             RETURN (m_pMap->GetMethodTable());
+        }
+
+        inline bool CurrentInterfaceMatches(MethodTable* pMTOwner, MethodTable* pMT)
+        {
+            CONTRACT(bool)
+            {
+                GC_NOTRIGGER;
+                NOTHROW;
+                SUPPORTS_DAC;
+                PRECONDITION(m_i != (DWORD) -1 && m_i < m_count);
+            }
+            CONTRACT_END;
+
+            MethodTable *pCurrentMethodTable = m_pMap->GetMethodTable();
+
+            bool exactMatch = pCurrentMethodTable == pMT;
+            if (!exactMatch)
+            {
+                if (pCurrentMethodTable->HasSameTypeDefAs(pMT) &&
+                    pMT->HasInstantiation() &&
+                    pCurrentMethodTable->IsSpecialMarkerTypeForGenericCasting() &&
+                    !pMTOwner->ContainsGenericVariables() &&
+                    pMT->GetInstantiation().ContainsAllOneType(pMTOwner))
+                {
+                    exactMatch = true;
+#ifndef DACCESS_COMPILE
+                    // We match exactly, and have an actual pMT loaded. Insert
+                    // the searched for interface if it is fully loaded, so that
+                    // future checks are more efficient
+                    if (pMT->IsFullyLoaded())
+                        SetInterface(pMT);
+#endif
+                }
+            }
+
+            RETURN (exactMatch);
+        }
+
+        inline bool HasSameTypeDefAs(MethodTable* pMT)
+        {
+            CONTRACT(bool)
+            {
+                GC_NOTRIGGER;
+                NOTHROW;
+                SUPPORTS_DAC;
+                PRECONDITION(m_i != (DWORD) -1 && m_i < m_count);
+            }
+            CONTRACT_END;
+
+            RETURN (m_pMap->GetMethodTable()->HasSameTypeDefAs(pMT));
         }
 
 #ifndef DACCESS_COMPILE
@@ -2242,12 +2191,6 @@ public:
     // GetExtraInterfaceInfoSize() returned zero, this call must still be made (with a NULL argument).
     void InitializeExtraInterfaceInfo(PVOID pInfo);
 
-#ifdef FEATURE_PREJIT
-    // Ngen support.
-    void SaveExtraInterfaceInfo(DataImage *pImage);
-    void FixupExtraInterfaceInfo(DataImage *pImage);
-#endif // FEATURE_PREJIT
-
 #ifdef DACCESS_COMPILE
     void EnumMemoryRegionsForExtraInterfaceInfo();
 #endif // DACCESS_COMPILE
@@ -2275,6 +2218,13 @@ public:
     MethodDesc *GetMethodDescForComInterfaceMethod(MethodDesc *pItfMD, bool fNullOk);
 #endif // FEATURE_COMINTEROP
 
+
+    // Resolve virtual static interface method pInterfaceMD on this type.
+    //
+    // Specify allowNullResult to return NULL instead of throwing if the there is no implementation
+    // Specify verifyImplemented to verify that there is a match, but do not actually return a final useable MethodDesc
+    // Specify allowVariantMatches to permit generic interface variance
+    MethodDesc *ResolveVirtualStaticMethod(MethodTable* pInterfaceType, MethodDesc* pInterfaceMD, BOOL allowNullResult, BOOL verifyImplemented = FALSE, BOOL allowVariantMatches = TRUE);
 
     // Try a partial resolve of the constraint call, up to generic code sharing.
     //
@@ -2375,7 +2325,10 @@ public:
     UINT32 GetTypeID();
 
 
+    // Will return either the dispatch map type. May trigger type loader in order to get
+    // exact result.
     MethodTable *LookupDispatchMapType(DispatchMapTypeID typeID);
+    bool DispatchMapTypeMatchesMethodTable(DispatchMapTypeID typeID, MethodTable* pMT);
 
     MethodDesc *GetIntroducingMethodDesc(DWORD slotNumber);
 
@@ -2388,6 +2341,10 @@ public:
     // in a parent class. I.e. if this returns TRUE, this class behaves the same as pParentMT
     // when it comes to dispatching pItfMT methods.
     BOOL HasSameInterfaceImplementationAsParent(MethodTable *pItfMT, MethodTable *pParentMT);
+
+    // Try to resolve a given static virtual method override on this type. Return nullptr
+    // when not found.
+    MethodDesc *TryResolveVirtualStaticMethodOnThisType(MethodTable* pInterfaceType, MethodDesc* pInterfaceMD, BOOL verifyImplemented);
 
 public:
     static MethodDesc *MapMethodDeclToMethodImpl(MethodDesc *pMDDecl);
@@ -2806,13 +2763,8 @@ public:
     // must have a dictionary entry. On the other hand, for instantiations shared with Dict<string,double> the opposite holds.
     //
 
-#if defined(FEATURE_NGEN_RELOCS_OPTIMIZATIONS)
-    typedef RelativePointer<PTR_Dictionary> PerInstInfoElem_t;
-    typedef RelativePointer<DPTR(PerInstInfoElem_t)> PerInstInfo_t;
-#else
     typedef PlainPointer<PTR_Dictionary> PerInstInfoElem_t;
     typedef PlainPointer<DPTR(PerInstInfoElem_t)> PerInstInfo_t;
-#endif
 
     // Return a pointer to the per-instantiation information. See field itself for comments.
     DPTR(PerInstInfoElem_t) GetPerInstInfo()
@@ -2862,21 +2814,6 @@ public:
     // If not instantiated, return NULL
     PTR_Dictionary GetDictionary();
 
-#ifdef FEATURE_PREJIT
-    //
-    // After the zapper compiles all code in a module it may attempt
-    // to populate entries in all dictionaries
-    // associated with generic types.  This is an optional step - nothing will
-    // go wrong at runtime except we may get more one-off calls to JIT_GenericHandle.
-    // Although these are one-off we prefer to avoid them since they touch metadata
-    // pages.
-    //
-    // Fully populating a dictionary may in theory load more types. However
-    // for the moment only those entries that refer to types that
-    // are already loaded will be filled in.
-    void PrepopulateDictionary(DataImage * image, BOOL nonExpansive);
-#endif // FEATURE_PREJIT
-
     // Return a substitution suitbale for interpreting
     // the metadata in parent class, assuming we already have a subst.
     // suitable for interpreting the current class.
@@ -2903,11 +2840,7 @@ public:
     {
         LIMITED_METHOD_DAC_CONTRACT;
 
-#ifdef FEATURE_PREJIT
-        return GetFlag(enum_flag_IsPreRestored);
-#else
         return FALSE;
-#endif
     }
 
     //-------------------------------------------------------------------
@@ -3130,7 +3063,8 @@ public:
             UINT32                    cTypeIDs,
             MethodTable *             pMT,
             UINT32                    cCurrentChainDepth,
-            MethodDataEntry *         rgWorkingData);
+            MethodDataEntry *         rgWorkingData,
+            size_t                    cWorkingData);
     };  // class MethodData
 
     typedef ::Holder < MethodData *, MethodData::HolderAcquire, MethodData::HolderRelease > MethodDataHolder;
@@ -3138,7 +3072,7 @@ public:
 
 protected:
     //--------------------------------------------------------------------------------------
-    class MethodDataObject : public MethodData
+    class MethodDataObject final : public MethodData
     {
       public:
         // Static method that returns the amount of memory to allocate for a particular type.
@@ -3218,19 +3152,32 @@ protected:
                 { LIMITED_METHOD_CONTRACT; return m_pMDImpl; }
         };
 
-        //
-        // At the end of this object is an array, so you cannot derive from this class.
-        //
 
         inline MethodDataObjectEntry *GetEntryData()
-            { LIMITED_METHOD_CONTRACT; return (MethodDataObjectEntry *)(this + 1); }
+            { LIMITED_METHOD_CONTRACT; return &m_rgEntries[0]; }
 
         inline MethodDataObjectEntry *GetEntry(UINT32 i)
             { LIMITED_METHOD_CONTRACT; CONSISTENCY_CHECK(i < GetNumMethods()); return GetEntryData() + i; }
 
         void FillEntryDataForAncestor(MethodTable *pMT);
 
-        // MethodDataObjectEntry m_rgEntries[...];
+        //
+        // At the end of this object is an array
+        //
+        MethodDataObjectEntry m_rgEntries[0];
+
+      public:
+        struct TargetMethodTable
+        {
+            MethodTable* pMT;
+        };
+
+        static void* operator new(size_t size, TargetMethodTable targetMT)
+        {
+            _ASSERTE(size <= GetObjectSize(targetMT.pMT));
+            return ::operator new(GetObjectSize(targetMT.pMT));
+        }
+        static void* operator new(size_t size) = delete;
     };  // class MethodDataObject
 
     //--------------------------------------------------------------------------------------
@@ -3284,7 +3231,7 @@ protected:
     };  // class MethodDataInterface
 
     //--------------------------------------------------------------------------------------
-    class MethodDataInterfaceImpl : public MethodData
+    class MethodDataInterfaceImpl final : public MethodData
     {
       public:
         // Object construction-related methods
@@ -3358,12 +3305,25 @@ protected:
         //
 
         inline MethodDataEntry *GetEntryData()
-            { LIMITED_METHOD_CONTRACT; return (MethodDataEntry *)(this + 1); }
+            { LIMITED_METHOD_CONTRACT; return &m_rgEntries[0]; }
 
         inline MethodDataEntry *GetEntry(UINT32 i)
             { LIMITED_METHOD_CONTRACT; CONSISTENCY_CHECK(i < GetNumMethods()); return GetEntryData() + i; }
 
-        // MethodDataEntry m_rgEntries[...];
+        MethodDataEntry m_rgEntries[0];
+
+      public:
+        struct TargetMethodTable
+        {
+            MethodTable* pMT;
+        };
+
+        static void* operator new(size_t size, TargetMethodTable targetMT)
+        {
+            _ASSERTE(size <= GetObjectSize(targetMT.pMT));
+            return ::operator new(GetObjectSize(targetMT.pMT));
+        }
+        static void* operator new(size_t size) = delete;
     };  // class MethodDataInterfaceImpl
 
     //--------------------------------------------------------------------------------------
@@ -3602,7 +3562,7 @@ private:
 
         enum_flag_HasTypeEquivalence          = 0x02000000, // can be equivalent to another type
 
-        // enum_flag_unused                   = 0x04000000,
+        enum_flag_IsTrackedReferenceWithFinalizer   = 0x04000000,
 
         enum_flag_HasCriticalFinalizer        = 0x08000000, // finalizer must be run on Appdomain Unload
         enum_flag_Collectible                 = 0x10000000,
@@ -3618,6 +3578,7 @@ private:
                                              | enum_flag_ComObject
                                              | enum_flag_ICastable
                                              | enum_flag_IDynamicInterfaceCastable
+                                             | enum_flag_Category_ValueType
 
     };  // enum WFLAGS_HIGH_ENUM
 
@@ -3643,10 +3604,8 @@ private:
         enum_flag_HasNonVirtualSlots        = 0x0008,
         enum_flag_HasModuleOverride         = 0x0010,
 
-        enum_flag_IsZapped                  = 0x0020, // This could be fetched from m_pLoaderModule if we run out of flags
-
-        enum_flag_IsPreRestored             = 0x0040, // Class does not need restore
-                                                      // This flag is set only for NGENed classes (IsZapped is true)
+        // unused                           = 0x0020,
+        // unused                           = 0x0040,
 
         enum_flag_HasModuleDependencies     = 0x0080,
 
@@ -3655,7 +3614,7 @@ private:
         enum_flag_RequiresDispatchTokenFat  = 0x0200,
 
         enum_flag_HasCctor                  = 0x0400,
-        // enum_flag_unused                 = 0x0800,
+        enum_flag_HasVirtualStaticMethods   = 0x0800,
 
 #ifdef FEATURE_64BIT_ALIGNMENT
         enum_flag_RequiresAlign8            = 0x1000, // Type requires 8-byte alignment (only set on platforms that require this and don't get it implicitly)
@@ -3765,11 +3724,7 @@ private:
 
     RelativePointer<PTR_Module> m_pLoaderModule;    // LoaderModule. It is equal to the ZapModule in ngened images
 
-#if defined(FEATURE_NGEN_RELOCS_OPTIMIZATIONS)
-    RelativePointer<PTR_MethodTableWriteableData> m_pWriteableData;
-#else
     PlainPointer<PTR_MethodTableWriteableData> m_pWriteableData;
-#endif
 
     // The value of lowest two bits describe what the union contains
     enum LowBits {
@@ -3781,13 +3736,8 @@ private:
     static const TADDR UNION_MASK = 3;
 
     union {
-#if defined(FEATURE_NGEN_RELOCS_OPTIMIZATIONS)
-        RelativePointer<DPTR(EEClass)> m_pEEClass;
-        RelativePointer<TADDR> m_pCanonMT;
-#else
         PlainPointer<DPTR(EEClass)> m_pEEClass;
         PlainPointer<TADDR> m_pCanonMT;
-#endif
     };
 
     __forceinline static LowBits union_getLowBits(TADDR pCanonMT)
@@ -3816,11 +3766,7 @@ private:
     public:
     union
     {
-#if defined(FEATURE_NGEN_RELOCS_OPTIMIZATIONS)
-        RelativePointer<PTR_InterfaceInfo>   m_pInterfaceMap;
-#else
         PlainPointer<PTR_InterfaceInfo>   m_pInterfaceMap;
-#endif
         TADDR               m_pMultipurposeSlot2;
     };
 
@@ -3971,29 +3917,6 @@ private:
 public:
 
     BOOL Validate ();
-
-#ifdef FEATURE_READYTORUN_COMPILER
-    //
-    // Is field layout in this type within the current version bubble?
-    //
-    BOOL IsLayoutInCurrentVersionBubble();
-    //
-    // Is field layout in this type fixed within the current version bubble?
-    // This check does not take the inheritance chain into account.
-    //
-    BOOL IsLayoutFixedInCurrentVersionBubble();
-
-    //
-    // Is field layout of the inheritance chain fixed within the current version bubble?
-    //
-    BOOL IsInheritanceChainLayoutFixedInCurrentVersionBubble();
-
-    //
-    // Is the inheritance chain fixed within the current version bubble?
-    //
-    BOOL IsInheritanceChainFixedInCurrentVersionBubble();
-#endif
-
 };  // class MethodTable
 
 #ifndef CROSSBITNESS_COMPILE

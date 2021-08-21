@@ -13,8 +13,6 @@ namespace R2RTest
         public DirectoryInfo InputDirectory { get; set; }
         public DirectoryInfo OutputDirectory { get; set; }
         public DirectoryInfo CoreRootDirectory { get; set; }
-        public bool Crossgen { get; set; }
-        public FileInfo CrossgenPath { get; set; }
         public FileInfo Crossgen2Path { get; set; }
         public bool VerifyTypeAndFieldLayout { get; set; }
         public string TargetArch { get; set; }
@@ -45,11 +43,11 @@ namespace R2RTest
         public DirectoryInfo[] RewriteOldPath { get; set; }
         public DirectoryInfo[] RewriteNewPath { get; set; }
         public DirectoryInfo AspNetPath { get; set; }
-        public SerpCompositeScenario CompositeScenario { get; set; }
         public bool MeasurePerf { get; set; }
         public string InputFileSearchString { get; set; }
         public string ConfigurationSuffix => (Release ? "-ret.out" : "-chk.out");
         public string GCStress { get; set; }
+        public FileInfo[] MibcPath { get; set; }
         public string DotNetCli
         {
             get
@@ -122,14 +120,6 @@ namespace R2RTest
                 cpaotReferencePaths.Add(CoreRootOutputPath(CompilerIndex.CPAOT, isFramework));
                 cpaotReferencePaths.AddRange(overrideReferencePaths != null ? overrideReferencePaths : ReferencePaths());
                 runners.Add(new Crossgen2Runner(this, new Crossgen2RunnerOptions() { Composite = this.Composite }, cpaotReferencePaths, overrideOutputPath));
-            }
-
-            if (Crossgen)
-            {
-                List<string> crossgenReferencePaths = new List<string>();
-                crossgenReferencePaths.Add(CoreRootOutputPath(CompilerIndex.Crossgen, isFramework));
-                crossgenReferencePaths.AddRange(overrideReferencePaths != null ? overrideReferencePaths : ReferencePaths());
-                runners.Add(new CrossgenRunner(this, crossgenReferencePaths, overrideOutputPath));
             }
 
             if (!NoJit)

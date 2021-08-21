@@ -1,7 +1,5 @@
-//
-// Copyright (c) Microsoft. All rights reserved.
-// Licensed under the MIT license. See LICENSE file in the project root for full license information.
-//
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
 
 //----------------------------------------------------------
 // agnostic.h - Definition of platform-agnostic data types used by SuperPMI.
@@ -27,6 +25,7 @@ struct Agnostic_CORINFO_SIG_INFO
     DWORDLONG args;
     DWORD     pSig_Index;
     DWORD     cbSig;
+    DWORDLONG methodSignature;
     DWORDLONG scope;
     DWORD     token;
 };
@@ -128,13 +127,17 @@ struct Agnostic_CORINFO_RESOLVED_TOKENout
 
 struct Agnostic_GetArgType_Key
 {
+    // Partial CORINFO_SIG_INFO data
     DWORD     flags;
     DWORD     numArgs;
     DWORD     sigInst_classInstCount;
     DWORD     sigInst_classInst_Index;
     DWORD     sigInst_methInstCount;
     DWORD     sigInst_methInst_Index;
+    DWORDLONG methodSignature;
     DWORDLONG scope;
+
+    // Other getArgType() arguments
     DWORDLONG args;
 };
 
@@ -144,6 +147,7 @@ struct Agnostic_GetArgClass_Key
     DWORD     sigInst_classInst_Index;
     DWORD     sigInst_methInstCount;
     DWORD     sigInst_methInst_Index;
+    DWORDLONG methodSignature;
     DWORDLONG scope;
     DWORDLONG args;
 };
@@ -487,20 +491,7 @@ struct Agnostic_GetPgoInstrumentationResults
     DWORD data_index;
     DWORD dataByteCount;
     DWORD result;
-};
-
-struct Agnostic_GetLikelyClass
-{
-    DWORDLONG ftnHnd;
-    DWORDLONG baseHnd;
-    DWORD     ilOffset;
-};
-
-struct Agnostic_GetLikelyClassResult
-{
-    DWORDLONG classHnd;
-    DWORD     likelihood;
-    DWORD     numberOfClasses;
+    DWORD pgoSource;
 };
 
 struct Agnostic_GetProfilingHandle
@@ -566,17 +557,22 @@ struct Agnostic_GetSystemVAmd64PassStructInRegisterDescriptor
 
 struct Agnostic_ResolveVirtualMethodKey
 {
-    DWORDLONG virtualMethod;
-    DWORDLONG objClass;
-    DWORDLONG context;
+    DWORDLONG                       virtualMethod;
+    DWORDLONG                       objClass;
+    DWORDLONG                       context;
+    DWORD                           pResolvedTokenVirtualMethodNonNull;
+    Agnostic_CORINFO_RESOLVED_TOKEN pResolvedTokenVirtualMethod;
 };
 
 struct Agnostic_ResolveVirtualMethodResult
 {
-    bool      returnValue;
-    DWORDLONG devirtualizedMethod;
-    bool      requiresInstMethodTableArg;
-    DWORDLONG exactContext;
+    bool                            returnValue;
+    DWORDLONG                       devirtualizedMethod;
+    bool                            requiresInstMethodTableArg;
+    DWORDLONG                       exactContext;
+    DWORD                           detail;
+    Agnostic_CORINFO_RESOLVED_TOKEN resolvedTokenDevirtualizedMethod;
+    Agnostic_CORINFO_RESOLVED_TOKEN resolvedTokenDevirtualizedUnboxedMethod;
 };
 
 struct ResolveTokenValue

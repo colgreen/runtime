@@ -38,6 +38,7 @@ namespace System.Net.Http.Headers
         public AuthenticationHeaderValue(string scheme, string? parameter)
         {
             HeaderUtilities.CheckValidToken(scheme, nameof(scheme));
+            HttpHeaders.CheckContainsNewLine(parameter);
             _scheme = scheme;
             _parameter = parameter;
         }
@@ -59,7 +60,7 @@ namespace System.Net.Http.Headers
             return _scheme + " " + _parameter;
         }
 
-        public override bool Equals(object? obj)
+        public override bool Equals([NotNullWhen(true)] object? obj)
         {
             AuthenticationHeaderValue? other = obj as AuthenticationHeaderValue;
 

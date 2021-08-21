@@ -607,24 +607,6 @@ InstantiatedMethodDesc::FindLoadedInstantiatedMethodDesc(MethodTable *pExactOrRe
     if (resultMD != NULL)
        RETURN((InstantiatedMethodDesc*) resultMD);
 
-#ifdef FEATURE_PREJIT
-    // Next look in the preferred zap module
-    Module *pPreferredZapModule = Module::ComputePreferredZapModule(pExactOrRepMT->GetModule(),
-                                                                    pExactOrRepMT->GetInstantiation(),
-                                                                    methodInst);
-    if (pPreferredZapModule->HasNativeImage())
-    {
-        resultMD = pPreferredZapModule->GetInstMethodHashTable()->FindMethodDesc(TypeHandle(pExactOrRepMT),
-                                                                                 methodDef,
-                                                                                 FALSE /* not forceBoxedEntryPoint */,
-                                                                                 methodInst,
-                                                                                 getWrappedCode);
-
-       if (resultMD != NULL)
-           RETURN((InstantiatedMethodDesc*) resultMD);
-    }
-#endif // FEATURE_PREJIT
-
     RETURN(NULL);
 }
 
@@ -1180,7 +1162,10 @@ MethodDesc::FindOrCreateAssociatedMethodDesc(MethodDesc* pDefMD,
                                                                           pExactMT->GetCanonicalMethodTable(),
                                                                           FALSE,
                                                                           Instantiation(repInst, methodInst.GetNumArgs()),
-                                                                          TRUE);
+                                                                          /* allowInstParam */ TRUE,
+                                                                          /* forceRemotableMethod */ FALSE,
+                                                                          /* allowCreate */ TRUE,
+                                                                          /* level */ level);
 
                 _ASSERTE(pWrappedMD->IsSharedByGenericInstantiations());
                 _ASSERTE(!methodInst.IsEmpty() || !pWrappedMD->IsSharedByGenericMethodInstantiations());
@@ -1622,22 +1607,6 @@ void MethodDesc::LoadConstraintsForTypicalMethodDefinition(BOOL *pfHasCircularCl
 }
 
 
-#ifdef FEATURE_PREJIT
-
-void MethodDesc::PrepopulateDictionary(DataImage * image, BOOL nonExpansive)
-{
-    STANDARD_VM_CONTRACT;
-
-     // Note the strong similarity to MethodTable::PrepopulateDictionary
-     if (GetMethodDictionary())
-     {
-         LOG((LF_JIT, LL_INFO10000, "GENERICS: Prepopulating dictionary for MD %s\n",  this));
-         GetMethodDictionary()->PrepopulateDictionary(this, NULL, nonExpansive);
-     }
-}
-
-#endif // FEATURE_PREJIT
-
 #ifndef DACCESS_COMPILE
 
 BOOL MethodDesc::SatisfiesMethodConstraints(TypeHandle thParent, BOOL fThrowIfNotSatisfied/* = FALSE*/)
@@ -1667,6 +1636,16 @@ BOOL MethodDesc::SatisfiesMethodConstraints(TypeHandle thParent, BOOL fThrowIfNo
     SigTypeContext typeContext(this,thParent);
     InstantiationContext instContext(&typeContext, NULL);
 
+    bool typicalInstMatchesMethodInst = true;
+    for (DWORD i = 0; i < methodInst.GetNumArgs(); i++)
+    {
+        if (typicalInst[i] != methodInst[i])
+        {
+            typicalInstMatchesMethodInst = false;
+            break;
+        }
+    }
+
     for (DWORD i = 0; i < methodInst.GetNumArgs(); i++)
     {
         TypeHandle thArg = methodInst[i];
@@ -1679,7 +1658,8 @@ BOOL MethodDesc::SatisfiesMethodConstraints(TypeHandle thParent, BOOL fThrowIfNo
         tyvar->LoadConstraints(); //TODO: is this necessary for anything but the typical method?
 
         // Pass in the InstatiationContext so contraints can be correctly evaluated
-        if (!tyvar->SatisfiesConstraints(&typeContext,thArg, &instContext))
+        // if this is an instantiation where the type variable is in its open position
+        if (!tyvar->SatisfiesConstraints(&typeContext,thArg, typicalInstMatchesMethodInst ? &instContext : NULL))
         {
             if (fThrowIfNotSatisfied)
             {

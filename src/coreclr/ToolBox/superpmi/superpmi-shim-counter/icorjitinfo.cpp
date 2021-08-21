@@ -12,7 +12,14 @@
 #include "spmiutil.h"
 
 
-DWORD interceptor_ICJI::getMethodAttribs(
+bool interceptor_ICJI::isJitIntrinsic(
+          CORINFO_METHOD_HANDLE ftn)
+{
+    mcs->AddCall("isJitIntrinsic");
+    return original_ICorJitInfo->isJitIntrinsic(ftn);
+}
+
+uint32_t interceptor_ICJI::getMethodAttribs(
           CORINFO_METHOD_HANDLE ftn)
 {
     mcs->AddCall("getMethodAttribs");
@@ -47,7 +54,7 @@ bool interceptor_ICJI::getMethodInfo(
 CorInfoInline interceptor_ICJI::canInline(
           CORINFO_METHOD_HANDLE callerHnd,
           CORINFO_METHOD_HANDLE calleeHnd,
-          DWORD* pRestrictions)
+          uint32_t* pRestrictions)
 {
     mcs->AddCall("canInline");
     return original_ICorJitInfo->canInline(callerHnd, calleeHnd, pRestrictions);
@@ -130,6 +137,13 @@ CORINFO_METHOD_HANDLE interceptor_ICJI::getUnboxedEntry(
 {
     mcs->AddCall("getUnboxedEntry");
     return original_ICorJitInfo->getUnboxedEntry(ftn, requiresInstMethodTableArg);
+}
+
+CORINFO_CLASS_HANDLE interceptor_ICJI::getDefaultComparerClass(
+          CORINFO_CLASS_HANDLE elemType)
+{
+    mcs->AddCall("getDefaultComparerClass");
+    return original_ICorJitInfo->getDefaultComparerClass(elemType);
 }
 
 CORINFO_CLASS_HANDLE interceptor_ICJI::getDefaultEqualityComparerClass(
@@ -291,7 +305,7 @@ bool interceptor_ICJI::isValidStringRef(
     return original_ICorJitInfo->isValidStringRef(module, metaTOK);
 }
 
-LPCWSTR interceptor_ICJI::getStringLiteral(
+const char16_t* interceptor_ICJI::getStringLiteral(
           CORINFO_MODULE_HANDLE module,
           unsigned metaTOK,
           int* length)
@@ -331,7 +345,7 @@ CORINFO_CLASS_HANDLE interceptor_ICJI::getTypeInstantiationArgument(
 }
 
 int interceptor_ICJI::appendClassName(
-          WCHAR** ppBuf,
+          char16_t** ppBuf,
           int* pnBufLen,
           CORINFO_CLASS_HANDLE cls,
           bool fNamespace,
@@ -357,7 +371,7 @@ CorInfoInlineTypeCheck interceptor_ICJI::canInlineTypeCheck(
     return original_ICorJitInfo->canInlineTypeCheck(cls, source);
 }
 
-DWORD interceptor_ICJI::getClassAttribs(
+uint32_t interceptor_ICJI::getClassAttribs(
           CORINFO_CLASS_HANDLE cls)
 {
     mcs->AddCall("getClassAttribs");
@@ -446,7 +460,7 @@ unsigned interceptor_ICJI::getClassAlignmentRequirement(
 
 unsigned interceptor_ICJI::getClassGClayout(
           CORINFO_CLASS_HANDLE cls,
-          BYTE* gcPtrs)
+          uint8_t* gcPtrs)
 {
     mcs->AddCall("getClassGClayout");
     return original_ICorJitInfo->getClassGClayout(cls, gcPtrs);
@@ -461,7 +475,7 @@ unsigned interceptor_ICJI::getClassNumInstanceFields(
 
 CORINFO_FIELD_HANDLE interceptor_ICJI::getFieldInClass(
           CORINFO_CLASS_HANDLE clsHnd,
-          INT num)
+          int32_t num)
 {
     mcs->AddCall("getFieldInClass");
     return original_ICorJitInfo->getFieldInClass(clsHnd, num);
@@ -469,7 +483,7 @@ CORINFO_FIELD_HANDLE interceptor_ICJI::getFieldInClass(
 
 bool interceptor_ICJI::checkMethodModifier(
           CORINFO_METHOD_HANDLE hMethod,
-          LPCSTR modifier,
+          const char* modifier,
           bool fOptional)
 {
     mcs->AddCall("checkMethodModifier");
@@ -677,7 +691,7 @@ unsigned interceptor_ICJI::getArrayRank(
 
 void* interceptor_ICJI::getArrayInitializationData(
           CORINFO_FIELD_HANDLE field,
-          DWORD size)
+          uint32_t size)
 {
     mcs->AddCall("getArrayInitializationData");
     return original_ICorJitInfo->getArrayInitializationData(field, size);
@@ -743,16 +757,16 @@ bool interceptor_ICJI::isFieldStatic(
 void interceptor_ICJI::getBoundaries(
           CORINFO_METHOD_HANDLE ftn,
           unsigned int* cILOffsets,
-          DWORD** pILOffsets,
-          ICorDebugInfo::BoundaryTypes* implictBoundaries)
+          uint32_t** pILOffsets,
+          ICorDebugInfo::BoundaryTypes* implicitBoundaries)
 {
     mcs->AddCall("getBoundaries");
-    original_ICorJitInfo->getBoundaries(ftn, cILOffsets, pILOffsets, implictBoundaries);
+    original_ICorJitInfo->getBoundaries(ftn, cILOffsets, pILOffsets, implicitBoundaries);
 }
 
 void interceptor_ICJI::setBoundaries(
           CORINFO_METHOD_HANDLE ftn,
-          ULONG32 cMap,
+          uint32_t cMap,
           ICorDebugInfo::OffsetMapping* pMap)
 {
     mcs->AddCall("setBoundaries");
@@ -761,7 +775,7 @@ void interceptor_ICJI::setBoundaries(
 
 void interceptor_ICJI::getVars(
           CORINFO_METHOD_HANDLE ftn,
-          ULONG32* cVars,
+          uint32_t* cVars,
           ICorDebugInfo::ILVarInfo** vars,
           bool* extendOthers)
 {
@@ -771,7 +785,7 @@ void interceptor_ICJI::getVars(
 
 void interceptor_ICJI::setVars(
           CORINFO_METHOD_HANDLE ftn,
-          ULONG32 cVars,
+          uint32_t cVars,
           ICorDebugInfo::NativeVarInfo* vars)
 {
     mcs->AddCall("setVars");
@@ -823,16 +837,16 @@ CorInfoHFAElemType interceptor_ICJI::getHFAType(
     return original_ICorJitInfo->getHFAType(hClass);
 }
 
-HRESULT interceptor_ICJI::GetErrorHRESULT(
+JITINTERFACE_HRESULT interceptor_ICJI::GetErrorHRESULT(
           struct _EXCEPTION_POINTERS* pExceptionPointers)
 {
     mcs->AddCall("GetErrorHRESULT");
     return original_ICorJitInfo->GetErrorHRESULT(pExceptionPointers);
 }
 
-ULONG interceptor_ICJI::GetErrorMessage(
-          LPWSTR buffer,
-          ULONG bufferLength)
+uint32_t interceptor_ICJI::GetErrorMessage(
+          char16_t* buffer,
+          uint32_t bufferLength)
 {
     mcs->AddCall("GetErrorMessage");
     return original_ICorJitInfo->GetErrorMessage(buffer, bufferLength);
@@ -845,15 +859,8 @@ int interceptor_ICJI::FilterException(
     return original_ICorJitInfo->FilterException(pExceptionPointers);
 }
 
-void interceptor_ICJI::HandleException(
-          struct _EXCEPTION_POINTERS* pExceptionPointers)
-{
-    mcs->AddCall("HandleException");
-    original_ICorJitInfo->HandleException(pExceptionPointers);
-}
-
 void interceptor_ICJI::ThrowExceptionForJitResult(
-          HRESULT result)
+          JITINTERFACE_HRESULT result)
 {
     mcs->AddCall("ThrowExceptionForJitResult");
     original_ICorJitInfo->ThrowExceptionForJitResult(result);
@@ -874,6 +881,14 @@ bool interceptor_ICJI::runWithErrorTrap(
     return original_ICorJitInfo->runWithErrorTrap(function, parameter);
 }
 
+bool interceptor_ICJI::runWithSPMIErrorTrap(
+          ICorJitInfo::errorTrapFunction function,
+          void* parameter)
+{
+    mcs->AddCall("runWithSPMIErrorTrap");
+    return original_ICorJitInfo->runWithSPMIErrorTrap(function, parameter);
+}
+
 void interceptor_ICJI::getEEInfo(
           CORINFO_EE_INFO* pEEInfoOut)
 {
@@ -881,7 +896,7 @@ void interceptor_ICJI::getEEInfo(
     original_ICorJitInfo->getEEInfo(pEEInfoOut);
 }
 
-LPCWSTR interceptor_ICJI::getJitTimeLogFilename()
+const char16_t* interceptor_ICJI::getJitTimeLogFilename()
 {
     mcs->AddCall("getJitTimeLogFilename");
     return original_ICorJitInfo->getJitTimeLogFilename();
@@ -937,7 +952,7 @@ bool interceptor_ICJI::getSystemVAmd64PassStructInRegisterDescriptor(
     return original_ICorJitInfo->getSystemVAmd64PassStructInRegisterDescriptor(structHnd, structPassInRegDescPtr);
 }
 
-DWORD interceptor_ICJI::getThreadTLSIndex(
+uint32_t interceptor_ICJI::getThreadTLSIndex(
           void** ppIndirection)
 {
     mcs->AddCall("getThreadTLSIndex");
@@ -951,7 +966,7 @@ const void* interceptor_ICJI::getInlinedCallFrameVptr(
     return original_ICorJitInfo->getInlinedCallFrameVptr(ppIndirection);
 }
 
-LONG* interceptor_ICJI::getAddrOfCaptureThreadGlobal(
+int32_t* interceptor_ICJI::getAddrOfCaptureThreadGlobal(
           void** ppIndirection)
 {
     mcs->AddCall("getAddrOfCaptureThreadGlobal");
@@ -1055,7 +1070,7 @@ void interceptor_ICJI::getAddressOfPInvokeTarget(
     original_ICorJitInfo->getAddressOfPInvokeTarget(method, pLookup);
 }
 
-LPVOID interceptor_ICJI::GetCookieForPInvokeCalliSig(
+void* interceptor_ICJI::GetCookieForPInvokeCalliSig(
           CORINFO_SIG_INFO* szMetaSig,
           void** ppIndirection)
 {
@@ -1168,7 +1183,7 @@ InfoAccessType interceptor_ICJI::emptyStringLiteral(
     return original_ICorJitInfo->emptyStringLiteral(ppValue);
 }
 
-DWORD interceptor_ICJI::getFieldThreadLocalStoreID(
+uint32_t interceptor_ICJI::getFieldThreadLocalStoreID(
           CORINFO_FIELD_HANDLE field,
           void** ppIndirection)
 {
@@ -1236,35 +1251,28 @@ bool interceptor_ICJI::notifyInstructionSetUsage(
 }
 
 void interceptor_ICJI::allocMem(
-          ULONG hotCodeSize,
-          ULONG coldCodeSize,
-          ULONG roDataSize,
-          ULONG xcptnsCount,
-          CorJitAllocMemFlag flag,
-          void** hotCodeBlock,
-          void** coldCodeBlock,
-          void** roDataBlock)
+          AllocMemArgs* pArgs)
 {
     mcs->AddCall("allocMem");
-    original_ICorJitInfo->allocMem(hotCodeSize, coldCodeSize, roDataSize, xcptnsCount, flag, hotCodeBlock, coldCodeBlock, roDataBlock);
+    original_ICorJitInfo->allocMem(pArgs);
 }
 
 void interceptor_ICJI::reserveUnwindInfo(
           bool isFunclet,
           bool isColdCode,
-          ULONG unwindSize)
+          uint32_t unwindSize)
 {
     mcs->AddCall("reserveUnwindInfo");
     original_ICorJitInfo->reserveUnwindInfo(isFunclet, isColdCode, unwindSize);
 }
 
 void interceptor_ICJI::allocUnwindInfo(
-          BYTE* pHotCode,
-          BYTE* pColdCode,
-          ULONG startOffset,
-          ULONG endOffset,
-          ULONG unwindSize,
-          BYTE* pUnwindBlock,
+          uint8_t* pHotCode,
+          uint8_t* pColdCode,
+          uint32_t startOffset,
+          uint32_t endOffset,
+          uint32_t unwindSize,
+          uint8_t* pUnwindBlock,
           CorJitFuncKind funcKind)
 {
     mcs->AddCall("allocUnwindInfo");
@@ -1318,39 +1326,29 @@ void interceptor_ICJI::reportFatalError(
     original_ICorJitInfo->reportFatalError(result);
 }
 
-HRESULT interceptor_ICJI::getPgoInstrumentationResults(
+JITINTERFACE_HRESULT interceptor_ICJI::getPgoInstrumentationResults(
           CORINFO_METHOD_HANDLE ftnHnd,
-          PgoInstrumentationSchema** pSchema,
-          UINT32* pCountSchemaItems,
-          BYTE** pInstrumentationData)
+          ICorJitInfo::PgoInstrumentationSchema** pSchema,
+          uint32_t* pCountSchemaItems,
+          uint8_t** pInstrumentationData,
+          ICorJitInfo::PgoSource* pgoSource)
 {
     mcs->AddCall("getPgoInstrumentationResults");
-    return original_ICorJitInfo->getPgoInstrumentationResults(ftnHnd, pSchema, pCountSchemaItems, pInstrumentationData);
+    return original_ICorJitInfo->getPgoInstrumentationResults(ftnHnd, pSchema, pCountSchemaItems, pInstrumentationData, pgoSource);
 }
 
-HRESULT interceptor_ICJI::allocPgoInstrumentationBySchema(
+JITINTERFACE_HRESULT interceptor_ICJI::allocPgoInstrumentationBySchema(
           CORINFO_METHOD_HANDLE ftnHnd,
-          PgoInstrumentationSchema* pSchema,
-          UINT32 countSchemaItems,
-          BYTE** pInstrumentationData)
+          ICorJitInfo::PgoInstrumentationSchema* pSchema,
+          uint32_t countSchemaItems,
+          uint8_t** pInstrumentationData)
 {
     mcs->AddCall("allocPgoInstrumentationBySchema");
     return original_ICorJitInfo->allocPgoInstrumentationBySchema(ftnHnd, pSchema, countSchemaItems, pInstrumentationData);
 }
 
-CORINFO_CLASS_HANDLE interceptor_ICJI::getLikelyClass(
-          CORINFO_METHOD_HANDLE ftnHnd,
-          CORINFO_CLASS_HANDLE baseHnd,
-          UINT32 ilOffset,
-          UINT32* pLikelihood,
-          UINT32* pNumberOfClasses)
-{
-    mcs->AddCall("getLikelyClass");
-    return original_ICorJitInfo->getLikelyClass(ftnHnd, baseHnd, ilOffset, pLikelihood, pNumberOfClasses);
-}
-
 void interceptor_ICJI::recordCallSite(
-          ULONG instrOffset,
+          uint32_t instrOffset,
           CORINFO_SIG_INFO* callSig,
           CORINFO_METHOD_HANDLE methodHandle)
 {
@@ -1360,31 +1358,32 @@ void interceptor_ICJI::recordCallSite(
 
 void interceptor_ICJI::recordRelocation(
           void* location,
+          void* locationRW,
           void* target,
-          WORD fRelocType,
-          WORD slotNum,
-          INT32 addlDelta)
+          uint16_t fRelocType,
+          uint16_t slotNum,
+          int32_t addlDelta)
 {
     mcs->AddCall("recordRelocation");
-    original_ICorJitInfo->recordRelocation(location, target, fRelocType, slotNum, addlDelta);
+    original_ICorJitInfo->recordRelocation(location, locationRW, target, fRelocType, slotNum, addlDelta);
 }
 
-WORD interceptor_ICJI::getRelocTypeHint(
+uint16_t interceptor_ICJI::getRelocTypeHint(
           void* target)
 {
     mcs->AddCall("getRelocTypeHint");
     return original_ICorJitInfo->getRelocTypeHint(target);
 }
 
-DWORD interceptor_ICJI::getExpectedTargetArchitecture()
+uint32_t interceptor_ICJI::getExpectedTargetArchitecture()
 {
     mcs->AddCall("getExpectedTargetArchitecture");
     return original_ICorJitInfo->getExpectedTargetArchitecture();
 }
 
-DWORD interceptor_ICJI::getJitFlags(
+uint32_t interceptor_ICJI::getJitFlags(
           CORJIT_FLAGS* flags,
-          DWORD sizeInBytes)
+          uint32_t sizeInBytes)
 {
     mcs->AddCall("getJitFlags");
     return original_ICorJitInfo->getJitFlags(flags, sizeInBytes);

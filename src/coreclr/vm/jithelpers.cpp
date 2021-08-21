@@ -44,10 +44,6 @@
 #include "safemath.h"
 #include "threadstatics.h"
 
-#ifdef FEATURE_PREJIT
-#include "compile.h"
-#endif
-
 #ifdef HAVE_GCCOVER
 #include "gccover.h"
 #endif // HAVE_GCCOVER
@@ -56,6 +52,7 @@
 #include "castcache.h"
 #include "onstackreplacement.h"
 #include "pgo.h"
+#include "pgo_formatprocessing.h"
 
 #ifndef FEATURE_EH_FUNCLETS
 #include "excep.h"
@@ -2444,25 +2441,6 @@ OBJECTHANDLE ConstructStringLiteral(CORINFO_MODULE_HANDLE scopeHnd, mdToken meta
     _ASSERTE(TypeFromToken(metaTok) == mdtString);
 
     Module* module = GetModule(scopeHnd);
-
-
-    // If our module is ngenned and we're calling this API, it means that we're not going through
-    // the fixup mechanism for strings. This can happen 2 ways:
-    //
-    //      a) Lazy string object construction: This happens when JIT decides that initizalizing a
-    //         string via fixup on method entry is very expensive. This is normally done for strings
-    //         that appear in rarely executed blocks, such as throw blocks.
-    //
-    //      b) The ngen image isn't complete (it's missing classes), therefore we're jitting methods.
-    //
-    //  If we went ahead and called ResolveStringRef directly, we would be breaking the per module
-    //  interning we're guaranteeing, so we will have to detect the case and handle it appropriately.
-#ifdef FEATURE_PREJIT
-    if (module->HasNativeImage() && module->IsNoStringInterning())
-    {
-        return module->ResolveStringRef(metaTok, module->GetAssembly()->Parent(), true);
-    }
-#endif
     return module->ResolveStringRef(metaTok, module->GetAssembly()->Parent(), false);
 }
 
@@ -3160,7 +3138,7 @@ CORINFO_GENERIC_HANDLE JIT_GenericHandleWorker(MethodDesc * pMD, MethodTable * p
         GC_TRIGGERS;
     } CONTRACTL_END;
 
-     ULONG dictionaryIndex = 0;
+     uint32_t dictionaryIndex = 0;
      MethodTable * pDeclaringMT = NULL;
 
     if (pMT != NULL)
@@ -3178,7 +3156,7 @@ CORINFO_GENERIC_HANDLE JIT_GenericHandleWorker(MethodDesc * pMD, MethodTable * p
         {
             SigPointer ptr((PCCOR_SIGNATURE)signature);
 
-            ULONG kind; // DictionaryEntryKind
+            uint32_t kind; // DictionaryEntryKind
             IfFailThrow(ptr.GetData(&kind));
 
             // We need to normalize the class passed in (if any) for reliability purposes. That's because preparation of a code region that
@@ -3945,7 +3923,6 @@ HCIMPL_MONHELPER(JIT_MonEnterStatic_Portable, AwareLock *lock)
     MONHELPER_STATE(_ASSERTE(pbLockTaken != NULL && *pbLockTaken == 0));
 
     Thread *pCurThread = GetThread();
-
     if (pCurThread->CatchAtSafePointOpportunistic())
     {
         goto FramedLockHelper;
@@ -5222,7 +5199,7 @@ void JIT_Patchpoint(int* counter, int ilOffset)
     SetIP(&frameContext, osrMethodCode);
 
     // Transition!
-    RtlRestoreContext(&frameContext, NULL);
+    ClrRestoreNonvolatileContext(&frameContext);
 }
 
 #else
@@ -5238,7 +5215,24 @@ void JIT_Patchpoint(int* counter, int ilOffset)
 
 #endif // FEATURE_ON_STACK_REPLACEMENT
 
-HCIMPL2(void, JIT_ClassProfile, Object *obj, void* tableAddress)
+static unsigned ClassProfileRand()
+{
+    // generate a random number (xorshift32)
+    //
+    // intentionally simple so we can have multithreaded
+    // access w/o tearing state.
+    //
+    static volatile unsigned s_rng = 100;
+
+    unsigned x = s_rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s_rng = x;
+    return x;
+}
+
+HCIMPL2(void, JIT_ClassProfile32, Object *obj, void* tableAddress)
 {
     FCALL_CONTRACT;
     FC_GC_POLL_NOT_NEEDED();
@@ -5246,11 +5240,11 @@ HCIMPL2(void, JIT_ClassProfile, Object *obj, void* tableAddress)
     OBJECTREF objRef = ObjectToOBJECTREF(obj);
     VALIDATEOBJECTREF(objRef);
 
-    ICorJitInfo::ClassProfile* const classProfile = (ICorJitInfo::ClassProfile*) tableAddress;
+    ICorJitInfo::ClassProfile32* const classProfile = (ICorJitInfo::ClassProfile32*) tableAddress;
     volatile unsigned* pCount = (volatile unsigned*) &classProfile->Count;
-    const unsigned count = *pCount++;
-    const unsigned S = ICorJitInfo::ClassProfile::SIZE;
-    const unsigned N = ICorJitInfo::ClassProfile::SAMPLE_INTERVAL;
+    const unsigned count = (*pCount)++;
+    const unsigned S = ICorJitInfo::ClassProfile32::SIZE;
+    const unsigned N = ICorJitInfo::ClassProfile32::SAMPLE_INTERVAL;
     _ASSERTE(N >= S);
 
     if (objRef == NULL)
@@ -5260,12 +5254,13 @@ HCIMPL2(void, JIT_ClassProfile, Object *obj, void* tableAddress)
 
     MethodTable* pMT = objRef->GetMethodTable();
 
-    // If the object class is collectible, record NULL
-    // for the class handle.
+    // If the object class is collectible, record an unknown typehandle.
+    // We do this instead of recording NULL so that we won't over-estimate
+    // the likelihood of known type handles.
     //
     if (pMT->GetLoaderAllocator()->IsCollectible())
     {
-        pMT = NULL;
+        pMT = (MethodTable*)DEFAULT_UNKNOWN_TYPEHANDLE;
     }
 
 #ifdef _DEBUG
@@ -5281,18 +5276,7 @@ HCIMPL2(void, JIT_ClassProfile, Object *obj, void* tableAddress)
     }
     else
     {
-        // generate a random number (xorshift32)
-        //
-        // intentionally simple so we can have multithreaded
-        // access w/o tearing state.
-        //
-        static volatile unsigned s_rng = 100;
-
-        unsigned x = s_rng;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        s_rng = x;
+        unsigned x = ClassProfileRand();
 
         // N is the sampling window size,
         // it should be larger than the table size.
@@ -5306,6 +5290,56 @@ HCIMPL2(void, JIT_ClassProfile, Object *obj, void* tableAddress)
         //
         // For S=4, N=128, we'll sample (on average) every 32nd call.
         //
+        if ((x % N) < S)
+        {
+            unsigned i = x % S;
+            classProfile->ClassTable[i] = (CORINFO_CLASS_HANDLE)pMT;
+        }
+    }
+}
+HCIMPLEND
+
+// Version of helper above used when the count is 64-bit
+HCIMPL2(void, JIT_ClassProfile64, Object *obj, void* tableAddress)
+{
+    FCALL_CONTRACT;
+    FC_GC_POLL_NOT_NEEDED();
+
+    OBJECTREF objRef = ObjectToOBJECTREF(obj);
+    VALIDATEOBJECTREF(objRef);
+
+    ICorJitInfo::ClassProfile64* const classProfile = (ICorJitInfo::ClassProfile64*) tableAddress;
+    volatile uint64_t* pCount = (volatile uint64_t*) &classProfile->Count;
+    const uint64_t count = (*pCount)++;
+    const unsigned S = ICorJitInfo::ClassProfile32::SIZE;
+    const unsigned N = ICorJitInfo::ClassProfile32::SAMPLE_INTERVAL;
+    _ASSERTE(N >= S);
+
+    if (objRef == NULL)
+    {
+        return;
+    }
+
+    MethodTable* pMT = objRef->GetMethodTable();
+
+    if (pMT->GetLoaderAllocator()->IsCollectible())
+    {
+        pMT = (MethodTable*)DEFAULT_UNKNOWN_TYPEHANDLE;
+    }
+
+#ifdef _DEBUG
+    PgoManager::VerifyAddress(classProfile);
+    PgoManager::VerifyAddress(classProfile + 1);
+#endif
+
+    if (count < S)
+    {
+        classProfile->ClassTable[count] = (CORINFO_CLASS_HANDLE)pMT;
+    }
+    else
+    {
+        unsigned x = ClassProfileRand();
+
         if ((x % N) < S)
         {
             unsigned i = x % S;
@@ -5360,7 +5394,7 @@ EXCEPTION_HANDLER_DECL(FastNExportExceptHandler);
 #endif
 
 // This is a slower version of the reverse PInvoke enter function.
-NOINLINE static void JIT_ReversePInvokeEnterRare(ReversePInvokeFrame* frame, void* traceAddr)
+NOINLINE static void JIT_ReversePInvokeEnterRare(ReversePInvokeFrame* frame, void* returnAddr, UMEntryThunk* pThunk = NULL)
 {
     _ASSERTE(frame != NULL);
 
@@ -5389,11 +5423,11 @@ NOINLINE static void JIT_ReversePInvokeEnterRare(ReversePInvokeFrame* frame, voi
     // Increment/DecrementTraceCallCount() will bump
     // g_TrapReturningThreads for us.
     if (CORDebuggerTraceCall())
-        g_pDebugInterface->TraceCall((const BYTE*)traceAddr);
+        g_pDebugInterface->TraceCall(pThunk ? (const BYTE*)pThunk->GetManagedTarget() : (const BYTE*)returnAddr);
 #endif // DEBUGGING_SUPPORTED
 }
 
-NOINLINE static void JIT_ReversePInvokeEnterRare2(ReversePInvokeFrame* frame, void* traceAddr)
+NOINLINE static void JIT_ReversePInvokeEnterRare2(ReversePInvokeFrame* frame, void* returnAddr, UMEntryThunk* pThunk = NULL)
 {
     frame->currentThread->RareDisablePreemptiveGC();
 #ifdef DEBUGGING_SUPPORTED
@@ -5403,7 +5437,7 @@ NOINLINE static void JIT_ReversePInvokeEnterRare2(ReversePInvokeFrame* frame, vo
     // Increment/DecrementTraceCallCount() will bump
     // g_TrapReturningThreads for us.
     if (CORDebuggerTraceCall())
-        g_pDebugInterface->TraceCall((const BYTE*)traceAddr);
+        g_pDebugInterface->TraceCall(pThunk ? (const BYTE*)pThunk->GetManagedTarget() : (const BYTE*)returnAddr);
 #endif // DEBUGGING_SUPPORTED
 }
 
@@ -5414,7 +5448,7 @@ NOINLINE static void JIT_ReversePInvokeEnterRare2(ReversePInvokeFrame* frame, vo
 // As a result, we specially decorate this method to have the correct calling convention
 // and argument ordering for an HCALL, but we don't use the HCALL macros and contracts
 // since this method doesn't follow the contracts.
-void F_CALL_CONV HCCALL3(JIT_ReversePInvokeEnterTrackTransitions, ReversePInvokeFrame* frame, CORINFO_METHOD_HANDLE handle, void* secretArg)
+HCIMPL3_RAW(void, JIT_ReversePInvokeEnterTrackTransitions, ReversePInvokeFrame* frame, CORINFO_METHOD_HANDLE handle, void* secretArg)
 {
     _ASSERTE(frame != NULL && handle != NULL);
 
@@ -5445,12 +5479,16 @@ void F_CALL_CONV HCCALL3(JIT_ReversePInvokeEnterTrackTransitions, ReversePInvoke
         thread->m_fPreemptiveGCDisabled.StoreWithoutBarrier(1);
         if (g_TrapReturningThreads.LoadWithoutBarrier() != 0)
         {
-            JIT_ReversePInvokeEnterRare2(frame, _ReturnAddress());
+            // If we're in an IL stub, we want to trace the address of the target method,
+            // not the next instruction in the stub.
+            JIT_ReversePInvokeEnterRare2(frame, _ReturnAddress(), GetMethod(handle)->IsILStub() ? (UMEntryThunk*)secretArg : (UMEntryThunk*)NULL);
         }
     }
     else
     {
-        JIT_ReversePInvokeEnterRare(frame, _ReturnAddress());
+        // If we're in an IL stub, we want to trace the address of the target method,
+        // not the next instruction in the stub.
+        JIT_ReversePInvokeEnterRare(frame, _ReturnAddress(), GetMethod(handle)->IsILStub() ? (UMEntryThunk*)secretArg  : (UMEntryThunk*)NULL);
     }
 
 #ifndef FEATURE_EH_FUNCLETS
@@ -5459,8 +5497,9 @@ void F_CALL_CONV HCCALL3(JIT_ReversePInvokeEnterTrackTransitions, ReversePInvoke
     INSTALL_EXCEPTION_HANDLING_RECORD(&frame->record.m_ExReg);
 #endif
 }
+HCIMPLEND_RAW
 
-void F_CALL_CONV HCCALL1(JIT_ReversePInvokeEnter, ReversePInvokeFrame* frame)
+HCIMPL1_RAW(void, JIT_ReversePInvokeEnter, ReversePInvokeFrame* frame)
 {
     _ASSERTE(frame != NULL);
 
@@ -5491,8 +5530,9 @@ void F_CALL_CONV HCCALL1(JIT_ReversePInvokeEnter, ReversePInvokeFrame* frame)
     INSTALL_EXCEPTION_HANDLING_RECORD(&frame->record.m_ExReg);
 #endif
 }
+HCIMPLEND_RAW
 
-void F_CALL_CONV HCCALL1(JIT_ReversePInvokeExitTrackTransitions, ReversePInvokeFrame* frame)
+HCIMPL1_RAW(void, JIT_ReversePInvokeExitTrackTransitions, ReversePInvokeFrame* frame)
 {
     _ASSERTE(frame != NULL);
     _ASSERTE(frame->currentThread == GetThread());
@@ -5513,8 +5553,9 @@ void F_CALL_CONV HCCALL1(JIT_ReversePInvokeExitTrackTransitions, ReversePInvokeF
     }
 #endif
 }
+HCIMPLEND_RAW
 
-void F_CALL_CONV HCCALL1(JIT_ReversePInvokeExit, ReversePInvokeFrame* frame)
+HCIMPL1_RAW(void, JIT_ReversePInvokeExit, ReversePInvokeFrame* frame)
 {
     _ASSERTE(frame != NULL);
     _ASSERTE(frame->currentThread == GetThread());
@@ -5528,6 +5569,7 @@ void F_CALL_CONV HCCALL1(JIT_ReversePInvokeExit, ReversePInvokeFrame* frame)
     UNINSTALL_EXCEPTION_HANDLING_RECORD(&frame->record.m_ExReg);
 #endif
 }
+HCIMPLEND_RAW
 
 //========================================================================
 //

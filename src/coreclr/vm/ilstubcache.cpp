@@ -14,26 +14,15 @@
 #include "jitinterface.h"
 #include "sigbuilder.h"
 #include "ngenhash.inl"
-#include "compile.h"
 
 #include "eventtrace.h"
 
 const char* FormatSig(MethodDesc* pMD, LoaderHeap *pHeap, AllocMemTracker *pamTracker);
 
-ILStubCache::ILStubCache(LoaderHeap *pHeap) :
-    CClosedHashBase(
-#ifdef _DEBUG
-                      3,
-#else
-                      17,    // CClosedHashTable will grow as necessary
-#endif
-
-                      sizeof(ILCHASHENTRY),
-                      FALSE
-                   ),
-    m_crst(CrstStubCache, CRST_UNSAFE_ANYMODE),
-    m_heap(pHeap),
-    m_pStubMT(NULL)
+ILStubCache::ILStubCache(LoaderHeap *pHeap)
+    : m_crst(CrstStubCache, CRST_UNSAFE_ANYMODE)
+    , m_heap(pHeap)
+    , m_pStubMT(NULL)
 {
     WRAPPER_NO_CONTRACT;
 }
@@ -45,7 +34,6 @@ void ILStubCache::Init(LoaderHeap* pHeap)
     CONSISTENCY_CHECK(NULL == m_heap);
     m_heap = pHeap;
 }
-
 
 #ifndef DACCESS_COMPILE
 
@@ -195,7 +183,7 @@ MethodDesc* ILStubCache::CreateNewMethodDesc(LoaderHeap* pCreationHeap, MethodTa
     pMD->SetStoredMethodSig(pNewSig, cbNewSig);
 
     SigPointer  sigPtr(pNewSig, cbNewSig);
-    ULONG       callConvInfo;
+    uint32_t    callConvInfo;
     IfFailThrow(sigPtr.GetCallingConvInfo(&callConvInfo));
 
     if (!(callConvInfo & CORINFO_CALLCONV_HASTHIS))
@@ -351,7 +339,7 @@ MethodTable* ILStubCache::GetOrCreateStubMethodTable(Module* pModule)
     CONTRACT_END;
 
 #ifdef _DEBUG
-    if (pModule->IsSystem() || pModule->GetDomain()->AsAppDomain()->IsCompilationDomain())
+    if (pModule->IsSystem())
     {
         // in the shared domain and compilation AD we are associated with the module
         CONSISTENCY_CHECK(pModule->GetILStubCache() == this);
@@ -434,8 +422,8 @@ MethodTable* ILStubCache::GetOrCreateStubMethodTable(Module* pModule)
 //
 
 MethodDesc* ILStubCache::GetStubMethodDesc(
-    MethodDesc *pTargetMD,
-    ILStubHashBlob* pParams,
+    MethodDesc* pTargetMD,
+    ILStubHashBlob* pHashBlob,
     DWORD dwStubFlags,
     Module* pSigModule,
     PCCOR_SIGNATURE pSig,
@@ -452,27 +440,21 @@ MethodDesc* ILStubCache::GetStubMethodDesc(
     CONTRACT_END;
 
     MethodDesc*     pMD         = NULL;
-    bool bFireETWCacheHitEvent = true;
 
 #ifndef DACCESS_COMPILE
     ILStubHashBlob* pBlob       = NULL;
 
     INDEBUG(LPCSTR  pszResult   = "[hit cache]");
 
-
     if (SF_IsSharedStub(dwStubFlags))
     {
         CrstHolder ch(&m_crst);
 
         // Try to find the stub
-        ILCHASHENTRY*   phe         = NULL;
-
-        phe = (ILCHASHENTRY*)Find((LPVOID)pParams);
+        const ILStubCacheEntry* phe = m_hashMap.LookupPtr(pHashBlob);
         if (phe)
         {
             pMD = phe->m_pMethodDesc;
-            if (pMD == pLastMD)
-                bFireETWCacheHitEvent = false;
         }
     }
 
@@ -501,55 +483,34 @@ MethodDesc* ILStubCache::GetStubMethodDesc(
 
         if (SF_IsSharedStub(dwStubFlags))
         {
-            size_t cbSizeOfBlob = pParams->m_cbSizeOfBlob;
-            AllocMemHolder<ILStubHashBlob> pBlobHolder( m_heap->AllocMem(S_SIZE_T(cbSizeOfBlob)) );
+            size_t cbSizeOfBlob = pHashBlob->m_cbSizeOfBlob;
 
             CrstHolder ch(&m_crst);
 
-            ILCHASHENTRY*   phe         = NULL;
-
-            bool bNew;
-            phe = (ILCHASHENTRY*)FindOrAdd((LPVOID)pParams, bNew);
-            bILStubCreator |= bNew;
-
-            if (NULL != phe)
+            const ILStubCacheEntry* phe = m_hashMap.LookupPtr(pHashBlob);
+            if (phe == NULL)
             {
-                if (bNew)
-                {
-                    pBlobHolder.SuppressRelease();
+                AllocMemHolder<ILStubHashBlob> pBlobHolder( m_heap->AllocMem(S_SIZE_T(cbSizeOfBlob)) );
+                pBlob = pBlobHolder;
+                _ASSERTE(pHashBlob->m_cbSizeOfBlob == cbSizeOfBlob);
+                memcpy(pBlob, pHashBlob, cbSizeOfBlob);
 
-                    phe->m_pMethodDesc   = pMD;
-                    pBlob = pBlobHolder;
-                    phe->m_pBlob         = pBlob;
+                m_hashMap.Add(ILStubCacheEntry{ pMD, pBlob });
+                pBlobHolder.SuppressRelease();
 
-                    _ASSERTE(pParams->m_cbSizeOfBlob == cbSizeOfBlob);
-                    memcpy(pBlob, pParams, cbSizeOfBlob);
-
-                    INDEBUG(pszResult   = "[missed cache]");
-                    bFireETWCacheHitEvent = false;
-                }
-                else
-                {
-                    INDEBUG(pszResult   = "[hit cache][wasted new MethodDesc due to race]");
-                }
-                pMD = phe->m_pMethodDesc;
+                INDEBUG(pszResult   = "[missed cache]");
+                bILStubCreator = true;
             }
             else
             {
-                pMD = NULL;
+                INDEBUG(pszResult   = "[hit cache][wasted new MethodDesc due to race]");
+                pMD = phe->m_pMethodDesc;
             }
         }
         else
         {
             INDEBUG(pszResult   = "[cache disabled for COM->CLR field access stubs]");
         }
-    }
-
-
-    if (!pMD)
-    {
-        // Couldn't grow hash table due to lack of memory.
-        COMPlusThrowOM();
     }
 
 #ifdef _DEBUG
@@ -562,7 +523,7 @@ MethodDesc* ILStubCache::GetStubMethodDesc(
     RETURN pMD;
 }
 
-void ILStubCache::DeleteEntry(void* pParams)
+void ILStubCache::DeleteEntry(ILStubHashBlob* pHashBlob)
 {
     CONTRACTL
     {
@@ -571,18 +532,16 @@ void ILStubCache::DeleteEntry(void* pParams)
         MODE_ANY;
     }
     CONTRACTL_END;
+
     CrstHolder ch(&m_crst);
 
-    ILCHASHENTRY*   phe         = NULL;
-
-    phe = (ILCHASHENTRY*)Find((LPVOID)pParams);
-    if (phe)
+    const ILStubCacheEntry *phe = m_hashMap.LookupPtr(pHashBlob);
+    if (phe != NULL)
     {
 #ifdef _DEBUG
         LOG((LF_STUBS, LL_INFO1000, "ILSTUBCACHE: ILStubCache::DeleteEntry StubMD: %p\n", phe->m_pMethodDesc));
 #endif
-
-        Delete(pParams);
+        m_hashMap.Remove(pHashBlob);
     }
 }
 
@@ -603,346 +562,28 @@ void ILStubCache::AddMethodDescChunkWithLockTaken(MethodDesc *pMD)
 #endif // DACCESS_COMPILE
 }
 
-//---------------------------------------------------------
-// Destructor
-//---------------------------------------------------------
-ILStubCache::~ILStubCache()
+ILStubCache::ILStubCacheTraits::count_t ILStubCache::ILStubCacheTraits::Hash(_In_ key_t key)
 {
-}
+    LIMITED_METHOD_CONTRACT;
 
-
-//*****************************************************************************
-// Hash is called with a pointer to an element in the table.  You must override
-// this method and provide a hash algorithm for your element type.
-//*****************************************************************************
-unsigned int ILStubCache::Hash(       // The key value.
-    void const*  pData)                // Raw data to hash.
-{
-    CONTRACTL
-    {
-        NOTHROW;
-        GC_NOTRIGGER;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
-
-    const ILStubHashBlob* pBlob = (const ILStubHashBlob *)pData;
-
-    size_t cb   = pBlob->m_cbSizeOfBlob - sizeof(ILStubHashBlobBase);
+    size_t cb = key->m_cbSizeOfBlob - sizeof(ILStubHashBlobBase);
     int   hash = 0;
 
     for (size_t i = 0; i < cb; i++)
     {
-        hash = _rotl(hash,1) + pBlob->m_rgbBlobData[i];
+        hash = _rotl(hash, 1) + key->m_rgbBlobData[i];
     }
 
     return hash;
 }
 
-//*****************************************************************************
-// Compare is used in the typical memcmp way, 0 is eqaulity, -1/1 indicate
-// direction of miscompare.  In this system everything is always equal or not.
-//*****************************************************************************
-unsigned int ILStubCache::Compare(    // 0, -1, or 1.
-    void const*  pData,                // Raw key data on lookup.
-    BYTE*        pElement)             // The element to compare data against.
-{
-    CONTRACTL
-    {
-        NOTHROW;
-        GC_NOTRIGGER;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
-
-    const ILStubHashBlob* pBlob1    = (const ILStubHashBlob*)pData;
-    const ILStubHashBlob* pBlob2    = (const ILStubHashBlob*)GetKey(pElement);
-    size_t cb1 = pBlob1->m_cbSizeOfBlob - sizeof(ILStubHashBlobBase);
-    size_t cb2 = pBlob2->m_cbSizeOfBlob - sizeof(ILStubHashBlobBase);
-
-    if (cb1 != cb2)
-    {
-        return 1; // not equal
-    }
-    else
-    {
-        // @TODO: use memcmp
-        for (size_t i = 0; i < cb1; i++)
-        {
-            if (pBlob1->m_rgbBlobData[i] != pBlob2->m_rgbBlobData[i])
-            {
-                return 1; // not equal
-            }
-        }
-        return 0;   // equal
-    }
-}
-
-//*****************************************************************************
-// Return true if the element is free to be used.
-//*****************************************************************************
-CClosedHashBase::ELEMENTSTATUS ILStubCache::Status(     // The status of the entry.
-    BYTE*        pElement)             // The element to check.
-{
-    CONTRACTL
-    {
-        NOTHROW;
-        GC_NOTRIGGER;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
-
-    MethodDesc* pMD = ((ILCHASHENTRY*)pElement)->m_pMethodDesc;
-
-    if (pMD == NULL)
-    {
-        return FREE;
-    }
-    else if (pMD == (MethodDesc*)(-((INT_PTR)1)))
-    {
-        return DELETED;
-    }
-    else
-    {
-        return USED;
-    }
-}
-
-//*****************************************************************************
-// Sets the status of the given element.
-//*****************************************************************************
-void ILStubCache::SetStatus(
-    BYTE*         pElement,            // The element to set status for.
-    CClosedHashBase::ELEMENTSTATUS eStatus)             // New status.
-{
-    CONTRACTL
-    {
-        NOTHROW;
-        GC_NOTRIGGER;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
-
-    ILCHASHENTRY* phe = (ILCHASHENTRY*)pElement;
-
-    switch (eStatus)
-    {
-        case FREE:    phe->m_pMethodDesc = NULL;   break;
-        case DELETED: phe->m_pMethodDesc = (MethodDesc*)(-((INT_PTR)1)); break;
-        default:
-            _ASSERTE(!"MLCacheEntry::SetStatus(): Bad argument.");
-    }
-}
-
-//*****************************************************************************
-// Returns the internal key value for an element.
-//*****************************************************************************
-void* ILStubCache::GetKey(             // The data to hash on.
-    BYTE*        pElement)             // The element to return data ptr for.
-{
-    CONTRACTL
-    {
-        NOTHROW;
-        GC_NOTRIGGER;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
-
-    ILCHASHENTRY* phe = (ILCHASHENTRY*)pElement;
-    return (void *)(phe->m_pBlob);
-}
-
-#ifdef FEATURE_PREJIT
-
-// ============================================================================
-// Stub method hash entry methods
-// ============================================================================
-PTR_MethodDesc StubMethodHashEntry::GetMethod()
-{
-    LIMITED_METHOD_DAC_CONTRACT;
-    return pMD;
-}
-
-PTR_MethodDesc StubMethodHashEntry::GetStubMethod()
-{
-    LIMITED_METHOD_DAC_CONTRACT;
-    return pStubMD;
-}
-
-#ifndef DACCESS_COMPILE
-
-void StubMethodHashEntry::SetMethodAndStub(MethodDesc *pMD, MethodDesc *pStubMD)
-{
-    LIMITED_METHOD_CONTRACT;
-    this->pMD = pMD;
-    this->pStubMD = pStubMD;
-}
-
-// ============================================================================
-// Stub method hash table methods
-// ============================================================================
-/* static */ StubMethodHashTable *StubMethodHashTable::Create(LoaderAllocator *pAllocator, Module *pModule, DWORD dwNumBuckets, AllocMemTracker *pamTracker)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_NOTRIGGER;
-        INJECT_FAULT(COMPlusThrowOM(););
-    }
-    CONTRACTL_END
-
-    LoaderHeap *pHeap = pAllocator->GetLowFrequencyHeap();
-    StubMethodHashTable *pThis = (StubMethodHashTable *)pamTracker->Track(pHeap->AllocMem((S_SIZE_T)sizeof(StubMethodHashTable)));
-
-    new (pThis) StubMethodHashTable(pModule, pHeap, dwNumBuckets);
-
-    return pThis;
-}
-
-// Calculate a hash value for a key
-static DWORD Hash(MethodDesc *pMD)
+bool ILStubCache::ILStubCacheTraits::Equals(_In_ key_t lhs, _In_ key_t rhs)
 {
     LIMITED_METHOD_CONTRACT;
 
-    DWORD dwHash = 0x87654321;
-#define INST_HASH_ADD(_value) dwHash = ((dwHash << 5) + dwHash) ^ (_value)
-
-    INST_HASH_ADD(pMD->GetMemberDef());
-
-    Instantiation inst = pMD->GetClassInstantiation();
-    for (DWORD i = 0; i < inst.GetNumArgs(); i++)
-    {
-        TypeHandle thArg = inst[i];
-
-        if (thArg.GetMethodTable())
-        {
-            INST_HASH_ADD(thArg.GetCl());
-
-            Instantiation sArgInst = thArg.GetInstantiation();
-            for (DWORD j = 0; j < sArgInst.GetNumArgs(); j++)
-            {
-                TypeHandle thSubArg = sArgInst[j];
-                if (thSubArg.GetMethodTable())
-                    INST_HASH_ADD(thSubArg.GetCl());
-                else
-                    INST_HASH_ADD(thSubArg.GetSignatureCorElementType());
-            }
-        }
-        else
-            INST_HASH_ADD(thArg.GetSignatureCorElementType());
-    }
-
-    return dwHash;
-}
-
-MethodDesc *StubMethodHashTable::FindMethodDesc(MethodDesc *pMD)
-{
-    CONTRACTL
-    {
-        NOTHROW;
-        GC_NOTRIGGER;
-        FORBID_FAULT;
-    }
-    CONTRACTL_END
-
-    MethodDesc *pMDResult = NULL;
-
-    DWORD dwHash = Hash(pMD);
-    StubMethodHashEntry_t* pSearch;
-    LookupContext sContext;
-
-    for (pSearch = BaseFindFirstEntryByHash(dwHash, &sContext);
-         pSearch != NULL;
-         pSearch = BaseFindNextEntryByHash(&sContext))
-    {
-        if (pSearch->GetMethod() == pMD)
-        {
-            pMDResult = pSearch->GetStubMethod();
-            break;
-        }
-    }
-
-    return pMDResult;
-}
-
-// Add method desc to the hash table; must not be present already
-void StubMethodHashTable::InsertMethodDesc(MethodDesc *pMD, MethodDesc *pStubMD)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_NOTRIGGER;
-        INJECT_FAULT(COMPlusThrowOM(););
-        PRECONDITION(CheckPointer(pMD));
-        PRECONDITION(CheckPointer(pStubMD));
-    }
-    CONTRACTL_END
-
-    StubMethodHashEntry_t *pNewEntry = (StubMethodHashEntry_t *)BaseAllocateEntry(NULL);
-    pNewEntry->SetMethodAndStub(pMD, pStubMD);
-
-    DWORD dwHash = Hash(pMD);
-    BaseInsertEntry(dwHash, pNewEntry);
-}
-
-#ifdef FEATURE_NATIVE_IMAGE_GENERATION
-// Save the hash table and any method descriptors referenced by it
-void StubMethodHashTable::Save(DataImage *image, CorProfileData *pProfileData)
-{
-    WRAPPER_NO_CONTRACT;
-    BaseSave(image, pProfileData);
-}
-
-void StubMethodHashTable::Fixup(DataImage *image)
-{
-    WRAPPER_NO_CONTRACT;
-    BaseFixup(image);
-}
-
-void StubMethodHashTable::FixupEntry(DataImage *pImage, StubMethodHashEntry_t *pEntry, void *pFixupBase, DWORD cbFixupOffset)
-{
-    WRAPPER_NO_CONTRACT;
-    pImage->FixupField(pFixupBase, cbFixupOffset + offsetof(StubMethodHashEntry_t, pMD), pEntry->GetMethod());
-    pImage->FixupField(pFixupBase, cbFixupOffset + offsetof(StubMethodHashEntry_t, pStubMD), pEntry->GetStubMethod());
-}
-
-bool StubMethodHashTable::ShouldSave(DataImage *pImage, StubMethodHashEntry_t *pEntry)
-{
-    STANDARD_VM_CONTRACT;
-
-    MethodDesc *pMD = pEntry->GetMethod();
-    if (pMD->GetClassification() == mcInstantiated)
-    {
-        // save entries only for "accepted" methods
-        if (!pImage->GetPreloader()->IsMethodInTransitiveClosureOfInstantiations(CORINFO_METHOD_HANDLE(pMD)))
-            return false;
-    }
-
-    // Save the entry only if the native code was successfully generated for the stub
-    if (pImage->GetCodeAddress(pEntry->GetStubMethod()) == NULL)
+    if (lhs->m_cbSizeOfBlob != rhs->m_cbSizeOfBlob)
         return false;
 
-    return true;
+    size_t blobDataSize = lhs->m_cbSizeOfBlob - sizeof(ILStubHashBlobBase);
+    return memcmp(lhs->m_rgbBlobData, rhs->m_rgbBlobData, blobDataSize) == 0;
 }
-#endif // FEATURE_NATIVE_IMAGE_GENERATION
-
-#endif // !DACCESS_COMPILE
-
-#ifdef DACCESS_COMPILE
-
-void StubMethodHashTable::EnumMemoryRegions(CLRDataEnumMemoryFlags flags)
-{
-    SUPPORTS_DAC;
-    BaseEnumMemoryRegions(flags);
-}
-
-void StubMethodHashTable::EnumMemoryRegionsForEntry(StubMethodHashEntry_t *pEntry, CLRDataEnumMemoryFlags flags)
-{
-    SUPPORTS_DAC;
-    if (pEntry->GetMethod().IsValid())
-        pEntry->GetMethod()->EnumMemoryRegions(flags);
-}
-
-#endif // DACCESS_COMPILE
-
-#endif // FEATURE_PREJIT

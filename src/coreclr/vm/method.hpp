@@ -23,9 +23,7 @@
 #include "eeconfig.h"
 #include "precode.h"
 
-#ifndef FEATURE_PREJIT
 #include "fixuppointer.h"
-#endif
 
 class Stub;
 class FCallMethodDesc;
@@ -254,7 +252,6 @@ public:
     void SetMethodEntryPoint(PCODE addr);
     BOOL SetStableEntryPointInterlocked(PCODE addr);
 
-    BOOL HasTemporaryEntryPoint();
     PCODE GetTemporaryEntryPoint();
 
     void SetTemporaryEntryPoint(LoaderAllocator *pLoaderAllocator, AllocMemTracker *pamTracker);
@@ -313,11 +310,6 @@ public:
     void InterlockedUpdateFlags2(BYTE bMask, BOOL fSet);
 
     Precode* GetOrCreatePrecode();
-
-#ifdef FEATURE_PREJIT
-    Precode *     GetSavedPrecode(DataImage *image);
-    Precode *     GetSavedPrecodeOrNull(DataImage *image);
-#endif // FEATURE_PREJIT
 
     // Given a code address return back the MethodDesc whenever possible
     //
@@ -514,9 +506,7 @@ public:
     CodeVersionManager* GetCodeVersionManager();
 #endif
 
-#ifndef CROSSGEN_COMPILE
     MethodDescBackpatchInfoTracker* GetBackpatchInfoTracker();
-#endif
 
     PTR_LoaderAllocator GetLoaderAllocator();
 
@@ -525,11 +515,6 @@ public:
     LoaderAllocator * GetDomainSpecificLoaderAllocator();
 
     Module* GetLoaderModule();
-
-    Module* GetZapModule();
-
-    // Does this immediate item live in an NGEN module?
-    BOOL IsZapped();
 
     // Strip off method and class instantiation if present and replace by the typical instantiation
     // e.g. C<int>.m<string> -> C<T>.m<U>.  Does not modify the MethodDesc, but returns
@@ -668,6 +653,7 @@ public:
         return GetMethodTable()->IsInterface();
     }
 
+    BOOL HasUnmanagedCallConvAttribute();
     BOOL HasUnmanagedCallersOnlyAttribute();
     BOOL ShouldSuppressGCTransition();
 
@@ -1078,11 +1064,6 @@ public:
     inline WORD GetSlot()
     {
         LIMITED_METHOD_DAC_CONTRACT;
-#ifndef DACCESS_COMPILE
-        // The DAC build uses this method to test for "sanity" of a MethodDesc, and
-        // doesn't need the assert.
-        _ASSERTE(! IsEnCAddedMethod() || !"Cannot get slot for method added via EnC");
-#endif // !DACCESS_COMPILE
 
         // Check if this MD is using the packed slot layout
         if (!RequiresFullSlotNumber())
@@ -1237,7 +1218,7 @@ private:
         _ASSERTE(IsVersionable());
         _ASSERTE(IsIL() || IsDynamicMethod());
 
-#if defined(FEATURE_CODE_VERSIONING) && !defined(CROSSGEN_COMPILE)
+#if defined(FEATURE_CODE_VERSIONING)
         _ASSERTE(CodeVersionManager::IsMethodSupported(PTR_MethodDesc(this)));
 
         // For a method eligible for code versioning and vtable slot backpatch:
@@ -1316,17 +1297,11 @@ public:
     {
         WRAPPER_NO_CONTRACT;
 
-#ifndef CROSSGEN_COMPILE
         // This is the only case currently. In the future, a method that does not have a vtable slot may still record entry
         // point slots that need to be backpatched on entry point change, and in such cases the conditions here may be changed.
         return IsVersionableWithVtableSlotBackpatch();
-#else
-        // Entry point slot backpatch is disabled for CrossGen
-        return false;
-#endif
     }
 
-#ifndef CROSSGEN_COMPILE
 
 private:
     // Gets the prestub entry point to use for backpatching. Entry point slot backpatch uses this entry point as an oracle to
@@ -1411,8 +1386,8 @@ public:
     void TrySetInitialCodeEntryPointForVersionableMethod(PCODE entryPoint, bool mayHaveEntryPointSlotsToBackpatch);
     void SetCodeEntryPoint(PCODE entryPoint);
     void ResetCodeEntryPoint();
+    void ResetCodeEntryPointForEnC();
 
-#endif // !CROSSGEN_COMPILE
 
 public:
     bool RequestedAggressiveOptimization()
@@ -1668,99 +1643,6 @@ public:
 
     MethodImpl *GetMethodImpl();
 
-
-#if defined(FEATURE_PREJIT ) && !defined(DACCESS_COMPILE)
-    //================================================================
-    // Precompilation (NGEN)
-
-    void Save(DataImage *image);
-    void Fixup(DataImage *image);
-    void FixupSlot(DataImage *image, PVOID p, SSIZE_T offset, ZapRelocationType type = IMAGE_REL_BASED_PTR);
-
-    //
-    // Helper class used to regroup MethodDesc chunks before saving them into NGen image.
-    // The regrouping takes into account IBC data and optional NGen-specific MethodDesc members.
-    //
-    class SaveChunk
-    {
-        DataImage * m_pImage;
-
-        ZapStoredStructure * m_pFirstNode;
-        MethodDescChunk * m_pLastChunk;
-
-        typedef enum _MethodPriorityEnum
-        {
-            NoFlags = -1,
-            HotMethodDesc = 0x0,
-            WriteableMethodDesc = 0x1,
-            ColdMethodDesc = 0x2,
-            ColdWriteableMethodDesc=  ColdMethodDesc | WriteableMethodDesc
-
-        } MethodPriorityEnum;
-
-        struct MethodInfo
-        {
-            MethodDesc * m_pMD;
-            //MethodPriorityEnum
-            BYTE m_priority;
-
-            BOOL m_fHasPrecode:1;
-            BOOL m_fHasNativeCodeSlot:1;
-            BOOL m_fHasFixupList:1;
-        };
-
-        InlineSArray<MethodInfo, 20> m_methodInfos;
-
-        static int __cdecl MethodInfoCmp(const void* a_, const void* b_);
-
-        SIZE_T GetSavedMethodDescSize(MethodInfo * pMethodInfo);
-
-        void SaveOneChunk(COUNT_T start, COUNT_T count, ULONG size, DWORD priority);
-
-    public:
-        SaveChunk(DataImage * image)
-            : m_pImage(image), m_pFirstNode(NULL), m_pLastChunk(NULL)
-        {
-            LIMITED_METHOD_CONTRACT;
-        }
-
-        void Append(MethodDesc * pMD);
-
-        ZapStoredStructure * Save();
-    };
-
-    bool CanSkipDoPrestub(MethodDesc * callerMD,
-                          CorInfoIndirectCallReason *pReason,
-                          CORINFO_ACCESS_FLAGS  accessFlags = CORINFO_ACCESS_ANY);
-
-    // This is different from !IsRestored() in that it checks if restoring
-    // will ever be needed for this ngened data-structure.
-    // This is to be used at ngen time of a dependent module to determine
-    // if it can be accessed directly, or if the restoring mechanism needs
-    // to be hooked in.
-    BOOL NeedsRestore(DataImage *image, BOOL fAssumeMethodTableRestored = FALSE)
-    {
-        WRAPPER_NO_CONTRACT;
-        return ComputeNeedsRestore(image, NULL, fAssumeMethodTableRestored);
-    }
-
-    BOOL ComputeNeedsRestore(DataImage *image, TypeHandleList *pVisited, BOOL fAssumeMethodTableRestored = FALSE);
-
-    //
-    // After the zapper compiles all code in a module it may attempt
-    // to populate entries in all dictionaries
-    // associated with instantiations of generic methods.  This is an optional step - nothing will
-    // go wrong at runtime except we may get more one-off calls to JIT_GenericHandle.
-    // Although these are one-off we prefer to avoid them since they touch metadata
-    // pages.
-    //
-    // Fully populating a dictionary may in theory load more types, methods etc. However
-    // for the moment only those entries that refer to things that
-    // are already loaded will be filled in.
-    void PrepopulateDictionary(DataImage * image, BOOL nonExpansive);
-
-#endif // FEATURE_PREJIT && !DACCESS_COMPILE
-
     TADDR GetFixupList();
 
     BOOL IsRestored_NoLogging();
@@ -1808,7 +1690,7 @@ public:
     void PrepareForUseAsADependencyOfANativeImage()
     {
         WRAPPER_NO_CONTRACT;
-        if (!IsZapped() && !HaveValueTypeParametersBeenWalked())
+        if (!HaveValueTypeParametersBeenWalked())
             PrepareForUseAsADependencyOfANativeImageWorker();
     }
 
@@ -1825,7 +1707,7 @@ protected:
                                                                       // These are seperate to allow the flags space available and used to be obvious here
                                                                       // and for the logic that splits the token to be algorithmically generated based on the
                                                                       // #define
-        enum_flag3_HasForwardedValuetypeParameter           = 0x4000, // Indicates that a type-forwarded type is used as a valuetype parameter (this flag is only valid for ngenned items)
+        // unused                                           = 0x4000,
         enum_flag3_ValueTypeParametersWalked                = 0x4000, // Indicates that all typeref's in the signature of the method have been resolved to typedefs (or that process failed) (this flag is only valid for non-ngenned methods)
         enum_flag3_DoesNotHaveEquivalentValuetypeParameters = 0x8000, // Indicates that we have verified that there are no equivalent valuetype parameters for this method
     };
@@ -1955,26 +1837,12 @@ public:
     }
 #endif // FEATURE_TYPEEQUIVALENCE
 
-    inline BOOL HasForwardedValuetypeParameter()
-    {
-        LIMITED_METHOD_DAC_CONTRACT;
-        // This should only be asked of Zapped MethodDescs
-        _ASSERTE(IsZapped());
-        return (m_wFlags3AndTokenRemainder & enum_flag3_HasForwardedValuetypeParameter) != 0;
-    }
-
-    inline void SetHasForwardedValuetypeParameter()
-    {
-        LIMITED_METHOD_CONTRACT;
-        InterlockedUpdateFlags3(enum_flag3_HasForwardedValuetypeParameter, TRUE);
-    }
-
     inline BOOL HaveValueTypeParametersBeenWalked()
     {
         LIMITED_METHOD_DAC_CONTRACT;
 
         // This should only be asked of non-Zapped MethodDescs, and only during execution (not compilation)
-        _ASSERTE(!IsZapped() && !IsCompilationProcess());
+        _ASSERTE(!IsCompilationProcess());
 
         return (m_wFlags3AndTokenRemainder & enum_flag3_ValueTypeParametersWalked) != 0;
     }
@@ -1983,7 +1851,7 @@ public:
     {
         LIMITED_METHOD_CONTRACT;
 
-        _ASSERTE(!IsZapped() && !IsCompilationProcess());
+        _ASSERTE(!IsCompilationProcess());
 
         InterlockedUpdateFlags3(enum_flag3_ValueTypeParametersWalked, TRUE);
     }
@@ -2024,9 +1892,8 @@ public:
 private:
     PCODE PrepareILBasedCode(PrepareCodeConfig* pConfig);
     PCODE GetPrecompiledCode(PrepareCodeConfig* pConfig, bool shouldTier);
-    PCODE GetPrecompiledNgenCode(PrepareCodeConfig* pConfig);
     PCODE GetPrecompiledR2RCode(PrepareCodeConfig* pConfig);
-    PCODE GetMulticoreJitCode(PrepareCodeConfig* pConfig, bool* pWasTier0Jit);
+    PCODE GetMulticoreJitCode(PrepareCodeConfig* pConfig, bool* pWasTier0);
     COR_ILMETHOD_DECODER* GetAndVerifyILHeader(PrepareCodeConfig* pConfig, COR_ILMETHOD_DECODER* pIlDecoderMemory);
     COR_ILMETHOD_DECODER* GetAndVerifyMetadataILHeader(PrepareCodeConfig* pConfig, COR_ILMETHOD_DECODER* pIlDecoderMemory);
     COR_ILMETHOD_DECODER* GetAndVerifyNoMetadataILHeader();
@@ -2160,7 +2027,6 @@ public:
     }
 #endif
 
-#ifndef CROSSGEN_COMPILE
 public:
     enum class JitOptimizationTier : UINT8
     {
@@ -2211,7 +2077,8 @@ public:
         }
     }
 
-    bool FinalizeOptimizationTierForTier0Jit();
+    bool FinalizeOptimizationTierForTier0Load();
+    bool FinalizeOptimizationTierForTier0LoadOrJit();
 #endif
 
 public:
@@ -2228,7 +2095,6 @@ public:
 
         m_nextInSameThread = config;
     }
-#endif // !CROSSGEN_COMPILE
 
 protected:
     MethodDesc* m_pMethodDesc;
@@ -2256,14 +2122,12 @@ private:
     bool m_shouldCountCalls;
 #endif
 
-#ifndef CROSSGEN_COMPILE
 private:
     bool m_jitSwitchedToMinOpt; // when it wasn't requested
 #ifdef FEATURE_TIERED_COMPILATION
     bool m_jitSwitchedToOptimized; // when a different tier was requested
 #endif
     PrepareCodeConfig *m_nextInSameThread;
-#endif // !CROSSGEN_COMPILE
 };
 
 #ifdef FEATURE_CODE_VERSIONING
@@ -2303,21 +2167,21 @@ public:
 class MulticoreJitPrepareCodeConfig : public PrepareCodeConfig
 {
 private:
-    bool m_wasTier0Jit;
+    bool m_wasTier0;
 
 public:
     MulticoreJitPrepareCodeConfig(MethodDesc* pMethod);
 
-    bool WasTier0Jit() const
+    bool WasTier0() const
     {
         LIMITED_METHOD_CONTRACT;
-        return m_wasTier0Jit;
+        return m_wasTier0;
     }
 
-    void SetWasTier0Jit()
+    void SetWasTier0()
     {
         LIMITED_METHOD_CONTRACT;
-        m_wasTier0Jit = true;
+        m_wasTier0 = true;
     }
 
     virtual BOOL SetNativeCode(PCODE pCode, PCODE * ppAlternateCodeToUse) override;
@@ -2334,9 +2198,6 @@ class MethodDescChunk
 {
     friend class MethodDesc;
     friend class CheckAsmOffsets;
-#if defined(FEATURE_PREJIT) && !defined(DACCESS_COMPILE)
-    friend class MethodDesc::SaveChunk;
-#endif
 #ifdef DACCESS_COMPILE
     friend class NativeImageDumper;
 #endif // DACCESS_COMPILE
@@ -2347,7 +2208,7 @@ class MethodDescChunk
                                                                      // and for the logic that splits the token to be algorithmically generated based on the
                                                                      // #define
         enum_flag_HasCompactEntrypoints                    = 0x4000, // Compact temporary entry points
-        enum_flag_IsZapped                                 = 0x8000, // This chunk lives in NGen module
+        // unused                                          = 0x8000,
     };
 
 public:
@@ -2363,16 +2224,9 @@ public:
                                         MethodTable *initialMT,
                                         class AllocMemTracker *pamTracker);
 
-    BOOL HasTemporaryEntryPoints()
-    {
-        LIMITED_METHOD_CONTRACT;
-        return !IsZapped();
-    }
-
     TADDR GetTemporaryEntryPoints()
     {
         LIMITED_METHOD_CONTRACT;
-        _ASSERTE(HasTemporaryEntryPoints());
         return *(dac_cast<DPTR(TADDR)>(this) - 1);
     }
 
@@ -2453,19 +2307,7 @@ public:
         m_count = static_cast<BYTE>(methodDescCount - 1);
         _ASSERTE(GetCount() == methodDescCount);
     }
-#endif // !DACCESS_COMPILE
 
-#ifdef FEATURE_PREJIT
-#ifndef DACCESS_COMPILE
-    inline void RestoreMTPointer(ClassLoadLevel level = CLASS_LOADED)
-    {
-        LIMITED_METHOD_CONTRACT;
-        Module::RestoreMethodTablePointer(&m_methodTable, NULL, level);
-    }
-#endif // !DACCESS_COMPILE
-#endif // FEATURE_PREJIT
-
-#ifndef DACCESS_COMPILE
     void SetNextChunk(MethodDescChunk *chunk)
     {
         LIMITED_METHOD_CONTRACT;
@@ -2483,16 +2325,6 @@ public:
     {
         LIMITED_METHOD_DAC_CONTRACT;
         return m_count + 1;
-    }
-
-    BOOL IsZapped()
-    {
-        LIMITED_METHOD_DAC_CONTRACT;
-#ifdef FEATURE_PREJIT
-        return (m_flagsAndTokenRange & enum_flag_IsZapped) != 0;
-#else
-        return FALSE;
-#endif
     }
 
     inline BOOL HasCompactEntryPoints()
@@ -2532,12 +2364,6 @@ public:
 #endif
 
 private:
-    void SetIsZapped()
-    {
-        LIMITED_METHOD_CONTRACT;
-        m_flagsAndTokenRange |= enum_flag_IsZapped;
-    }
-
     void SetHasCompactEntryPoints()
     {
         LIMITED_METHOD_CONTRACT;
@@ -2579,6 +2405,7 @@ inline MethodDescChunk *MethodDesc::GetMethodDescChunk() const
                             (sizeof(MethodDescChunk) + (GetMethodDescIndex() * MethodDesc::ALIGNMENT)));
 }
 
+MethodDesc* NonVirtualEntry2MethodDesc(PCODE entryPoint);
 // convert an entry point into a MethodDesc
 MethodDesc* Entry2MethodDesc(PCODE entryPoint, MethodTable *pMT);
 
@@ -2849,7 +2676,6 @@ public:
     }
 
     void Restore();
-    void Fixup(DataImage* image);
     //
     // following implementations defined in DynamicMethod.cpp
     //
@@ -2913,9 +2739,6 @@ public:
         LIMITED_METHOD_CONTRACT;
     }
 };
-#ifdef FEATURE_PREJIT
-PORTABILITY_WARNING("NDirectImportThunkGlue");
-#endif // FEATURE_PREJIT
 
 #endif // HAS_NDIRECT_IMPORT_PRECODE
 
@@ -2962,11 +2785,7 @@ public:
         };
 
         // The writeable part of the methoddesc.
-#if defined(FEATURE_NGEN_RELOCS_OPTIMIZATIONS)
-        RelativePointer<PTR_NDirectWriteableData>    m_pWriteableData;
-#else
         PlainPointer<PTR_NDirectWriteableData>    m_pWriteableData;
-#endif
 
 #ifdef HAS_NDIRECT_IMPORT_PRECODE
         RelativePointer<PTR_NDirectImportThunkGlue> m_pImportThunkGlue;
@@ -3030,6 +2849,8 @@ public:
         kIsQCall                        = 0x1000,
 
         kDefaultDllImportSearchPathsStatus = 0x2000, // either method has custom attribute or not.
+
+        kNDirectPopulated               = 0x8000, // Indicate if the NDirect has been fully populated.
     };
 
     // Resolve the import to the NDirect target and set it on the NDirectMethodDesc.
@@ -3162,6 +2983,12 @@ public:
         return (ndirect.m_wFlags & kDefaultDllImportSearchPathsIsCached) != 0;
     }
 
+    BOOL IsPopulated()
+    {
+        LIMITED_METHOD_CONTRACT;
+        return (ndirect.m_wFlags & kNDirectPopulated) != 0;
+    }
+
     ULONG DefaultDllImportSearchPathsAttributeCachedValue()
     {
         LIMITED_METHOD_CONTRACT;
@@ -3285,9 +3112,8 @@ public:
     // In AppDomains, we can trigger declarer's cctor when we link the P/Invoke,
     // which takes care of inlined calls as well. See code:NDirect.NDirectLink.
     // Although the cctor is guaranteed to run in the shared domain before the
-    // target is invoked (code:IsClassConstructorTriggeredByILStub), we will
-    // trigger at it link time as well because linking may depend on it - the
-    // cctor may change the target DLL, change DLL search path etc.
+    // target is invoked, we will trigger it at link time as well because linking
+    // may depend on it - cctor may change the target DLL, DLL search path etc.
     BOOL IsClassConstructorTriggeredAtLinkTime()
     {
         LIMITED_METHOD_CONTRACT;
@@ -3297,21 +3123,7 @@ public:
             return FALSE;
         return !pMT->GetClass()->IsBeforeFieldInit();
     }
-
-#ifndef DACCESS_COMPILE
-    // In the shared domain and in NGENed code, we will trigger declarer's cctor
-    // in the marshaling stub by calling code:StubHelpers.InitDeclaringType. If
-    // this returns TRUE, the call must not be inlined.
-    BOOL IsClassConstructorTriggeredByILStub()
-    {
-        WRAPPER_NO_CONTRACT;
-
-        return (IsClassConstructorTriggeredAtLinkTime() &&
-                (IsZapped() || SystemDomain::GetCurrentDomain()->IsCompilationDomain()));
-    }
-#endif //!DACCESS_COMPILE
 };  //class NDirectMethodDesc
-
 
 //-----------------------------------------------------------------------
 // Operations specific to EEImplCall methods. We use a derived class to get
@@ -3418,11 +3230,6 @@ struct ComPlusCallInfo
 
     // This field gets set only when this MethodDesc is marked as PreImplemented
     RelativePointer<PTR_MethodDesc> m_pStubMD;
-
-#ifdef FEATURE_PREJIT
-    BOOL ShouldSave(DataImage *image);
-    void Fixup(DataImage *image);
-#endif
 };
 
 
@@ -3628,14 +3435,6 @@ public:
         _ASSERTE(IsGenericComPlusCall());
         SIZE_T size = s_ClassificationSizeTable[m_wFlags & (mdcClassification | mdcHasNonVtableSlot | mdcMethodImpl | mdcHasNativeCodeSlot)];
 
-#ifdef FEATURE_PREJIT
-        if (HasNativeCodeSlot())
-        {
-            size += (*dac_cast<PTR_TADDR>(GetAddrOfNativeCodeSlot()) & FIXUP_LIST_MASK) ?
-                sizeof(FixupListSlot) : 0;
-        }
-#endif
-
         return dac_cast<PTR_ComPlusCallInfo>(dac_cast<TADDR>(this) + size);
     }
 #endif // FEATURE_COMINTEROP
@@ -3738,18 +3537,14 @@ private:
 public: // <TODO>make private: JITinterface.cpp accesses through this </TODO>
     // Note we can't steal bits off m_pPerInstInfo as the JIT generates code to access through it!!
 
-        // Type parameters to method (exact)
-        // For non-unboxing instantiating stubs this is actually
-        // a dictionary and further slots may hang off the end of the
-        // instantiation.
-        //
-        // For generic method definitions that are not the typical method definition (e.g. C<int>.m<U>)
-        // this field is null; to obtain the instantiation use LoadMethodInstantiation
-#if defined(FEATURE_NGEN_RELOCS_OPTIMIZATIONS)
-    RelativePointer<PTR_Dictionary> m_pPerInstInfo;  //SHARED
-#else
+    // Type parameters to method (exact)
+    // For non-unboxing instantiating stubs this is actually
+    // a dictionary and further slots may hang off the end of the
+    // instantiation.
+    //
+    // For generic method definitions that are not the typical method definition (e.g. C<int>.m<U>)
+    // this field is null; to obtain the instantiation use LoadMethodInstantiation
     PlainPointer<PTR_Dictionary> m_pPerInstInfo;  //SHARED
-#endif
 
 private:
     WORD          m_wFlags2;
