@@ -9,7 +9,17 @@ internal static partial class Interop
 {
     internal static partial class Sys
     {
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_Bind")]
-        internal static extern unsafe Error Bind(SafeHandle socket, ProtocolType socketProtocolType, byte* socketAddress, int socketAddressLen);
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_Bind")]
+        private static unsafe partial Error Bind(SafeHandle socket, ProtocolType socketProtocolType, ReadOnlySpan<byte> socketAddress, int socketAddressLen);
+
+        internal static Error Bind(
+            SafeHandle socket, ProtocolType socketProtocolType, ReadOnlySpan<byte> socketAddress)
+        {
+            // SAFETY: To be audited
+            unsafe
+            {
+                return Bind(socket, socketProtocolType, socketAddress, socketAddress.Length);
+            }
+        }
     }
 }

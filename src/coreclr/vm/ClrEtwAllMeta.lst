@@ -185,10 +185,19 @@ noclrinstanceid:Exception:::ExceptionThrown
 nomac:Contention:::Contention
 noclrinstanceid:Contention:::Contention
 nomac:Contention:::ContentionStart_V1
+nomac:Contention:::ContentionStart_V2
 nostack:Contention:::ContentionStop
 nomac:Contention:::ContentionStop
 nostack:Contention:::ContentionStop_V1
 nomac:Contention:::ContentionStop_V1
+nomac:Contention:::ContentionLockCreated
+
+###################
+# WaitHandle events
+###################
+nomac:WaitHandle:::WaitHandleWaitStart
+nostack:WaitHandle:::WaitHandleWaitStop
+nomac:WaitHandle:::WaitHandleWaitStop
 
 ##################
 # StackWalk events
@@ -637,33 +646,9 @@ nomac:StressLogTask:::StressLogEvent_V1
 nomac:CLRStackStress:::CLRStackWalkStress
 
 #################################
-# Events from the Mono profiler provider
+# Debugger events
 #################################
-noclrinstanceid:MonoProfiler:::
-nostack:MonoProfiler:::MonoProfilerExceptionClause
-nostack:MonoProfiler:::MonoProfilerMethodEnter
-nostack:MonoProfiler:::MonoProfilerMethodLeave
-nostack:MonoProfiler:::MonoProfilerMethodTailCall
-nostack:MonoProfiler:::MonoProfilerMethodExceptionLeave
-nostack:MonoProfiler:::MonoProfilerMethodFree
-nostack:MonoProfiler:::MonoProfilerMethodBeginInvoke
-nostack:MonoProfiler:::MonoProfilerMethodEndInvoke
-nostack:MonoProfiler:::MonoProfilerGCEvent
-nostack:MonoProfiler:::MonoProfilerGCMoves
-nostack:MonoProfiler:::MonoProfilerGCResize
-nostack:MonoProfiler:::MonoProfilerGCFinalizing
-nostack:MonoProfiler:::MonoProfilerGCFinalized
-nostack:MonoProfiler:::MonoProfilerGCFinalizingObject
-nostack:MonoProfiler:::MonoProfilerGCFinalizedObject
-nostack:MonoProfiler:::MonoProfilerGCRootRegister
-nostack:MonoProfiler:::MonoProfilerGCRootUnregister
-nostack:MonoProfiler:::MonoProfilerGCRoots
-nostack:MonoProfiler:::MonoProfilerGCHeapDumpStart
-nostack:MonoProfiler:::MonoProfilerGCHeapDumpStop
-nostack:MonoProfiler:::MonoProfilerGCHeapDumpObjectReference
-nostack:MonoProfiler:::MonoProfilerThreadStarted
-nostack:MonoProfiler:::MonoProfilerThreadStopping
-nostack:MonoProfiler:::MonoProfilerThreadStopped
-nostack:MonoProfiler:::MonoProfilerThreadExited
-nostack:MonoProfiler:::MonoProfilerThreadName
-nostack:MonoProfiler:::MonoProfilerGCHeapDumpVTableClassReference
+nostack:DebugIPCEvent:::DebugIPCEventStart
+nostack:DebugIPCEvent:::DebugIPCEventEnd
+nostack:DebugExceptionProcessing:::DebugExceptionProcessingStart
+nostack:DebugExceptionProcessing:::DebugExceptionProcessingEnd

@@ -1,6 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 
@@ -114,8 +115,7 @@ namespace System.Management
 
         internal void FireIdentifierChanged()
         {
-            if (IdentifierChanged != null)
-                IdentifierChanged(this, null);
+            IdentifierChanged?.Invoke(this, null);
         }
 
         internal bool PutButNotGot
@@ -462,6 +462,10 @@ namespace System.Management
         /// </summary>
         /// <param name='info'>The <see cref='System.Runtime.Serialization.SerializationInfo'/> to populate with data.</param>
         /// <param name='context'>The destination (see <see cref='System.Runtime.Serialization.StreamingContext'/> ) for this serialization.</param>
+#if NET
+        [Obsolete(Obsoletions.LegacyFormatterImplMessage, DiagnosticId = Obsoletions.LegacyFormatterImplDiagId, UrlFormat = Obsoletions.SharedUrlFormat)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
+#endif
         protected ManagementObject(SerializationInfo info, StreamingContext context) : base(info, context)
         {
             ManagementObjectCTOR(null, null, null);
@@ -503,10 +507,7 @@ namespace System.Management
         {
             get
             {
-                if (scope == null)
-                    return scope = ManagementScope._Clone(null);
-                else
-                    return scope;
+                return scope ??= ManagementScope._Clone(null);
             }
             set
             {
@@ -558,14 +559,11 @@ namespace System.Management
         {
             get
             {
-                if (path == null)
-                    return path = ManagementPath._Clone(null);
-                else
-                    return path;
+                return path ??= ManagementPath._Clone(null);
             }
             set
             {
-                ManagementPath newPath = (null != value) ? value : new ManagementPath();
+                ManagementPath newPath = value ?? new ManagementPath();
 
                 //If the new path contains a namespace path and the scope is currently defaulted,
                 //we want to set the scope to the new namespace path provided
@@ -625,10 +623,7 @@ namespace System.Management
         {
             get
             {
-                if (options == null)
-                    return options = ObjectGetOptions._Clone(null);
-                else
-                    return options;
+                return options ??= ObjectGetOptions._Clone(null);
             }
             set
             {
@@ -702,7 +697,13 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
 
                 ManagementPath classPath = new ManagementPath();
@@ -778,8 +779,7 @@ namespace System.Management
                 throw new InvalidOperationException();
             else
             {
-                ObjectGetOptions gOptions =
-                    (null == options) ? new ObjectGetOptions() : options;
+                ObjectGetOptions gOptions = options ?? new ObjectGetOptions();
 
                 SecurityHandler securityHandler = null;
                 int status = (int)ManagementStatus.NoError;
@@ -799,15 +799,20 @@ namespace System.Management
                         if ((status & 0xfffff000) == 0x80041000)
                             ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                         else
-                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        {
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                            }
+                        }
                     }
 
                     wbemObject = tempObj;
                 }
                 finally
                 {
-                    if (securityHandler != null)
-                        securityHandler.Reset();
+                    securityHandler?.Reset();
                 }
             }
         }
@@ -926,8 +931,7 @@ namespace System.Management
                                             sink.Stub);
 
 
-                if (securityHandler != null)
-                    securityHandler.Reset();
+                securityHandler?.Reset();
 
                 if (status < 0)
                 {
@@ -935,7 +939,13 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
             }
         }
@@ -1038,7 +1048,7 @@ namespace System.Management
             Initialize(false);
 
             IEnumWbemClassObject enumWbem = null;
-            EnumerationOptions o = (null != options) ? options : new EnumerationOptions();
+            EnumerationOptions o = options ?? new EnumerationOptions();
             RelatedObjectQuery q = new RelatedObjectQuery(
                 path.Path,
                 relatedClass,
@@ -1071,14 +1081,19 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
 
             }
             finally
             {
-                if (securityHandler != null)
-                    securityHandler.Reset();
+                securityHandler?.Reset();
             }
 
             //Create collection object
@@ -1201,7 +1216,13 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
             }
         }
@@ -1276,8 +1297,7 @@ namespace System.Management
             Initialize(false);
 
             IEnumWbemClassObject enumWbem = null;
-            EnumerationOptions o =
-                (null != options) ? options : new EnumerationOptions();
+            EnumerationOptions o = options ?? new EnumerationOptions();
             RelationshipQuery q = new RelationshipQuery(path.Path, relationshipClass,
                 relationshipQualifier, thisRole, classDefinitionsOnly);
 
@@ -1305,14 +1325,19 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
 
             }
             finally
             {
-                if (securityHandler != null)
-                    securityHandler.Reset();
+                securityHandler?.Reset();
             }
 
             //Create collection object
@@ -1418,8 +1443,7 @@ namespace System.Management
                                                         sink.Stub);
 
 
-                if (securityHandler != null)
-                    securityHandler.Reset();
+                securityHandler?.Reset();
 
                 if (status < 0)
                 {
@@ -1427,7 +1451,13 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
             }
         }
@@ -1465,7 +1495,7 @@ namespace System.Management
         {
             ManagementPath newPath = null;
             Initialize(true);
-            PutOptions o = (null != options) ? options : new PutOptions();
+            PutOptions o = options ?? new PutOptions();
 
             IWbemServices wbemServices = scope.GetIWbemServices();
 
@@ -1485,7 +1515,11 @@ namespace System.Management
                 securityHandler = scope.GetSecurityHandler();
 
                 ppwbemCallResult = Marshal.AllocHGlobal(IntPtr.Size);
-                Marshal.WriteIntPtr(ppwbemCallResult, IntPtr.Zero);        // Init to NULL.
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.WriteIntPtr(ppwbemCallResult, IntPtr.Zero);        // Init to NULL.
+                }
 
                 if (IsClass)
                 {
@@ -1504,9 +1538,13 @@ namespace System.Management
 
 
                 // Keep this statement here; otherwise, there'll be a leak in error cases.
-                pwbemCallResult = Marshal.ReadIntPtr(ppwbemCallResult);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    pwbemCallResult = Marshal.ReadIntPtr(ppwbemCallResult);
 
-                wbemCallResult = (IWbemCallResult)Marshal.GetObjectForIUnknown(pwbemCallResult);
+                    wbemCallResult = (IWbemCallResult)Marshal.GetObjectForIUnknown(pwbemCallResult);
+                }
 
                 int hr;
                 status = wbemCallResult.GetCallStatus_((int)tag_WBEM_TIMEOUT_TYPE.WBEM_INFINITE, out hr);
@@ -1519,21 +1557,38 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
 
                 newPath = GetPath(wbemCallResult);
             }
             finally
             {
-                if (securityHandler != null)
-                    securityHandler.Reset();
+                securityHandler?.Reset();
 
                 if (ppwbemCallResult != IntPtr.Zero)                    // Cleanup from allocations above.
-                    Marshal.FreeHGlobal(ppwbemCallResult);
+                {
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.FreeHGlobal(ppwbemCallResult);
+                    }
+                }
 
                 if (pwbemCallResult != IntPtr.Zero)
-                    Marshal.Release(pwbemCallResult);
+                {
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.Release(pwbemCallResult);
+                    }
+                }
 
                 if (wbemCallResult != null)
                     Marshal.ReleaseComObject(wbemCallResult);
@@ -1600,10 +1655,7 @@ namespace System.Management
             {
             }
 
-            if (newPath == null)
-                newPath = new ManagementPath();
-
-            return newPath;
+            return newPath ?? new ManagementPath();
         }
 
         /// <summary>
@@ -1645,7 +1697,7 @@ namespace System.Management
                     new InternalObjectPutEventHandler(this.HandleObjectPut);
 
                 SecurityHandler securityHandler = null;
-                // Assign to error initially to insure internal event handler cleanup
+                // Assign to error initially to ensure internal event handler cleanup
                 // on non-management exception.
                 int status = (int)ManagementStatus.Failed;
 
@@ -1669,8 +1721,7 @@ namespace System.Management
                 }
 
 
-                if (securityHandler != null)
-                    securityHandler.Reset();
+                securityHandler?.Reset();
 
                 if (status < 0)
                 {
@@ -1679,7 +1730,13 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
             }
         }
@@ -1761,7 +1818,7 @@ namespace System.Management
             destinationScope = new ManagementScope(path, scope);
             destinationScope.Initialize();
 
-            PutOptions o = (null != options) ? options : new PutOptions();
+            PutOptions o = options ?? new PutOptions();
             IWbemServices wbemServices = destinationScope.GetIWbemServices();
             ManagementPath newPath = null;
 
@@ -1783,7 +1840,11 @@ namespace System.Management
                 securityHandler = destinationScope.GetSecurityHandler();
 
                 ppwbemCallResult = Marshal.AllocHGlobal(IntPtr.Size);
-                Marshal.WriteIntPtr(ppwbemCallResult, IntPtr.Zero);        // Init to NULL.
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.WriteIntPtr(ppwbemCallResult, IntPtr.Zero);        // Init to NULL.
+                }
 
                 if (IsClass)
                 {
@@ -1805,10 +1866,14 @@ namespace System.Management
 
 
                 // Keep this statement here; otherwise, there'll be a leak in error cases.
-                pwbemCallResult = Marshal.ReadIntPtr(ppwbemCallResult);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    pwbemCallResult = Marshal.ReadIntPtr(ppwbemCallResult);
 
-                //Use the CallResult to retrieve the resulting object path
-                wbemCallResult = (IWbemCallResult)Marshal.GetObjectForIUnknown(pwbemCallResult);
+                    //Use the CallResult to retrieve the resulting object path
+                    wbemCallResult = (IWbemCallResult)Marshal.GetObjectForIUnknown(pwbemCallResult);
+                }
 
                 int hr;
                 status = wbemCallResult.GetCallStatus_((int)tag_WBEM_TIMEOUT_TYPE.WBEM_INFINITE, out hr);
@@ -1821,7 +1886,13 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
 
                 newPath = GetPath(wbemCallResult);
@@ -1829,14 +1900,25 @@ namespace System.Management
             }
             finally
             {
-                if (securityHandler != null)
-                    securityHandler.Reset();
+                securityHandler?.Reset();
 
                 if (ppwbemCallResult != IntPtr.Zero)                    // Cleanup from allocations above.
-                    Marshal.FreeHGlobal(ppwbemCallResult);
+                {
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.FreeHGlobal(ppwbemCallResult);
+                    }
+                }
 
                 if (pwbemCallResult != IntPtr.Zero)
-                    Marshal.Release(pwbemCallResult);
+                {
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.Release(pwbemCallResult);
+                    }
+                }
 
                 if (wbemCallResult != null)
                     Marshal.ReleaseComObject(wbemCallResult);
@@ -1928,8 +2010,7 @@ namespace System.Management
                 }
 
 
-                if (securityHandler != null)
-                    securityHandler.Reset();
+                securityHandler?.Reset();
 
                 if (status < 0)
                 {
@@ -1937,7 +2018,13 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
             }
         }
@@ -1966,7 +2053,7 @@ namespace System.Management
                 throw new InvalidOperationException();
 
             Initialize(false);
-            DeleteOptions o = (null != options) ? options : new DeleteOptions();
+            DeleteOptions o = options ?? new DeleteOptions();
             IWbemServices wbemServices = scope.GetIWbemServices();
 
             SecurityHandler securityHandler = null;
@@ -1999,13 +2086,18 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
             }
             finally
             {
-                if (securityHandler != null)
-                    securityHandler.Reset();
+                securityHandler?.Reset();
             }
         }
 
@@ -2063,8 +2155,7 @@ namespace System.Management
                 }
 
 
-                if (securityHandler != null)
-                    securityHandler.Reset();
+                securityHandler?.Reset();
 
                 if (status < 0)
                 {
@@ -2072,7 +2163,13 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
             }
         }
@@ -2303,7 +2400,7 @@ namespace System.Management
             else
             {
                 Initialize(false);
-                InvokeMethodOptions o = (null != options) ? options : new InvokeMethodOptions();
+                InvokeMethodOptions o = options ?? new InvokeMethodOptions();
                 SecurityHandler securityHandler = null;
                 int status = (int)ManagementStatus.NoError;
 
@@ -2311,7 +2408,7 @@ namespace System.Management
                 {
                     securityHandler = scope.GetSecurityHandler();
 
-                    IWbemClassObjectFreeThreaded inParams = (null == inParameters) ? null : inParameters.wbemObject;
+                    IWbemClassObjectFreeThreaded inParams = inParameters?.wbemObject;
                     IWbemClassObjectFreeThreaded outParams = null;
 
                     status = scope.GetSecuredIWbemServicesHandler(scope.GetIWbemServices()).ExecMethod_(
@@ -2329,7 +2426,13 @@ namespace System.Management
                         if ((status & 0xfffff000) == 0x80041000)
                             ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                         else
-                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        {
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                            }
+                        }
                     }
 
                     if (outParams != null)
@@ -2337,8 +2440,7 @@ namespace System.Management
                 }
                 finally
                 {
-                    if (securityHandler != null)
-                        securityHandler.Reset();
+                    securityHandler?.Reset();
                 }
             }
 
@@ -2398,8 +2500,7 @@ namespace System.Management
                     inParams,
                     sink.Stub);
 
-                if (securityHandler != null)
-                    securityHandler.Reset();
+                securityHandler?.Reset();
 
                 if (status < 0)
                 {
@@ -2407,7 +2508,13 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
             }
         }
@@ -2500,7 +2607,13 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
             }
         }
@@ -2528,7 +2641,13 @@ namespace System.Management
                 if ((status & 0xfffff000) == 0x80041000)
                     ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                 else
-                    Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                {
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    }
+                }
             }
 
             return ManagementObject.GetManagementObject(theClone, this);
@@ -2576,7 +2695,7 @@ namespace System.Management
                 }
 
                 //Have we already got this object
-                if (!IsBound && (getObject == true))
+                if (!IsBound && getObject)
                     needToGetObject = true;
 
                 if (null == scope)
@@ -2616,7 +2735,7 @@ namespace System.Management
                         scope.Initialize();
 
                         // If we have just connected, make sure we get the object
-                        if (getObject == true)
+                        if (getObject)
                         {
                             needToGetObject = true;
                         }
@@ -2680,13 +2799,18 @@ namespace System.Management
                                 if ((status & 0xfffff000) == 0x80041000)
                                     ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                                 else
-                                    Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                                {
+                                    // SAFETY: To be audited
+                                    unsafe
+                                    {
+                                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                                    }
+                                }
                             }
                         }
                         finally
                         {
-                            if (securityHandler != null)
-                                securityHandler.Reset();
+                            securityHandler?.Reset();
                         }
                     }
                 }
@@ -2769,7 +2893,13 @@ namespace System.Management
                         if ((status & 0xfffff000) == 0x80041000)
                             ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                         else
-                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        {
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                            }
+                        }
                     }
                 }
             }
@@ -2861,7 +2991,13 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
             }
 

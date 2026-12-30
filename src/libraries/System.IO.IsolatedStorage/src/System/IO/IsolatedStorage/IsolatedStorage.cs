@@ -55,7 +55,7 @@ namespace System.IO.IsolatedStorage
         {
             get
             {
-                throw new InvalidOperationException(SR.Format(SR.IsolatedStorage_CurrentSizeUndefined, nameof(CurrentSize)));
+                throw new InvalidOperationException(SR.IsolatedStorage_CurrentSizeUndefined);
             }
         }
 
@@ -153,7 +153,11 @@ namespace System.IO.IsolatedStorage
                 if (Helper.IsDomain(scope))
                 {
                     _domainIdentity = identity;
-                    hash = string.Create(null, stackalloc char[128], $"{hash}{SeparatorExternal}{hash}");
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        hash = string.Create(null, stackalloc char[128], $"{hash}{SeparatorExternal}{hash}");
+                    }
                 }
 
                 _assemblyIdentity = identity;

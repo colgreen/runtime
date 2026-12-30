@@ -8,6 +8,7 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
 using System.Security;
 using ComTypes = System.Runtime.InteropServices.ComTypes;
 
@@ -16,6 +17,7 @@ namespace Microsoft.CSharp.RuntimeBinder.ComInterop
     internal static class ComRuntimeHelpers
     {
         [RequiresUnreferencedCode(Binder.TrimmerWarning)]
+        [RequiresDynamicCode(Binder.DynamicCodeWarning)]
         public static void CheckThrowException(int hresult, ref ExcepInfo excepInfo, uint argErr, string message)
         {
             if (ComHresults.IsSuccess(hresult))
@@ -155,11 +157,19 @@ namespace Microsoft.CSharp.RuntimeBinder.ComInterop
             ComTypes.ITypeInfo typeInfo = null;
             try
             {
-                typeInfo = Marshal.GetObjectForIUnknown(typeInfoPtr) as ComTypes.ITypeInfo;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    typeInfo = Marshal.GetObjectForIUnknown(typeInfoPtr) as ComTypes.ITypeInfo;
+                }
             }
             finally
             {
-                Marshal.Release(typeInfoPtr);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.Release(typeInfoPtr);
+                }
             }
 
             return typeInfo;
@@ -178,11 +188,19 @@ namespace Microsoft.CSharp.RuntimeBinder.ComInterop
 
             try
             {
-                return (ComTypes.TYPEATTR)Marshal.PtrToStructure(pAttrs, typeof(ComTypes.TYPEATTR));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return *(ComTypes.TYPEATTR*)pAttrs;
+                }
             }
             finally
             {
-                typeInfo.ReleaseTypeAttr(pAttrs);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    typeInfo.ReleaseTypeAttr(pAttrs);
+                }
             }
         }
 
@@ -199,20 +217,30 @@ namespace Microsoft.CSharp.RuntimeBinder.ComInterop
 
             try
             {
-                return (ComTypes.TYPELIBATTR)Marshal.PtrToStructure(pAttrs, typeof(ComTypes.TYPELIBATTR));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return *(ComTypes.TYPELIBATTR*)pAttrs;
+                }
             }
             finally
             {
-                typeLib.ReleaseTLibAttr(pAttrs);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    typeLib.ReleaseTLibAttr(pAttrs);
+                }
             }
         }
 
         [RequiresUnreferencedCode(Binder.TrimmerWarning)]
+        [RequiresDynamicCode(Binder.DynamicCodeWarning)]
         public static BoundDispEvent CreateComEvent(object rcw, Guid sourceIid, int dispid)
         {
             return new BoundDispEvent(rcw, sourceIid, dispid);
         }
 
+        [RequiresDynamicCode(Binder.DynamicCodeWarning)]
         public static DispCallable CreateDispCallable(IDispatchComObject dispatch, ComMethodDesc method)
         {
             return new DispCallable(dispatch, method.Name, method.DispId);
@@ -229,12 +257,26 @@ namespace Microsoft.CSharp.RuntimeBinder.ComInterop
     {
         #region public members
 
-        public static unsafe IntPtr ConvertInt32ByrefToPtr(ref int value) { return (IntPtr)System.Runtime.CompilerServices.Unsafe.AsPointer(ref value); }
-        public static unsafe IntPtr ConvertVariantByrefToPtr(ref Variant value) { return (IntPtr)System.Runtime.CompilerServices.Unsafe.AsPointer(ref value); }
-
-        internal static Variant GetVariantForObject(object obj)
+        public static IntPtr ConvertInt32ByrefToPtr(ref int value)
         {
-            Variant variant = default;
+            // SAFETY: To be audited
+            unsafe
+            {
+                return (IntPtr)System.Runtime.CompilerServices.Unsafe.AsPointer(ref value);
+            }
+        }
+        public static IntPtr ConvertVariantByrefToPtr(ref ComVariant value)
+        {
+            // SAFETY: To be audited
+            unsafe
+            {
+                return (IntPtr)System.Runtime.CompilerServices.Unsafe.AsPointer(ref value);
+            }
+        }
+
+        internal static ComVariant GetVariantForObject(object obj)
+        {
+            ComVariant variant = default;
             if (obj == null)
             {
                 return variant;
@@ -243,33 +285,49 @@ namespace Microsoft.CSharp.RuntimeBinder.ComInterop
             return variant;
         }
 
-        internal static void InitVariantForObject(object obj, ref Variant variant)
+        internal static void InitVariantForObject(object obj, ref ComVariant variant)
         {
             Debug.Assert(obj != null);
 
             // GetNativeVariantForObject is very expensive for values that marshal as VT_DISPATCH
-            // also is is extremely common scenario when object at hand is an RCW.
+            // also it is extremely common scenario when object at hand is an RCW.
             // Therefore we are going to test for IDispatch before defaulting to GetNativeVariantForObject.
             if (obj is IDispatch)
             {
-                variant.AsDispatch = obj;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    variant = ComVariant.CreateRaw(VarEnum.VT_DISPATCH, obj is not null ? Marshal.GetIDispatchForObject(obj) : 0);
+                }
                 return;
             }
 
-            Marshal.GetNativeVariantForObject(obj, ConvertVariantByrefToPtr(ref variant));
+            // SAFETY: To be audited
+            unsafe
+            {
+                Marshal.GetNativeVariantForObject(obj, ConvertVariantByrefToPtr(ref variant));
+            }
         }
 
         // This method is intended for use through reflection and should not be used directly
-        public static object GetObjectForVariant(Variant variant)
+        public static object GetObjectForVariant(ComVariant variant)
         {
             IntPtr ptr = UnsafeMethods.ConvertVariantByrefToPtr(ref variant);
-            return Marshal.GetObjectForNativeVariant(ptr);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return Marshal.GetObjectForNativeVariant(ptr);
+            }
         }
 
         // This method is intended for use through reflection and should only be used directly by IUnknownReleaseNotZero
-        public static unsafe int IUnknownRelease(IntPtr interfacePointer)
+        public static int IUnknownRelease(IntPtr interfacePointer)
         {
-            return ((delegate* unmanaged<IntPtr, int>)(*(*(void***)interfacePointer + 2 /* IUnknown.Release slot */)))(interfacePointer);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return ((delegate* unmanaged<IntPtr, int>)(*(*(void***)interfacePointer + 2 /* IUnknown.Release slot */)))(interfacePointer);
+            }
         }
 
         // This method is intended for use through reflection and should not be used directly
@@ -282,38 +340,42 @@ namespace Microsoft.CSharp.RuntimeBinder.ComInterop
         }
 
         // This method is intended for use through reflection and should not be used directly
-        public static unsafe int IDispatchInvoke(
+        public static int IDispatchInvoke(
             IntPtr dispatchPointer,
             int memberDispId,
             ComTypes.INVOKEKIND flags,
             ref ComTypes.DISPPARAMS dispParams,
-            out Variant result,
+            out ComVariant result,
             out ExcepInfo excepInfo,
             out uint argErr)
         {
             Guid IID_NULL = default;
 
-            fixed (ComTypes.DISPPARAMS* pDispParams = &dispParams)
-            fixed (Variant* pResult = &result)
-            fixed (ExcepInfo* pExcepInfo = &excepInfo)
-            fixed (uint* pArgErr = &argErr)
+            // SAFETY: To be audited
+            unsafe
             {
-                var pfnIDispatchInvoke = (delegate* unmanaged<IntPtr, int, Guid*, int, ushort, ComTypes.DISPPARAMS*, Variant*, ExcepInfo*, uint*, int>)
-                    (*(*(void***)dispatchPointer + 6 /* IDispatch.Invoke slot */));
-
-                int hresult = pfnIDispatchInvoke(dispatchPointer,
-                    memberDispId, &IID_NULL, 0, (ushort)flags, pDispParams, pResult, pExcepInfo, pArgErr);
-
-                if (hresult == ComHresults.DISP_E_MEMBERNOTFOUND
-                    && (flags & ComTypes.INVOKEKIND.INVOKE_FUNC) != 0
-                    && (flags & (ComTypes.INVOKEKIND.INVOKE_PROPERTYPUT | ComTypes.INVOKEKIND.INVOKE_PROPERTYPUTREF)) == 0)
+                fixed (ComTypes.DISPPARAMS* pDispParams = &dispParams)
+                fixed (ComVariant* pResult = &result)
+                fixed (ExcepInfo* pExcepInfo = &excepInfo)
+                fixed (uint* pArgErr = &argErr)
                 {
-                    // Re-invoke with no result argument to accomodate Word
-                    hresult = pfnIDispatchInvoke(dispatchPointer,
-                        memberDispId, &IID_NULL, 0, (ushort)ComTypes.INVOKEKIND.INVOKE_FUNC, pDispParams, null, pExcepInfo, pArgErr);
-                }
+                    var pfnIDispatchInvoke = (delegate* unmanaged<IntPtr, int, Guid*, int, ushort, ComTypes.DISPPARAMS*, ComVariant*, ExcepInfo*, uint*, int>)
+                        (*(*(void***)dispatchPointer + 6 /* IDispatch.Invoke slot */));
 
-                return hresult;
+                    int hresult = pfnIDispatchInvoke(dispatchPointer,
+                        memberDispId, &IID_NULL, 0, (ushort)flags, pDispParams, pResult, pExcepInfo, pArgErr);
+
+                    if (hresult == ComHresults.DISP_E_MEMBERNOTFOUND
+                        && (flags & ComTypes.INVOKEKIND.INVOKE_FUNC) != 0
+                        && (flags & (ComTypes.INVOKEKIND.INVOKE_PROPERTYPUT | ComTypes.INVOKEKIND.INVOKE_PROPERTYPUTREF)) == 0)
+                    {
+                        // Re-invoke with no result argument to accommodate Word
+                        hresult = pfnIDispatchInvoke(dispatchPointer,
+                            memberDispId, &IID_NULL, 0, (ushort)ComTypes.INVOKEKIND.INVOKE_FUNC, pDispParams, null, pExcepInfo, pArgErr);
+                    }
+
+                    return hresult;
+                }
             }
         }
 
@@ -349,6 +411,7 @@ namespace Microsoft.CSharp.RuntimeBinder.ComInterop
 
         internal static ModuleBuilder DynamicModule
         {
+            [RequiresDynamicCode(Binder.DynamicCodeWarning)]
             get
             {
                 if (s_dynamicModule != null)

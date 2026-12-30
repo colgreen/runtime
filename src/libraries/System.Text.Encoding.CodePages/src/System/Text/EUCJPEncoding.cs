@@ -1,9 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.Text;
-using System.Globalization;
-
 // EUCJPEncoding
 //
 // EUC-JP Encoding (51932)
@@ -41,6 +38,8 @@ using System.Globalization;
 //
 
 using System;
+using System.Globalization;
+using System.Text;
 
 namespace System.Text
 {
@@ -63,11 +62,11 @@ namespace System.Text
                     if (bytes >= 0xfa40 && bytes <= 0xfa5b)
                     {
                         if (bytes <= 0xfa49)
-                            bytes = bytes - 0x0b51;
+                            bytes -= 0x0b51;
                         else if (bytes >= 0xfa4a && bytes <= 0xfa53)
-                            bytes = bytes - 0x072f6;
+                            bytes -= 0x072f6;
                         else if (bytes >= 0xfa54 && bytes <= 0xfa57)
-                            bytes = bytes - 0x0b5b;
+                            bytes -= 0x0b5b;
                         else if (bytes == 0xfa58)
                             bytes = 0x878a;
                         else if (bytes == 0xfa59)
@@ -81,11 +80,11 @@ namespace System.Text
                     {
                         byte tc = unchecked((byte)bytes);
                         if (tc < 0x5c)
-                            bytes = bytes - 0x0d5f;
+                            bytes -= 0x0d5f;
                         else if (tc >= 0x80 && tc <= 0x9B)
-                            bytes = bytes - 0x0d1d;
+                            bytes -= 0x0d1d;
                         else
-                            bytes = bytes - 0x0d1c;
+                            bytes -= 0x0d1c;
                     }
                 }
 
@@ -153,10 +152,20 @@ namespace System.Text
 
             // A1-FE are DBCS code points
             for (int i = 0xA1; i <= 0xFE; i++)
-                chars[i] = LEAD_BYTE_CHAR;
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    chars[i] = LEAD_BYTE_CHAR;
+                }
+            }
 
             // And 8E is lead byte for Katakana (already set)
-            chars[0x8e] = LEAD_BYTE_CHAR;
+            // SAFETY: To be audited
+            unsafe
+            {
+                chars[0x8e] = LEAD_BYTE_CHAR;
+            }
         }
     }
 }

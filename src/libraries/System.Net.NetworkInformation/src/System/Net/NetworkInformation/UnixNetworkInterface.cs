@@ -60,7 +60,7 @@ namespace System.Net.NetworkInformation
         public List<UnixUnicastIPAddressInformation> UnicastAddress { get { return _unicastAddresses; } }
 
         /// <summary>
-        /// Returns a list of all Unicast addresses of the interface's IP Addresses.
+        /// Returns a list of all Multicast addresses of the interface's IP Addresses.
         /// </summary>
         public List<IPAddress>? MulticastAddresess { get { return _multicastAddresses; } }
 
@@ -69,11 +69,8 @@ namespace System.Net.NetworkInformation
         {
             if (IPAddressUtil.IsMulticast(ipAddress))
             {
-                if (_multicastAddresses == null)
-                {
-                    // Deferred initialization.
-                    _multicastAddresses = new List<IPAddress>();
-                }
+                // Deferred initialization.
+                _multicastAddresses ??= new List<IPAddress>();
 
                 _multicastAddresses.Add(ipAddress);
             }
@@ -85,32 +82,45 @@ namespace System.Net.NetworkInformation
 
         protected unsafe void ProcessIpv4Address(Interop.Sys.IpAddressInfo* addressInfo)
         {
-            IPAddress ipAddress = IPAddressUtil.GetIPAddressFromNativeInfo(addressInfo);
-            AddAddress(ipAddress, addressInfo->PrefixLength);
-            _index = addressInfo->InterfaceIndex;
+            // SAFETY: To be audited
+            unsafe
+            {
+                IPAddress ipAddress = IPAddressUtil.GetIPAddressFromNativeInfo(addressInfo);
+                AddAddress(ipAddress, addressInfo->PrefixLength);
+                _index = addressInfo->InterfaceIndex;
+            }
         }
 
         protected unsafe void ProcessIpv6Address(Interop.Sys.IpAddressInfo* addressInfo, uint scopeId)
         {
-            IPAddress address = IPAddressUtil.GetIPAddressFromNativeInfo(addressInfo);
-            address.ScopeId = scopeId;
-            AddAddress(address, addressInfo->PrefixLength);
-            _ipv6ScopeId = scopeId;
-            _index = addressInfo->InterfaceIndex;
+            // SAFETY: To be audited
+            unsafe
+            {
+                IPAddress address = IPAddressUtil.GetIPAddressFromNativeInfo(addressInfo);
+                address.ScopeId = scopeId;
+                AddAddress(address, addressInfo->PrefixLength);
+                _ipv6ScopeId = scopeId;
+                _index = addressInfo->InterfaceIndex;
+            }
         }
 
         protected unsafe void ProcessLinkLayerAddress(Interop.Sys.LinkLayerAddressInfo* llAddr)
         {
-            byte[] macAddress = new byte[llAddr->NumAddressBytes];
-            fixed (byte* macAddressPtr = macAddress)
+            byte[] macAddress;
+            // SAFETY: To be audited
+            unsafe
             {
-                Buffer.MemoryCopy(llAddr->AddressBytes, macAddressPtr, llAddr->NumAddressBytes, llAddr->NumAddressBytes);
+                macAddress = ((ReadOnlySpan<byte>)llAddr->AddressBytes)[..llAddr->NumAddressBytes].ToArray();
             }
             PhysicalAddress physicalAddress = new PhysicalAddress(macAddress);
 
-            _index = llAddr->InterfaceIndex;
-            _physicalAddress = physicalAddress;
-            _networkInterfaceType = (NetworkInterfaceType)llAddr->HardwareType;
+            // SAFETY: To be audited
+            unsafe
+            {
+                _index = llAddr->InterfaceIndex;
+                _physicalAddress = physicalAddress;
+                _networkInterfaceType = (NetworkInterfaceType)llAddr->HardwareType;
+            }
         }
     }
 }

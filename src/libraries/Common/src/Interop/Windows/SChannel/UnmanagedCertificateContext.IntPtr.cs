@@ -10,16 +10,19 @@ namespace System.Net
 {
     internal static partial class UnmanagedCertificateContext
     {
-        internal static unsafe X509Certificate2Collection GetRemoteCertificatesFromStoreContext(IntPtr certContext)
+        internal static void GetRemoteCertificatesFromStoreContext(IntPtr certContext, X509Certificate2Collection result)
         {
-            X509Certificate2Collection result = new X509Certificate2Collection();
-
             if (certContext == IntPtr.Zero)
             {
-                return result;
+                return;
             }
 
-            Interop.Crypt32.CERT_CONTEXT context = *(Interop.Crypt32.CERT_CONTEXT*)certContext;
+            Interop.Crypt32.CERT_CONTEXT context;
+            // SAFETY: To be audited
+            unsafe
+            {
+                context = *(Interop.Crypt32.CERT_CONTEXT*)certContext;
+            }
 
             if (context.hCertStore != IntPtr.Zero)
             {
@@ -27,23 +30,35 @@ namespace System.Net
 
                 while (true)
                 {
-                    Interop.Crypt32.CERT_CONTEXT* next =
-                        Interop.Crypt32.CertEnumCertificatesInStore(context.hCertStore, last);
+                    Interop.Crypt32.CERT_CONTEXT* next;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        next =
+                            Interop.Crypt32.CertEnumCertificatesInStore(context.hCertStore, last);
+                    }
 
                     if (next == null)
                     {
                         break;
                     }
 
-                    var cert = new X509Certificate2(new IntPtr(next));
-                    if (NetEventSource.Log.IsEnabled()) NetEventSource.Info(certContext, $"Adding remote certificate:{cert}");
+                    if ((IntPtr)next != certContext)
+                    {
+                        X509Certificate2? cert;
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            cert = new X509Certificate2(new IntPtr(next));
+                        }
+                        if (NetEventSource.Log.IsEnabled()) NetEventSource.Info(certContext, $"Adding remote certificate:{cert}");
 
-                    result.Add(cert);
+                        result.Add(cert);
+                    }
+
                     last = next;
                 }
             }
-
-            return result;
         }
     }
 }

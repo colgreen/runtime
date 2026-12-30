@@ -13,7 +13,9 @@ internal static partial class Interop
         internal const int MB_ICONEXCLAMATION = 0x30;
         internal const int MB_ICONASTERISK = 0x40;
 
-        [DllImport(Libraries.User32, ExactSpelling = true)]
-        internal static extern bool MessageBeep(int type);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.User32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static unsafe partial bool MessageBeep(int type);
     }
 }

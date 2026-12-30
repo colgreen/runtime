@@ -4,9 +4,10 @@
 using System;
 using System.Reflection;
 using System.Text;
-using TestLibrary;
+using Xunit;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using TestLibrary;
 
 unsafe class PlatformDefaultMemberFunctionNative
 {
@@ -63,9 +64,10 @@ unsafe class PlatformDefaultMemberFunctionNative
     public static extern CLong GetWidthAsLongFromManaged(C* c);
 }
 
-unsafe class PlatformDefaultMemberFunctionTest
+public unsafe class PlatformDefaultMemberFunctionTest
 {
-    public static int Main(string[] args)
+    [Fact]
+    public static int TestEntryPoint()
     {
         try
         {
@@ -95,36 +97,36 @@ unsafe class PlatformDefaultMemberFunctionTest
     {
         PlatformDefaultMemberFunctionNative.SizeF result = instance->vtable->getSize(instance, 1234);
 
-        Assert.AreEqual(instance->width, result.width);
-        Assert.AreEqual(instance->height, result.height);
+        Assert.Equal(instance->width, result.width);
+        Assert.Equal(instance->height, result.height);
     }
 
     private static void Test4ByteHFA(PlatformDefaultMemberFunctionNative.C* instance)
     {
         PlatformDefaultMemberFunctionNative.Width result = instance->vtable->getWidth(instance);
 
-        Assert.AreEqual(instance->width, result.width);
+        Assert.Equal(instance->width, result.width);
     }
 
     private static void Test4ByteNonHFA(PlatformDefaultMemberFunctionNative.C* instance)
     {
         PlatformDefaultMemberFunctionNative.IntWrapper result = instance->vtable->getHeightAsInt(instance);
 
-        Assert.AreEqual((int)instance->height, result.i);
+        Assert.Equal((int)instance->height, result.i);
     }
 
     private static void TestEnum(PlatformDefaultMemberFunctionNative.C* instance)
     {
         PlatformDefaultMemberFunctionNative.E result = instance->vtable->getE(instance);
 
-        Assert.AreEqual(instance->dummy, result);
+        Assert.Equal(instance->dummy, result);
     }
 
     private static void TestCLong(PlatformDefaultMemberFunctionNative.C* instance)
     {
         CLong result = instance->vtable->getWidthAsLong(instance);
 
-        Assert.AreEqual((nint)instance->width, result.Value);
+        Assert.Equal((nint)instance->width, result.Value);
     }
 
     private static void Test8ByteHFAUnmanagedCallersOnly()
@@ -132,8 +134,8 @@ unsafe class PlatformDefaultMemberFunctionTest
         PlatformDefaultMemberFunctionNative.C c = CreateCWithUnmanagedCallersOnlyVTable(2.0f, 3.0f);
         PlatformDefaultMemberFunctionNative.SizeF result = PlatformDefaultMemberFunctionNative.GetSizeFromManaged(&c);
 
-        Assert.AreEqual(c.width, result.width);
-        Assert.AreEqual(c.height, result.height);
+        Assert.Equal(c.width, result.width);
+        Assert.Equal(c.height, result.height);
     }
 
     private static void Test4ByteHFAUnmanagedCallersOnly()
@@ -141,7 +143,7 @@ unsafe class PlatformDefaultMemberFunctionTest
         PlatformDefaultMemberFunctionNative.C c = CreateCWithUnmanagedCallersOnlyVTable(2.0f, 3.0f);
         PlatformDefaultMemberFunctionNative.Width result = PlatformDefaultMemberFunctionNative.GetWidthFromManaged(&c);
 
-        Assert.AreEqual(c.width, result.width);
+        Assert.Equal(c.width, result.width);
     }
 
     private static void Test4ByteNonHFAUnmanagedCallersOnly()
@@ -149,7 +151,7 @@ unsafe class PlatformDefaultMemberFunctionTest
         PlatformDefaultMemberFunctionNative.C c = CreateCWithUnmanagedCallersOnlyVTable(2.0f, 3.0f);
         PlatformDefaultMemberFunctionNative.IntWrapper result = PlatformDefaultMemberFunctionNative.GetHeightAsIntFromManaged(&c);
 
-        Assert.AreEqual((int)c.height, result.i);
+        Assert.Equal((int)c.height, result.i);
     }
 
     private static void TestEnumUnmanagedCallersOnly()
@@ -157,7 +159,7 @@ unsafe class PlatformDefaultMemberFunctionTest
         PlatformDefaultMemberFunctionNative.C c = CreateCWithUnmanagedCallersOnlyVTable(2.0f, 3.0f);
         PlatformDefaultMemberFunctionNative.E result = PlatformDefaultMemberFunctionNative.GetEFromManaged(&c);
 
-        Assert.AreEqual(c.dummy, result);
+        Assert.Equal(c.dummy, result);
     }
 
     private static void TestCLongUnmanagedCallersOnly()
@@ -165,7 +167,7 @@ unsafe class PlatformDefaultMemberFunctionTest
         PlatformDefaultMemberFunctionNative.C c = CreateCWithUnmanagedCallersOnlyVTable(2.0f, 3.0f);
         CLong result = PlatformDefaultMemberFunctionNative.GetWidthAsLongFromManaged(&c);
 
-        Assert.AreEqual((nint)c.width, result.Value);
+        Assert.Equal((nint)c.width, result.Value);
     }
 
     private static PlatformDefaultMemberFunctionNative.C CreateCWithUnmanagedCallersOnlyVTable(float width, float height)
@@ -198,7 +200,7 @@ unsafe class PlatformDefaultMemberFunctionTest
         }
     }
 
-    [UnmanagedCallersOnly(CallConvs = new [] {typeof(CallConvMemberFunction)})]
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
     private static PlatformDefaultMemberFunctionNative.SizeF GetSize(PlatformDefaultMemberFunctionNative.C* c, int unused)
     {
         return new PlatformDefaultMemberFunctionNative.SizeF
@@ -208,7 +210,7 @@ unsafe class PlatformDefaultMemberFunctionTest
         };
     }
 
-    [UnmanagedCallersOnly(CallConvs = new [] {typeof(CallConvMemberFunction)})]
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
     private static PlatformDefaultMemberFunctionNative.Width GetWidth(PlatformDefaultMemberFunctionNative.C* c)
     {
         return new PlatformDefaultMemberFunctionNative.Width
@@ -217,7 +219,7 @@ unsafe class PlatformDefaultMemberFunctionTest
         };
     }
 
-    [UnmanagedCallersOnly(CallConvs = new [] {typeof(CallConvMemberFunction)})]
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
     private static PlatformDefaultMemberFunctionNative.IntWrapper GetHeightAsInt(PlatformDefaultMemberFunctionNative.C* c)
     {
         return new PlatformDefaultMemberFunctionNative.IntWrapper
@@ -226,13 +228,13 @@ unsafe class PlatformDefaultMemberFunctionTest
         };
     }
 
-    [UnmanagedCallersOnly(CallConvs = new [] {typeof(CallConvMemberFunction)})]
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
     private static PlatformDefaultMemberFunctionNative.E GetE(PlatformDefaultMemberFunctionNative.C* c)
     {
         return c->dummy;
     }
 
-    [UnmanagedCallersOnly(CallConvs = new [] {typeof(CallConvMemberFunction)})]
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
     private static CLong GetWidthAsLong(PlatformDefaultMemberFunctionNative.C* c)
     {
         return new CLong((nint)c->width);

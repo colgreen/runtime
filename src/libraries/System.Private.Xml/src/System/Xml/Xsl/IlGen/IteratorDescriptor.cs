@@ -4,15 +4,15 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Xml;
-using System.Xml.XPath;
-using System.Xml.Schema;
-using System.Globalization;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Xml;
+using System.Xml.Schema;
+using System.Xml.XPath;
 using System.Xml.Xsl.Runtime;
-using System.Diagnostics.CodeAnalysis;
 
 namespace System.Xml.Xsl.IlGen
 {
@@ -35,7 +35,12 @@ namespace System.Xml.Xsl.IlGen
     /// True--Branch if boolean expression evaluates to true
     /// False--Branch if boolean expression evaluates to false
     /// </summary>
-    internal enum BranchingContext { None, OnTrue, OnFalse };
+    internal enum BranchingContext
+    {
+        None,
+        OnTrue,
+        OnFalse
+    };
 
     /// <summary>
     /// Describes the Clr type and location of items returned by an iterator.
@@ -89,11 +94,12 @@ namespace System.Xml.Xsl.IlGen
         /// <summary>
         /// Create a StorageDescriptor for an item located in a local variable.
         /// </summary>
+        [RequiresDynamicCode("Calls System.Type.MakeGenericType")]
         public static StorageDescriptor Local(LocalBuilder loc, Type itemStorageType, bool isCached)
         {
             Debug.Assert(loc.LocalType == itemStorageType ||
                          typeof(IList<>).MakeGenericType(itemStorageType).IsAssignableFrom(loc.LocalType),
-                         "Type " + itemStorageType + " does not match the local variable's type");
+                $"Type {itemStorageType} does not match the local variable's type");
 
             StorageDescriptor storage = default;
             storage._location = ItemLocation.Local;
@@ -121,11 +127,12 @@ namespace System.Xml.Xsl.IlGen
         /// <summary>
         /// Create a StorageDescriptor for an item located in a global variable.
         /// </summary>
+        [RequiresDynamicCode("Calls System.Type.MakeGenericType")]
         public static StorageDescriptor Global(MethodInfo methGlobal, Type itemStorageType, bool isCached)
         {
             Debug.Assert(methGlobal.ReturnType == itemStorageType ||
                          typeof(IList<>).MakeGenericType(itemStorageType).IsAssignableFrom(methGlobal.ReturnType),
-                         "Type " + itemStorageType + " does not match the global method's return type");
+                $"Type {itemStorageType} does not match the global method's return type");
 
             StorageDescriptor storage = default;
             storage._location = ItemLocation.Global;
@@ -151,6 +158,7 @@ namespace System.Xml.Xsl.IlGen
         /// <summary>
         /// Create a StorageDescriptor for an item located in a local variable.
         /// </summary>
+        [RequiresDynamicCode("Calls StorageDescriptor.Local")]
         public StorageDescriptor ToLocal(LocalBuilder loc)
         {
             return Local(loc, _itemStorageType, _isCached);
@@ -243,6 +251,7 @@ namespace System.Xml.Xsl.IlGen
     /// Iterators are joined together, are nested within each other, and reference each other.  This internal class
     /// contains detailed information about iteration next labels, caching, iterator item location, etc.
     /// </summary>
+    [RequiresDynamicCode("Creates DynamicMethods")]
     internal sealed class IteratorDescriptor
     {
         private GenerateHelper _helper;

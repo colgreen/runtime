@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="istypeequivalent.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="typeequivalenttypes_1.csproj" />
+    <ProjectReference Include="typeequivalenttypes_2.csproj" />
+    <ProjectReference Include="$(TestLibraryProjectPath)" />
+  </ItemGroup>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove(TypeEquivalence.targets))" />
+</Project>

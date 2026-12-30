@@ -8,7 +8,7 @@ using System.Linq;
 using System.Threading;
 using System.Reflection;
 
-using TestLibrary;
+using Xunit;
 
 namespace BinderTracingTests
 {
@@ -171,10 +171,10 @@ namespace BinderTracingTests
 
         public BindOperation[] WaitAndGetEventsForAssembly(AssemblyName assemblyName)
         {
-            Assert.IsTrue(IsLoadToTrack(assemblyName.Name), $"Waiting for load for untracked name: {assemblyName.Name}. Tracking loads for: {string.Join(", ", loadsToTrack)}");
+            Assert.True(IsLoadToTrack(assemblyName.Name), $"Waiting for load for untracked name: {assemblyName.Name}. Tracking loads for: {string.Join(", ", loadsToTrack)}");
 
             const int waitIntervalInMs = 50;
-            int waitTimeoutInMs = Environment.GetEnvironmentVariable("COMPlus_GCStress") == null
+            int waitTimeoutInMs = Environment.GetEnvironmentVariable("DOTNET_GCStress") == null
                 ? 30 * 1000
                 : int.MaxValue;
 
@@ -190,6 +190,7 @@ namespace BinderTracingTests
                     }
                 }
 
+                Console.WriteLine($"Waiting for bind events for {assemblyName.Name} ({timeWaitedInMs}ms waited) Sleeping for {waitIntervalInMs}ms");
                 Thread.Sleep(waitIntervalInMs);
                 timeWaitedInMs += waitIntervalInMs;
 
@@ -232,7 +233,7 @@ namespace BinderTracingTests
 
                     lock (eventsLock)
                     {
-                        Assert.IsTrue(!bindOperations.ContainsKey(data.ActivityId), "AssemblyLoadStart should not exist for same activity ID ");
+                        Assert.True(!bindOperations.ContainsKey(data.ActivityId), "AssemblyLoadStart should not exist for same activity ID ");
                         bindOperation.Nested = bindOperations.ContainsKey(data.RelatedActivityId);
                         bindOperations.Add(data.ActivityId, bindOperation);
                         if (bindOperation.Nested)

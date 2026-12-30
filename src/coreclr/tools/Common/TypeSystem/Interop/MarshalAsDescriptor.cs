@@ -1,8 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.Runtime.CompilerServices;
 using System;
+using System.Diagnostics;
 
 namespace Internal.TypeSystem
 {
@@ -26,6 +26,7 @@ namespace Internal.TypeSystem
         LPTStr = 0x16,        // Ptr to OS preferred (SBCS/Unicode) string
         ByValTStr = 0x17,     // OS preferred (SBCS/Unicode) inline string (only valid in structs)
         IUnknown = 0x19,
+        IDispatch = 0x1a,
         Struct = 0x1b,
         Intf = 0x1c,
         SafeArray = 0x1d,
@@ -45,19 +46,66 @@ namespace Internal.TypeSystem
         Variant = 0x51,
     }
 
-    public class MarshalAsDescriptor
+    public class MarshalAsDescriptor: IEquatable<MarshalAsDescriptor>
     {
+        private TypeDesc _marshallerType;
+        private string _cookie;
+
         public NativeTypeKind Type { get; }
         public NativeTypeKind ArraySubType { get; }
         public uint? SizeParamIndex { get; }
         public uint? SizeConst { get; }
+        public TypeDesc MarshallerType
+        {
+            get
+            {
+                Debug.Assert(Type == NativeTypeKind.CustomMarshaler, "Marshaller type can be set only when using for CustomMarshaller");
+                return _marshallerType;
+            }
+        }
 
-        public MarshalAsDescriptor(NativeTypeKind type, NativeTypeKind arraySubType, uint? sizeParamIndex, uint? sizeConst)
+        public string Cookie
+        {
+            get
+            {
+                Debug.Assert(Type == NativeTypeKind.CustomMarshaler, "Cookie can be set only when using for CustomMarshaller");
+                return _cookie;
+            }
+        }
+
+        public MarshalAsDescriptor(NativeTypeKind type, NativeTypeKind arraySubType, uint? sizeParamIndex, uint? sizeConst, TypeDesc customMarshallerType, string cookie)
         {
             Type = type;
             ArraySubType = arraySubType;
             SizeParamIndex = sizeParamIndex;
             SizeConst = sizeConst;
+            _marshallerType = customMarshallerType;
+            _cookie = cookie;
+        }
+
+        public bool Equals(MarshalAsDescriptor other)
+        {
+            if ((Type != other.Type) ||
+                (ArraySubType != other.ArraySubType) ||
+                (SizeParamIndex != other.SizeParamIndex) ||
+                (SizeConst != other.SizeConst))
+                return false;
+
+            return true;
+        }
+
+        public override bool Equals(object obj)
+        {
+            if (obj is MarshalAsDescriptor other)
+            {
+                return Equals(other);
+            }
+            return false;
+        }
+
+        public override int GetHashCode()
+        {
+            return Type.GetHashCode() ^ (ArraySubType.GetHashCode() << 3);
         }
     }
 }

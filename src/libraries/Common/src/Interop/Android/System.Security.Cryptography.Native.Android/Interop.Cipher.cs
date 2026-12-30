@@ -10,22 +10,21 @@ internal static partial class Interop
 {
     internal static partial class Crypto
     {
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherCreate")]
-        internal static extern SafeEvpCipherCtxHandle EvpCipherCreate(
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherCreate")]
+        internal static unsafe partial SafeEvpCipherCtxHandle EvpCipherCreate(
             IntPtr cipher,
             ref byte key,
             int keyLength,
-            int effectivekeyLength,
             ref byte iv,
             int enc);
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherCreatePartial")]
-        internal static extern SafeEvpCipherCtxHandle EvpCipherCreatePartial(
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherCreatePartial")]
+        internal static unsafe partial SafeEvpCipherCtxHandle EvpCipherCreatePartial(
             IntPtr cipher);
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherSetKeyAndIV")]
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherSetKeyAndIV")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool EvpCipherSetKeyAndIV(
+        private static unsafe partial bool EvpCipherSetKeyAndIV(
             SafeEvpCipherCtxHandle ctx,
             ref byte key,
             ref byte iv,
@@ -37,43 +36,63 @@ internal static partial class Interop
             ReadOnlySpan<byte> iv,
             EvpCipherDirection direction)
         {
-            if (!EvpCipherSetKeyAndIV(
-                ctx,
-                ref MemoryMarshal.GetReference(key),
-                ref MemoryMarshal.GetReference(iv),
-                direction))
+            // SAFETY: To be audited
+            unsafe
             {
-                throw new CryptographicException();
+                if (!EvpCipherSetKeyAndIV(
+                    ctx,
+                    ref MemoryMarshal.GetReference(key),
+                    ref MemoryMarshal.GetReference(iv),
+                    direction))
+                {
+                    throw new CryptographicException();
+                }
             }
         }
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherSetNonceLength")]
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherSetNonceLength")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool AndroidCryptoNative_CipherSetNonceLength(
+        private static unsafe partial bool AndroidCryptoNative_CipherSetNonceLength(
             SafeEvpCipherCtxHandle ctx, int nonceLength);
 
         internal static void CipherSetNonceLength(SafeEvpCipherCtxHandle ctx, int nonceLength)
         {
-            if (!AndroidCryptoNative_CipherSetNonceLength(ctx, nonceLength))
+            // SAFETY: To be audited
+            unsafe
             {
-                throw new CryptographicException();
+                if (!AndroidCryptoNative_CipherSetNonceLength(ctx, nonceLength))
+                {
+                    throw new CryptographicException();
+                }
             }
         }
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherDestroy")]
-        internal static extern void EvpCipherDestroy(IntPtr ctx);
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherDestroy")]
+        internal static unsafe partial void EvpCipherDestroy(IntPtr ctx);
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherReset")]
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherReset")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        internal static extern bool EvpCipherReset(SafeEvpCipherCtxHandle ctx);
+        private static unsafe partial bool EvpCipherReset(SafeEvpCipherCtxHandle ctx, byte* pIv, int cIv);
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherCtxSetPadding")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        internal static extern bool EvpCipherCtxSetPadding(SafeEvpCipherCtxHandle x, int padding);
+        internal static bool EvpCipherReset(SafeEvpCipherCtxHandle ctx, ReadOnlySpan<byte> iv)
+        {
+            // SAFETY: To be audited
+            unsafe
+            {
+                fixed (byte* pIv = &MemoryMarshal.GetReference(iv))
+                {
+                    return EvpCipherReset(ctx, pIv, iv.Length);
+                }
+            }
+        }
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherUpdate")]
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherCtxSetPadding")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool EvpCipherUpdate(
+        internal static unsafe partial bool EvpCipherCtxSetPadding(SafeEvpCipherCtxHandle x, int padding);
+
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherUpdate")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static unsafe partial bool EvpCipherUpdate(
             SafeEvpCipherCtxHandle ctx,
             ref byte @out,
             out int outl,
@@ -86,17 +105,21 @@ internal static partial class Interop
             out int bytesWritten,
             ReadOnlySpan<byte> input)
         {
-            return EvpCipherUpdate(
-                ctx,
-                ref MemoryMarshal.GetReference(output),
-                out bytesWritten,
-                ref MemoryMarshal.GetReference(input),
-                input.Length);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return EvpCipherUpdate(
+                    ctx,
+                    ref MemoryMarshal.GetReference(output),
+                    out bytesWritten,
+                    ref MemoryMarshal.GetReference(input),
+                    input.Length);
+            }
         }
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherUpdateAAD")]
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherUpdateAAD")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool CipherUpdateAAD(
+        private static unsafe partial bool CipherUpdateAAD(
             SafeEvpCipherCtxHandle ctx,
             ref byte @in,
             int inl);
@@ -105,18 +128,22 @@ internal static partial class Interop
             SafeEvpCipherCtxHandle ctx,
             ReadOnlySpan<byte> input)
         {
-            if (!CipherUpdateAAD(
-                ctx,
-                ref MemoryMarshal.GetReference(input),
-                input.Length))
+            // SAFETY: To be audited
+            unsafe
             {
-                throw new CryptographicException();
+                if (!CipherUpdateAAD(
+                    ctx,
+                    ref MemoryMarshal.GetReference(input),
+                    input.Length))
+                {
+                    throw new CryptographicException();
+                }
             }
         }
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherFinalEx")]
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherFinalEx")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool EvpCipherFinalEx(
+        private static unsafe partial bool EvpCipherFinalEx(
             SafeEvpCipherCtxHandle ctx,
             ref byte outm,
             out int outl);
@@ -126,102 +153,130 @@ internal static partial class Interop
             Span<byte> output,
             out int bytesWritten)
         {
-            return EvpCipherFinalEx(ctx, ref MemoryMarshal.GetReference(output), out bytesWritten);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return EvpCipherFinalEx(ctx, ref MemoryMarshal.GetReference(output), out bytesWritten);
+            }
         }
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherSetTagLength")]
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_AeadCipherFinalEx")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        internal static extern bool CipherSetTagLength(
+        private static unsafe partial bool EvpAeadCipherFinalEx(
+            SafeEvpCipherCtxHandle ctx,
+            byte* outm,
+            out int outl,
+            [MarshalAs(UnmanagedType.Bool)] out bool authTagMismatch);
+
+        internal static bool EvpAeadCipherFinalEx(
+            SafeEvpCipherCtxHandle ctx,
+            Span<byte> output,
+            out int bytesWritten,
+            out bool authTagMismatch)
+        {
+            fixed (byte* pOutput = output)
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return EvpAeadCipherFinalEx(ctx, pOutput, out bytesWritten, out authTagMismatch);
+                }
+            }
+        }
+
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherSetTagLength")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static unsafe partial bool CipherSetTagLength(
             SafeEvpCipherCtxHandle ctx,
             int tagLength);
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherIsSupported")]
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_CipherIsSupported")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        internal static extern bool CipherIsSupported(IntPtr cipher);
+        internal static unsafe partial bool CipherIsSupported(IntPtr cipher);
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes128Ecb")]
-        internal static extern IntPtr EvpAes128Ecb();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes128Ecb")]
+        internal static unsafe partial IntPtr EvpAes128Ecb();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes128Cbc")]
-        internal static extern IntPtr EvpAes128Cbc();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes128Cbc")]
+        internal static unsafe partial IntPtr EvpAes128Cbc();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes128Gcm")]
-        internal static extern IntPtr EvpAes128Gcm();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes128Gcm")]
+        internal static unsafe partial IntPtr EvpAes128Gcm();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes128Cfb8")]
-        internal static extern IntPtr EvpAes128Cfb8();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes128Cfb8")]
+        internal static unsafe partial IntPtr EvpAes128Cfb8();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes128Cfb128")]
-        internal static extern IntPtr EvpAes128Cfb128();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes128Cfb128")]
+        internal static unsafe partial IntPtr EvpAes128Cfb128();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes128Ccm")]
-        internal static extern IntPtr EvpAes128Ccm();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes128Ccm")]
+        internal static unsafe partial IntPtr EvpAes128Ccm();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes192Ecb")]
-        internal static extern IntPtr EvpAes192Ecb();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes192Ecb")]
+        internal static unsafe partial IntPtr EvpAes192Ecb();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes192Cbc")]
-        internal static extern IntPtr EvpAes192Cbc();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes192Cbc")]
+        internal static unsafe partial IntPtr EvpAes192Cbc();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes192Gcm")]
-        internal static extern IntPtr EvpAes192Gcm();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes192Gcm")]
+        internal static unsafe partial IntPtr EvpAes192Gcm();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes192Cfb8")]
-        internal static extern IntPtr EvpAes192Cfb8();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes192Cfb8")]
+        internal static unsafe partial IntPtr EvpAes192Cfb8();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes192Cfb128")]
-        internal static extern IntPtr EvpAes192Cfb128();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes192Cfb128")]
+        internal static unsafe partial IntPtr EvpAes192Cfb128();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes192Ccm")]
-        internal static extern IntPtr EvpAes192Ccm();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes192Ccm")]
+        internal static unsafe partial IntPtr EvpAes192Ccm();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes256Ecb")]
-        internal static extern IntPtr EvpAes256Ecb();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes256Ecb")]
+        internal static unsafe partial IntPtr EvpAes256Ecb();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes256Cbc")]
-        internal static extern IntPtr EvpAes256Cbc();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes256Cbc")]
+        internal static unsafe partial IntPtr EvpAes256Cbc();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes256Gcm")]
-        internal static extern IntPtr EvpAes256Gcm();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes256Gcm")]
+        internal static unsafe partial IntPtr EvpAes256Gcm();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes256Cfb128")]
-        internal static extern IntPtr EvpAes256Cfb128();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes256Cfb128")]
+        internal static unsafe partial IntPtr EvpAes256Cfb128();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes256Cfb8")]
-        internal static extern IntPtr EvpAes256Cfb8();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes256Cfb8")]
+        internal static unsafe partial IntPtr EvpAes256Cfb8();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes256Ccm")]
-        internal static extern IntPtr EvpAes256Ccm();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Aes256Ccm")]
+        internal static unsafe partial IntPtr EvpAes256Ccm();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_DesCbc")]
-        internal static extern IntPtr EvpDesCbc();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_DesCbc")]
+        internal static unsafe partial IntPtr EvpDesCbc();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_DesEcb")]
-        internal static extern IntPtr EvpDesEcb();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_DesEcb")]
+        internal static unsafe partial IntPtr EvpDesEcb();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_DesCfb8")]
-        internal static extern IntPtr EvpDesCfb8();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_DesCfb8")]
+        internal static unsafe partial IntPtr EvpDesCfb8();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Des3Cbc")]
-        internal static extern IntPtr EvpDes3Cbc();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Des3Cbc")]
+        internal static unsafe partial IntPtr EvpDes3Cbc();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Des3Ecb")]
-        internal static extern IntPtr EvpDes3Ecb();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Des3Ecb")]
+        internal static unsafe partial IntPtr EvpDes3Ecb();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Des3Cfb8")]
-        internal static extern IntPtr EvpDes3Cfb8();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Des3Cfb8")]
+        internal static unsafe partial IntPtr EvpDes3Cfb8();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Des3Cfb64")]
-        internal static extern IntPtr EvpDes3Cfb64();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_Des3Cfb64")]
+        internal static unsafe partial IntPtr EvpDes3Cfb64();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_RC2Cbc")]
-        internal static extern IntPtr EvpRC2Cbc();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_RC2Cbc")]
+        internal static unsafe partial IntPtr EvpRC2Cbc();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_RC2Ecb")]
-        internal static extern IntPtr EvpRC2Ecb();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_RC2Ecb")]
+        internal static unsafe partial IntPtr EvpRC2Ecb();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_ChaCha20Poly1305")]
-        internal static extern IntPtr EvpChaCha20Poly1305();
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_ChaCha20Poly1305")]
+        internal static unsafe partial IntPtr EvpChaCha20Poly1305();
 
         internal enum EvpCipherDirection : int
         {

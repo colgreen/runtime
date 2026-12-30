@@ -4,8 +4,11 @@
 
 using System;
 using System.Numerics;
+using Xunit;
 
-internal partial class VectorTest
+namespace SIMDTests.VectorArrayInitTests;
+
+public partial class VectorTest : VectorTestBase
 {
     private const int Pass = 100;
     private const int Fail = -1;
@@ -67,7 +70,7 @@ internal partial class VectorTest
             {
                 Vector<T> v = new Vector<T>(inputArray, -1);
             }
-            catch (IndexOutOfRangeException)
+            catch (ArgumentOutOfRangeException)
             {
                 caught = true;
             }
@@ -77,7 +80,7 @@ internal partial class VectorTest
             }
             if (!caught)
             {
-                Console.WriteLine("Failed to throw IndexOutOfRangeException for a negative index.");
+                Console.WriteLine("Failed to throw ArgumentOutOfRangeException for a negative index.");
                 returnVal = Fail;
             }
 
@@ -87,7 +90,7 @@ internal partial class VectorTest
             {
                 Vector<T> v = new Vector<T>(inputArray, inputArray.Length);
             }
-            catch (IndexOutOfRangeException)
+            catch (ArgumentOutOfRangeException)
             {
                 caught = true;
             }
@@ -97,7 +100,7 @@ internal partial class VectorTest
             }
             if (!caught)
             {
-                Console.WriteLine("Failed to throw IndexOutOfRangeException for an out-of-range index.");
+                Console.WriteLine("Failed to throw ArgumentOutOfRangeException for an out-of-range index.");
                 returnVal = Fail;
             }
 
@@ -107,7 +110,7 @@ internal partial class VectorTest
             {
                 Vector<T> v = new Vector<T>(inputArray, inputArray.Length - 1);
             }
-            catch (IndexOutOfRangeException)
+            catch (ArgumentOutOfRangeException)
             {
                 caught = true;
             }
@@ -117,7 +120,7 @@ internal partial class VectorTest
             }
             if (!caught)
             {
-                Console.WriteLine("Failed to throw IndexOutOfRangeException for insufficient range in target array.");
+                Console.WriteLine("Failed to throw ArgumentOutOfRangeException for insufficient range in target array.");
                 returnVal = Fail;
             }
 
@@ -125,7 +128,8 @@ internal partial class VectorTest
         }
     }
 
-    private static int Main()
+    [Fact]
+    public static int TestEntryPoint()
     {
         int returnVal = Pass;
         Random random = new Random(Seed);

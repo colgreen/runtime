@@ -17,39 +17,42 @@ internal static partial class Interop
 
         internal const int NS_ALL = 0;
 
-        [DllImport(Libraries.Ws2_32, ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
-        internal static extern unsafe int GetAddrInfoExW(
-            [In] string pName,
-            [In] string? pServiceName,
-            [In] int dwNamespace,
-            [In] IntPtr lpNspId,
-            [In] AddressInfoEx* pHints,
-            [Out] AddressInfoEx** ppResult,
-            [In] IntPtr timeout,
-            [In] NativeOverlapped* lpOverlapped,
-            [In] delegate* unmanaged<int, int, NativeOverlapped*, void> lpCompletionRoutine,
-            [Out] IntPtr* lpNameHandle);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.Ws2_32, SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+        internal static unsafe partial int GetAddrInfoExW(
+            string pName,
+            string? pServiceName,
+            int dwNamespace,
+            IntPtr lpNspId,
+            AddressInfoEx* pHints,
+            AddressInfoEx** ppResult,
+            IntPtr timeout,
+            NativeOverlapped* lpOverlapped,
+            delegate* unmanaged<int, int, NativeOverlapped*, void> lpCompletionRoutine,
+            IntPtr* lpNameHandle);
 
-        [DllImport(Libraries.Ws2_32, ExactSpelling = true)]
-        internal static extern unsafe int GetAddrInfoExCancel([In] IntPtr* lpHandle);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.Ws2_32)]
+        internal static unsafe partial int GetAddrInfoExCancel(IntPtr* lpHandle);
 
-        [DllImport(Libraries.Ws2_32, ExactSpelling = true)]
-        internal static extern unsafe void FreeAddrInfoExW(AddressInfoEx* pAddrInfo);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.Ws2_32)]
+        internal static unsafe partial void FreeAddrInfoExW(AddressInfoEx* pAddrInfo);
 
         [StructLayout(LayoutKind.Sequential)]
-        internal unsafe struct AddressInfoEx
+        internal struct AddressInfoEx
         {
             internal AddressInfoHints ai_flags;
             internal AddressFamily ai_family;
             internal int ai_socktype;
             internal int ai_protocol;
-            internal IntPtr ai_addrlen;
+            internal nuint ai_addrlen;
             internal IntPtr ai_canonname;    // Ptr to the canonical name - check for NULL
-            internal byte* ai_addr;          // Ptr to the sockaddr structure
+            internal unsafe byte* ai_addr;          // Ptr to the sockaddr structure
             internal IntPtr ai_blob;         // Unused ptr to blob data about provider
             internal IntPtr ai_bloblen;
             internal IntPtr ai_provider;     // Unused ptr to the namespace provider guid
-            internal AddressInfoEx* ai_next; // Next structure in linked list
+            internal unsafe AddressInfoEx* ai_next; // Next structure in linked list
         }
     }
 }

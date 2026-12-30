@@ -1,8 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.Runtime.InteropServices;
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 
 namespace System.DirectoryServices.ActiveDirectory
 {
@@ -23,24 +23,26 @@ namespace System.DirectoryServices.ActiveDirectory
         internal ForestTrustDomainInformation(int flag, LSA_FOREST_TRUST_DOMAIN_INFO domainInfo, LARGE_INTEGER time)
         {
             _status = (ForestTrustDomainStatus)flag;
-            DnsName = Marshal.PtrToStringUni(domainInfo.DNSNameBuffer, domainInfo.DNSNameLength / 2);
-            NetBiosName = Marshal.PtrToStringUni(domainInfo.NetBIOSNameBuffer, domainInfo.NetBIOSNameLength / 2);
-            IntPtr ptr = (IntPtr)0;
-            int result = UnsafeNativeMethods.ConvertSidToStringSidW(domainInfo.sid, ref ptr);
-            if (result == 0)
+            // SAFETY: To be audited
+            unsafe
             {
-                throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastWin32Error());
+                DnsName = Marshal.PtrToStringUni(domainInfo.DNSNameBuffer, domainInfo.DNSNameLength / 2);
+                NetBiosName = Marshal.PtrToStringUni(domainInfo.NetBIOSNameBuffer, domainInfo.NetBIOSNameLength / 2);
             }
 
-            try
+            string sidLocal;
+            global::Interop.BOOL result;
+            // SAFETY: To be audited
+            unsafe
             {
-                DomainSid = Marshal.PtrToStringUni(ptr)!;
+                result = global::Interop.Advapi32.ConvertSidToStringSid(domainInfo.sid, out sidLocal);
             }
-            finally
+            if (result == global::Interop.BOOL.FALSE)
             {
-                UnsafeNativeMethods.LocalFree(ptr);
+                throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastPInvokeError());
             }
 
+            DomainSid = sidLocal;
             this.time = time;
         }
 

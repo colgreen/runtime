@@ -85,13 +85,12 @@ namespace System.Text
                 byteCount *= EncoderFallback.MaxCharCount;
 
             // 4 Time input because 1st input could require code page change and also that char could require 2 code points
-            byteCount *= 4;
-
-            if (byteCount > 0x7fffffff)
+            if (byteCount > int.MaxValue / 4)
                 throw new ArgumentOutOfRangeException(nameof(charCount), SR.ArgumentOutOfRange_GetByteCountOverflow);
 
-            return (int)byteCount;
+            return 4 * (int)byteCount;
         }
+
 
         // Our MaxCharCount is the same as the byteCount.  There are a few sequences
         // where 2 (or more) bytes could become 2 chars, but that's still 1 to 1.
@@ -119,7 +118,11 @@ namespace System.Text
         public override unsafe int GetByteCount(char* chars, int count, EncoderNLS? baseEncoder)
         {
             // Use null pointer to ask GetBytes for count
-            return GetBytes(chars, count, null, 0, baseEncoder);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return GetBytes(chars, count, null, 0, baseEncoder);
+            }
         }
 
         // Workhorse
@@ -135,7 +138,12 @@ namespace System.Text
             ISCIIEncoder? encoder = (ISCIIEncoder?)baseEncoder;
 
             // prepare our helpers
-            EncodingByteBuffer buffer = new EncodingByteBuffer(this, encoder, bytes, byteCount, chars, charCount);
+            EncodingByteBuffer buffer;
+            // SAFETY: To be audited
+            unsafe
+            {
+                buffer = new EncodingByteBuffer(this, encoder, bytes, byteCount, chars, charCount);
+            }
 
             int currentCodePage = _defaultCodePage;
             bool bLastVirama = false;
@@ -203,7 +211,7 @@ namespace System.Text
                 }
 
                 // Its in the Unicode Indic script range
-                int indicInfo = s_UnicodeToIndicChar[ch - IndicBegin];
+                int indicInfo = UnicodeToIndicChar[ch - IndicBegin];
                 byte byteIndic = (byte)indicInfo;
                 int indicScript = (0x000f & (indicInfo >> 8));
                 int indicTwoBytes = (0xf000 & indicInfo);
@@ -255,7 +263,7 @@ namespace System.Text
                         $"[ISCIIEncoding.GetBytes]Expected indicTwoBytes from 1-3, not {(indicTwoBytes >> 12)}");
 
                     // Already did buffer checking, but...
-                    if (!buffer.AddByte(s_SecondIndicByte[indicTwoBytes >> 12]))
+                    if (!buffer.AddByte(SecondIndicByte[indicTwoBytes >> 12]))
                         break;
                 }
             }
@@ -301,7 +309,11 @@ namespace System.Text
         public override unsafe int GetCharCount(byte* bytes, int count, DecoderNLS? baseDecoder)
         {
             // Just call GetChars with null chars saying we want count
-            return GetChars(bytes, count, null, 0, baseDecoder);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return GetChars(bytes, count, null, 0, baseDecoder);
+            }
         }
 
         // For decoding, the following interesting rules apply:
@@ -324,7 +336,12 @@ namespace System.Text
             ISCIIDecoder? decoder = (ISCIIDecoder?)baseDecoder;
 
             // Get our info.
-            EncodingCharBuffer buffer = new EncodingCharBuffer(this, decoder, chars, charCount, bytes, byteCount);
+            EncodingCharBuffer buffer;
+            // SAFETY: To be audited
+            unsafe
+            {
+                buffer = new EncodingCharBuffer(this, decoder, chars, charCount, bytes, byteCount);
+            }
 
             int currentCodePage = _defaultCodePage;
             bool bLastATR = false;
@@ -354,7 +371,7 @@ namespace System.Text
 
             if (currentCodePage >= CodeDevanagari && currentCodePage <= CodePunjabi)
             {
-                currentCodePageIndex = s_IndicMappingIndex[currentCodePage];
+                currentCodePageIndex = IndicMappingIndex[currentCodePage];
             }
 
             // Loop through our input
@@ -381,7 +398,7 @@ namespace System.Text
                         {
                             // Remember the code page
                             currentCodePage = b & 0xf;
-                            currentCodePageIndex = s_IndicMappingIndex[currentCodePage];
+                            currentCodePageIndex = IndicMappingIndex[currentCodePage];
                             // No longer last ATR
                             bLastATR = false;
                             continue;
@@ -395,7 +412,7 @@ namespace System.Text
 
                             if (currentCodePage >= CodeDevanagari && currentCodePage <= CodePunjabi)
                             {
-                                currentCodePageIndex = s_IndicMappingIndex[currentCodePage];
+                                currentCodePageIndex = IndicMappingIndex[currentCodePage];
                             }
                             // No longer last ATR
                             bLastATR = false;
@@ -410,7 +427,7 @@ namespace System.Text
 
                             if (currentCodePage >= CodeDevanagari && currentCodePage <= CodePunjabi)
                             {
-                                currentCodePageIndex = s_IndicMappingIndex[currentCodePage];
+                                currentCodePageIndex = IndicMappingIndex[currentCodePage];
                             }
 
                             // Even though we don't know how to support Roman, windows didn't add a ? so we don't either.
@@ -428,8 +445,8 @@ namespace System.Text
                         bLastATR = false;
 
                         // we know we can't have any of these other modes
-                        Debug.Assert(bLastVirama == false, "[ISCIIEncoding.GetChars] Expected no bLastVirama in bLastATR mode");
-                        Debug.Assert(bLastDevenagariStressAbbr == false, "[ISCIIEncoding.GetChars] Expected no bLastDevenagariStressAbbr in bLastATR mode");
+                        Debug.Assert(!bLastVirama, "[ISCIIEncoding.GetChars] Expected no bLastVirama in bLastATR mode");
+                        Debug.Assert(!bLastDevenagariStressAbbr, "[ISCIIEncoding.GetChars] Expected no bLastDevenagariStressAbbr in bLastATR mode");
                         Debug.Assert(cLastCharForNextNukta == (char)0, "[ISCIIEncoding.GetChars] Expected no cLastCharForNextNukta in bLastATR mode");
                         Debug.Assert(cLastCharForNoNextNukta == (char)0, "[ISCIIEncoding.GetChars] Expected no cLastCharForNoNextNukta in bLastATR mode");
                         // Keep processing this byte
@@ -459,8 +476,8 @@ namespace System.Text
                         bLastVirama = false;
 
                         // We know we can't have any of these other modes
-                        Debug.Assert(bLastATR == false, "[ISCIIEncoding.GetChars] Expected no bLastATR in bLastVirama mode");
-                        Debug.Assert(bLastDevenagariStressAbbr == false, "[ISCIIEncoding.GetChars] Expected no bLastDevenagariStressAbbr in bLastVirama mode");
+                        Debug.Assert(!bLastATR, "[ISCIIEncoding.GetChars] Expected no bLastATR in bLastVirama mode");
+                        Debug.Assert(!bLastDevenagariStressAbbr, "[ISCIIEncoding.GetChars] Expected no bLastDevenagariStressAbbr in bLastVirama mode");
                         Debug.Assert(cLastCharForNextNukta == (char)0, "[ISCIIEncoding.GetChars] Expected no cLastCharForNextNukta in bLastVirama mode");
                         Debug.Assert(cLastCharForNoNextNukta == (char)0, "[ISCIIEncoding.GetChars] Expected no cLastCharForNoNextNukta in bLastVirama mode");
                     }
@@ -495,8 +512,8 @@ namespace System.Text
                         // (last character was added when mode was set)
                         bLastDevenagariStressAbbr = false;
 
-                        Debug.Assert(bLastATR == false, "[ISCIIEncoding.GetChars] Expected no bLastATR in bLastDevenagariStressAbbr mode");
-                        Debug.Assert(bLastVirama == false, "[ISCIIEncoding.GetChars] Expected no bLastVirama in bLastDevenagariStressAbbr mode");
+                        Debug.Assert(!bLastATR, "[ISCIIEncoding.GetChars] Expected no bLastATR in bLastDevenagariStressAbbr mode");
+                        Debug.Assert(!bLastVirama, "[ISCIIEncoding.GetChars] Expected no bLastVirama in bLastDevenagariStressAbbr mode");
                         Debug.Assert(cLastCharForNextNukta == (char)0, "[ISCIIEncoding.GetChars] Expected no cLastCharForNextNukta in bLastDevenagariStressAbbr mode");
                         Debug.Assert(cLastCharForNoNextNukta == (char)0, "[ISCIIEncoding.GetChars] Expected no cLastCharForNoNextNukta in bLastDevenagariStressAbbr mode");
                     }
@@ -525,9 +542,9 @@ namespace System.Text
                         // Keep processing this byte, turn off mode.
                         cLastCharForNextNukta = cLastCharForNoNextNukta = '\0';
 
-                        Debug.Assert(bLastATR == false, "[ISCIIEncoding.GetChars] Expected no bLastATR in cLastCharForNextNukta mode");
-                        Debug.Assert(bLastVirama == false, "[ISCIIEncoding.GetChars] Expected no bLastVirama in cLastCharForNextNukta mode");
-                        Debug.Assert(bLastDevenagariStressAbbr == false, "[ISCIIEncoding.GetChars] Expected no bLastDevenagariStressAbbr in cLastCharForNextNukta mode");
+                        Debug.Assert(!bLastATR, "[ISCIIEncoding.GetChars] Expected no bLastATR in cLastCharForNextNukta mode");
+                        Debug.Assert(!bLastVirama, "[ISCIIEncoding.GetChars] Expected no bLastVirama in cLastCharForNextNukta mode");
+                        Debug.Assert(!bLastDevenagariStressAbbr, "[ISCIIEncoding.GetChars] Expected no bLastDevenagariStressAbbr in cLastCharForNextNukta mode");
                     }
                 }
 
@@ -714,8 +731,7 @@ namespace System.Text
             {
                 bLastVirama = false;
                 charLeftOver = (char)0;
-                if (m_fallbackBuffer != null)
-                    m_fallbackBuffer.Reset();
+                m_fallbackBuffer?.Reset();
             }
 
             // Anything left in our encoder?
@@ -754,8 +770,7 @@ namespace System.Text
                 bLastDevenagariStressAbbr = false;
                 cLastCharForNextNukta = '\0';
                 cLastCharForNoNextNukta = '\0';
-                if (m_fallbackBuffer != null)
-                    m_fallbackBuffer.Reset();
+                m_fallbackBuffer?.Reset();
             }
 
             // Anything left in our decoder?
@@ -791,8 +806,8 @@ namespace System.Text
         //
         ////////////////////////////////////////////////////////////////////////////
 
-        private static readonly int[] s_UnicodeToIndicChar =
-        {
+        private static ReadOnlySpan<int> UnicodeToIndicChar =>
+        [
             0x02a1,  // U+0901 : Devanagari Sign Candrabindu
             0x02a2,  // U+0902 : Devanagari Sign Anusvara
             0x02a3,  // U+0903 : Devanagari Sign Visarga
@@ -1928,7 +1943,7 @@ namespace System.Text
             0x09f8,  // U+0d6d : Malayalam Digit Seven
             0x09f9,  // U+0d6e : Malayalam Digit Eight
             0x09fa   // U+0d6f : Malayalam Digit Nine
-        };
+        ];
 
         ////////////////////////////////////////////////////////////////////////////
         // SecondIndicByte
@@ -1936,13 +1951,13 @@ namespace System.Text
         // This is used if the UnicodeToIndic table 4 high bits are set, this is
         // the value of the second Indic byte when applicable.
         ////////////////////////////////////////////////////////////////////////////
-        private static readonly byte[] s_SecondIndicByte =
-        {
+        private static ReadOnlySpan<byte> SecondIndicByte =>
+        [
             0x00,
             0xe9,
             0xb8,             // U+0952 == 0xf0_0xb8
             0xbf              // U+0970 == 0xf0_0xbf
-        };
+        ];
 
         ////////////////////////////////////////////////////////////////////////////
         // IndicMapping
@@ -1951,8 +1966,8 @@ namespace System.Text
         // There are 0x60 characters in each table.  The tables are in pairs of 2
         // (1st char, 2nd char) and there are 10 tables (1 for each code page "font")
         ////////////////////////////////////////////////////////////////////////////
-        private static readonly int[] s_IndicMappingIndex =
-        {
+        private static ReadOnlySpan<int> IndicMappingIndex =>
+        [
             -1,       //  0 DEF 0X40 Default        // Not a real code page
             -1,       //  1 RMN 0X41 Roman          // Transliteration not supported
             0,        //  2 DEV 0X42 Devanagari
@@ -1965,7 +1980,7 @@ namespace System.Text
             6,        //  9 MLM 0X49 Malayalam
             7,        // 10 GJR 0X4A Gujarati
             8         // 11 PNJ 0X4B Punjabi (Gurmukhi)
-        };
+        ];
 
         ////////////////////////////////////////////////////////////////////////////
         // IndicMapping

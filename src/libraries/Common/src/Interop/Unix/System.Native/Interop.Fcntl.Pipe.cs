@@ -13,15 +13,16 @@ internal static partial class Interop
         {
             internal static readonly bool CanGetSetPipeSz = (FcntlCanGetSetPipeSz() != 0);
 
-            [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_FcntlGetPipeSz", SetLastError=true)]
-            internal static extern int GetPipeSz(SafePipeHandle fd);
+            [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_FcntlGetPipeSz", SetLastError = true)]
+            internal static unsafe partial int GetPipeSz(SafePipeHandle fd);
 
-            [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_FcntlSetPipeSz", SetLastError=true)]
-            internal static extern int SetPipeSz(SafePipeHandle fd, int size);
+            [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_FcntlSetPipeSz", SetLastError = true)]
+            internal static unsafe partial int SetPipeSz(SafePipeHandle fd, int size);
 
-            [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_FcntlCanGetSetPipeSz")]
+            // SAFETY: Returns a constant.
+            [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_FcntlCanGetSetPipeSz")]
             [SuppressGCTransition]
-            private static extern int FcntlCanGetSetPipeSz();
+            private static safe partial int FcntlCanGetSetPipeSz();
         }
     }
 }

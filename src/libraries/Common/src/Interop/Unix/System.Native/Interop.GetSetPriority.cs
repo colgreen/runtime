@@ -2,8 +2,8 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Reflection;
+using System.Runtime.InteropServices;
 
 internal static partial class Interop
 {
@@ -16,11 +16,11 @@ internal static partial class Interop
             PRIO_USER       = 2,
         }
 
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_GetPriority", SetLastError = true)]
-        private static extern int GetPriority(PriorityWhich which, int who);
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_GetPriority", SetLastError = true)]
+        private static unsafe partial int GetPriority(PriorityWhich which, int who);
 
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_SetPriority", SetLastError = true)]
-        internal static extern int SetPriority(PriorityWhich which, int who, int nice);
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_SetPriority", SetLastError = true)]
+        internal static unsafe partial int SetPriority(PriorityWhich which, int who, int nice);
 
         /// <summary>
         /// Wrapper around getpriority since getpriority can return from -20 to 20; therefore,
@@ -31,8 +31,12 @@ internal static partial class Interop
         /// <returns>Returns 0 on success; otherwise, returns the errno value</returns>
         internal static int GetPriority(PriorityWhich which, int who, out int priority)
         {
-            priority = GetPriority(which, who);
-            return Marshal.GetLastWin32Error();
+            // SAFETY: To be audited
+            unsafe
+            {
+                priority = GetPriority(which, who);
+            }
+            return Marshal.GetLastPInvokeError();
         }
 
         internal static System.Diagnostics.ThreadPriorityLevel GetThreadPriorityFromNiceValue(int nice)

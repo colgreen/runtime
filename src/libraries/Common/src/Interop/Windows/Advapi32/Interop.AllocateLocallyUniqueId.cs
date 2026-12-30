@@ -8,7 +8,9 @@ internal static partial class Interop
 {
     internal static partial class Advapi32
     {
-        [DllImport(Libraries.Advapi32)]
-        internal static extern bool AllocateLocallyUniqueId(out LUID Luid);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.Advapi32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static unsafe partial bool AllocateLocallyUniqueId(LUID* Luid);
     }
 }

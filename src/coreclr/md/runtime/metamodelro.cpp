@@ -1,7 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 //*****************************************************************************
-// MetaModelRO.cpp -- Read-only implementation of compressed COM+ metadata.
+// MetaModelRO.cpp -- Read-only implementation of compressed CLR metadata.
 //
 
 //
@@ -11,7 +11,6 @@
 #include "metamodelro.h"
 #include <posterror.h>
 #include <corerror.h>
-#include "metadatatracker.h"
 
 //*****************************************************************************
 // Set the pointers to consecutive areas of a large buffer.
@@ -43,12 +42,6 @@ CMiniMd::InitializeTables(
         }
         _ASSERTE(cbTableSize.Value() == tableData.GetSize());
 
-        METADATATRACKER_ONLY(MetaDataTracker::NoteSection(
-            i,
-            tableData.GetDataPointer(),
-            tableData.GetSize(),
-            m_TableDefs[i].m_cbRec));
-
         IfFailRet(m_Tables[i].Initialize(
             m_TableDefs[i].m_cbRec,
             tableData,
@@ -72,7 +65,7 @@ CMiniMd::InitOnMem(
 
     // Uncompress the schema from the buffer into our structures.
     IfFailGo(SchemaPopulate(pvBuf, ulBufLen, &cbData));
-    PREFAST_ASSUME(cbData <= ulBufLen);
+    _ASSERTE(cbData <= ulBufLen);
 
     // There shouldn't be any pointer tables.
     if ((m_Schema.m_cRecs[TBL_MethodPtr] != 0) || (m_Schema.m_cRecs[TBL_FieldPtr] != 0))
@@ -109,33 +102,34 @@ CMiniMd::Impl_GetStringW(
     ULONG *pcchBuffer)
 {
     LPCSTR  szString;       // Single byte version.
-    int     iSize;          // Size of resulting string, in wide chars.
+    size_t  cchString;      // Length of the single byte version, including the terminator.
+    size_t  iSize;          // Size of resulting string, in wide chars.
     HRESULT hr = NOERROR;
 
     IfFailGo(getString(ix, &szString));
 
     if (*szString == 0)
     {
-        // If emtpy string "", return pccBuffer 0
+        // If empty string "", return pccBuffer 0
         if ((szOut != NULL) && (cchBuffer != 0))
             szOut[0] = W('\0');
         if (pcchBuffer != NULL)
             *pcchBuffer = 0;
         goto ErrExit;
     }
-    iSize = ::WszMultiByteToWideChar(CP_UTF8, 0, szString, -1, szOut, cchBuffer);
+    cchString = strlen(szString) + 1;
+    if (cchBuffer == 0)
+        iSize = minipal_get_length_utf8_to_utf16(szString, cchString, 0);
+    else
+        iSize = szOut != NULL ? minipal_convert_utf8_to_utf16(szString, cchString, (CHAR16_T*)szOut, cchBuffer, 0) : 0;
     if (iSize == 0)
     {
-        // What was the problem?
-        DWORD dwNT = GetLastError();
-
-        // Not truncation?
-        if (dwNT != ERROR_INSUFFICIENT_BUFFER)
-            IfFailGo(HRESULT_FROM_NT(dwNT));
-
         // Truncation error; get the size required.
         if (pcchBuffer != NULL)
-            *pcchBuffer = ::WszMultiByteToWideChar(CP_UTF8, 0, szString, -1, NULL, 0);
+        {
+            size_t cchNeeded = minipal_get_length_utf8_to_utf16(szString, cchString, 0);
+            *pcchBuffer = (ULONG)cchNeeded;
+        }
 
         if ((szOut != NULL) && (cchBuffer > 0))
         {   // null-terminate the truncated output string
@@ -146,7 +140,7 @@ CMiniMd::Impl_GetStringW(
         goto ErrExit;
     }
     if (pcchBuffer != NULL)
-        *pcchBuffer = iSize;
+        *pcchBuffer = (ULONG)iSize;
 
 ErrExit:
     return hr;
@@ -263,11 +257,6 @@ CMiniMd::vSearchTable(
     ULONG   val;            // Value from a row.
     int     lo, mid, hi;    // binary search indices.
 
-    // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    // If you change the rows touched while searching, please update
-    // CMiniMdRW::GetHotMetadataTokensSearchAware
-    // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-
     // Start with entire table.
     lo = 1;
     hi = GetCountRecs(ixTbl);
@@ -276,12 +265,11 @@ CMiniMd::vSearchTable(
     {   // Look at the one in the middle.
         mid = (lo + hi) / 2;
         IfFailRet(getRow(ixTbl, mid, &pRow));
-        val = getIX_NoLogging(pRow, sColumn);
+        val = getIX(pRow, sColumn);
         // If equal to the target, done.
         if (val == ulTarget)
         {
             *pRid = mid;
-            METADATATRACKER_ONLY(MetaDataTracker::NoteSearch(pRow));
             return S_OK;
         }
         // If middle item is too small, search the top half.
@@ -293,7 +281,6 @@ CMiniMd::vSearchTable(
     // Didn't find anything that matched.
     *pRid = 0;
 
-    METADATATRACKER_ONLY(MetaDataTracker::NoteSearch(pRow));
     return S_OK;
 } // CMiniMd::vSearchTable
 
@@ -318,11 +305,6 @@ CMiniMd::vSearchTableNotGreater(
 
     cRecs = GetCountRecs(ixTbl);
 
-    // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    // If you change the rows touched while searching, please update
-    // CMiniMdRW::GetHotMetadataTokensSearchAware
-    // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-
     // Start with entire table.
     lo = 1;
     hi = cRecs;
@@ -337,7 +319,7 @@ CMiniMd::vSearchTableNotGreater(
     {   // Look at the one in the middle.
         mid = (lo + hi) / 2;
         IfFailRet(getRow(ixTbl, mid, &pRow));
-        val = getIX_NoLogging(pRow, sColumn);
+        val = getIX(pRow, sColumn);
         // If equal to the target, done searching.
         if (val == ulTarget)
             break;
@@ -347,8 +329,6 @@ CMiniMd::vSearchTableNotGreater(
         else // but if middle is to big, search bottom half.
             hi = mid - 1;
     }
-
-    METADATATRACKER_ONLY(MetaDataTracker::NoteSearch(pRow));
 
     // May or may not have found anything that matched.  Mid will be close, but may
     //  be to high or too low.  It should point to the highest acceptable
@@ -432,7 +412,7 @@ CMiniMd::CommonGetCustomAttributeByNameEx(
                 IfFailGo(GetCustomAttributeRecord(ridStart, &pRec));
                 IfFailGo(getValueOfCustomAttribute(pRec, reinterpret_cast<const BYTE **>(ppData), pcbData));
                 if (ptkCA)
-                    *ptkCA = TokenFromRid(mdtCustomAttribute, ridStart);
+                    *ptkCA = TokenFromRid(ridStart, mdtCustomAttribute);
             }
             break;
         }

@@ -4,7 +4,7 @@
 //
 
 //
-// common.h - precompiled headers include for the COM+ Execution Engine
+// common.h - precompiled headers include for the CLR Execution Engine
 //
 
 //
@@ -111,6 +111,34 @@
 #define NOT_ARM64_ARG(x)    , x
 #endif
 
+#ifdef TARGET_LOONGARCH64
+#define LOONGARCH64_FIRST_ARG(x)  x ,
+#define LOONGARCH64_ARG(x)        , x
+#define LOONGARCH64_ONLY(x)       x
+#define NOT_LOONGARCH64(x)
+#define NOT_LOONGARCH64_ARG(x)
+#else
+#define LOONGARCH64_FIRST_ARG(x)
+#define LOONGARCH64_ARG(x)
+#define LOONGARCH64_ONLY(x)
+#define NOT_LOONGARCH64(x)        x
+#define NOT_LOONGARCH64_ARG(x)    , x
+#endif
+
+#ifdef TARGET_RISCV64
+#define RISCV64_FIRST_ARG(x)  x ,
+#define RISCV64_ARG(x)        , x
+#define RISCV64_ONLY(x)       x
+#define NOT_RISCV64(x)
+#define NOT_RISCV64_ARG(x)
+#else
+#define RISCV64_FIRST_ARG(x)
+#define RISCV64_ARG(x)
+#define RISCV64_ONLY(x)
+#define NOT_RISCV64(x)        x
+#define NOT_RISCV64_ARG(x)    , x
+#endif
+
 #ifdef TARGET_64BIT
 #define LOG2_PTRSIZE 3
 #else
@@ -131,9 +159,9 @@
     #define DBG_ADDR(ptr)      (DWORD)((UINT_PTR)(ptr))
 #endif // HOST_64BIT
 
-#ifdef TARGET_ARM
+#if defined(HOST_ARM) || defined(HOST_RISCV64)
     #define ALIGN_ACCESS        ((1<<LOG2_PTRSIZE)-1)
-#endif
+#endif // HOST_ARM || HOST_RISCV64
 
 
 #ifndef ALLOC_ALIGN_CONSTANT
@@ -141,35 +169,6 @@
 #endif
 
 
-inline void *GetTopMemoryAddress(void)
-{
-    WRAPPER_NO_CONTRACT;
-
-    static void *result; // = NULL;
-    if( NULL == result )
-    {
-        SYSTEM_INFO sysInfo;
-        GetSystemInfo( &sysInfo );
-        result = sysInfo.lpMaximumApplicationAddress;
-    }
-    return result;
-}
-inline void *GetBotMemoryAddress(void)
-{
-    WRAPPER_NO_CONTRACT;
-
-    static void *result; // = NULL;
-    if( NULL == result )
-    {
-        SYSTEM_INFO sysInfo;
-        GetSystemInfo( &sysInfo );
-        result = sysInfo.lpMinimumApplicationAddress;
-    }
-    return result;
-}
-
-#define TOP_MEMORY (GetTopMemoryAddress())
-#define BOT_MEMORY (GetBotMemoryAddress())
 
 
 //
@@ -330,12 +329,6 @@ inline ULONG RoundUpToPower2(ULONG x)
 #else
 #define UNIQUE_LABEL(a)                 UNIQUE_LABEL_DEF_X(_unique_label_##a##_, __LINE__)
 #endif
-
-
-#ifndef _countof
-#define _countof(_array) (sizeof(_array)/sizeof(_array[0]))
-#endif
-
 
 // This is temporary.  LKG should provide these macros and we should then
 // remove STRUNCATE and _TRUNCATE from here.

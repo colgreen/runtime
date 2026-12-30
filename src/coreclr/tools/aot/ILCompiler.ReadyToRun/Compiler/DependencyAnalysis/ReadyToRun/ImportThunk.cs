@@ -1,29 +1,33 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Internal.Text;
 using Internal.ReadyToRunConstants;
+using Internal.Text;
+using Internal.TypeSystem;
 using System.Diagnostics;
+using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
 {
+    public enum ImportThunkKind
+    {
+        Eager,
+        Lazy,
+        DelayLoadHelper,
+        DelayLoadHelperWithExistingIndirectionCell,
+        VirtualStubDispatch,
+    }
+
+
     /// <summary>
     /// This node emits a thunk calling DelayLoad_Helper with a given instance signature
     /// to populate its indirection cell.
     /// </summary>
-    public partial class ImportThunk : AssemblyStubNode, ISymbolDefinitionNode
+    public partial class ImportThunk : AssemblyStubNode, ISymbolDefinitionNode, ISortableSymbolNode
     {
-        enum Kind
-        {
-            Eager,
-            Lazy,
-            DelayLoadHelper,
-            VirtualStubDispatch,
-        }
-
         private readonly Import _helperCell;
 
-        private readonly Kind _thunkKind;
+        private readonly ImportThunkKind _thunkKind;
 
         private readonly ImportSectionNode _containingImportSection;
 
@@ -31,37 +35,41 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
         /// Import thunks are used to call a runtime-provided helper which fixes up an indirection cell in a particular
         /// import section. Optionally they may also contain a relocation for a specific indirection cell to fix up.
         /// </summary>
-        public ImportThunk(NodeFactory factory, ReadyToRunHelper helperId, ImportSectionNode containingImportSection, bool useVirtualCall)
+        public ImportThunk(NodeFactory factory, ReadyToRunHelper helperId, ImportSectionNode containingImportSection, bool useVirtualCall, bool useJumpableStub)
         {
             _helperCell = factory.GetReadyToRunHelperCell(helperId);
             _containingImportSection = containingImportSection;
 
             if (useVirtualCall)
             {
-                _thunkKind = Kind.VirtualStubDispatch;
+                _thunkKind = ImportThunkKind.VirtualStubDispatch;
+            }
+            else if (useJumpableStub)
+            {
+                _thunkKind = ImportThunkKind.DelayLoadHelperWithExistingIndirectionCell;
             }
             else if (helperId == ReadyToRunHelper.GetString)
             {
-                _thunkKind = Kind.Lazy;
+                _thunkKind = ImportThunkKind.Lazy;
             }
             else if (helperId == ReadyToRunHelper.DelayLoad_MethodCall ||
                 helperId == ReadyToRunHelper.DelayLoad_Helper ||
                 helperId == ReadyToRunHelper.DelayLoad_Helper_Obj ||
                 helperId == ReadyToRunHelper.DelayLoad_Helper_ObjObj)
             {
-                _thunkKind = Kind.DelayLoadHelper;
+                _thunkKind = ImportThunkKind.DelayLoadHelper;
             }
             else
             {
-                _thunkKind = Kind.Eager;
+                _thunkKind = ImportThunkKind.Eager;
             }
         }
 
         public override void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)
         {
-            sb.Append("DelayLoadHelper->");
+            sb.Append("DelayLoadHelper->"u8);
             _helperCell.AppendMangledName(nameMangler, sb);
-            sb.Append($"(ImportSection:{_containingImportSection.Name})");
+            sb.Append($"(ImportSection:{_containingImportSection.Name},Kind:{_thunkKind})");
         }
 
         protected override string GetName(NodeFactory factory)
@@ -87,12 +95,15 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             return comparer.Compare(_helperCell, otherNode._helperCell);
         }
 
-        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
+        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
         {
-            Debug.Assert(base.ComputeNonRelocationBasedDependencies(factory) == null);
-            DependencyList dependencies = new DependencyList();
-            dependencies.Add(factory.DelayLoadMethodCallThunks, "MethodCallThunksList");
-            return dependencies;
+            base.ComputeNonRelocationBasedDependencies(sink, factory);
+            sink.Add(factory.DelayLoadMethodCallThunks, "MethodCallThunksList");
+        }
+
+        protected override void OnMarked(NodeFactory factory)
+        {
+            factory.DelayLoadMethodCallThunks.OnNodeInRangeMarked(this);
         }
     }
 }

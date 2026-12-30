@@ -1,6 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 
 namespace System.Xml
@@ -13,8 +14,8 @@ namespace System.Xml
         private const int guidLength = 16;
         private const int uuidLength = 45;
 
-        private static readonly short[] s_char2val = new short[256]
-        {
+        private static ReadOnlySpan<short> Char2val =>
+        [
             /*    0-15 */
                               0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100,
             /*   16-31 */
@@ -48,7 +49,7 @@ namespace System.Xml
                               0x100, 0x00A, 0x00B, 0x00C, 0x00D, 0x00E, 0x00F, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100,
             /* 112-127 */
                               0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100,
-        };
+        ];
 
         public UniqueId() : this(Guid.NewGuid())
         {
@@ -62,53 +63,57 @@ namespace System.Xml
         {
         }
 
-        public unsafe UniqueId(byte[] guid, int offset)
+        public UniqueId(byte[] guid, int offset)
         {
-            if (guid == null)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentNullException(nameof(guid)));
-            if (offset < 0)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentOutOfRangeException(nameof(offset), SR.ValueMustBeNonNegative));
+            ArgumentNullException.ThrowIfNull(guid);
+
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
             if (offset > guid.Length)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentOutOfRangeException(nameof(offset), SR.Format(SR.OffsetExceedsBufferSize, guid.Length)));
+                throw new ArgumentOutOfRangeException(nameof(offset), SR.Format(SR.OffsetExceedsBufferSize, guid.Length));
             if (guidLength > guid.Length - offset)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentException(SR.Format(SR.XmlArrayTooSmallInput, guidLength), nameof(guid)));
-            fixed (byte* pb = &guid[offset])
-            {
-                _idLow = UnsafeGetInt64(pb);
-                _idHigh = UnsafeGetInt64(&pb[8]);
-            }
+                throw new ArgumentException(SR.Format(SR.XmlArrayTooSmallInput, guidLength), nameof(guid));
+
+            ReadOnlySpan<byte> source = guid.AsSpan(offset, guidLength);
+            _idLow = BinaryPrimitives.ReadInt64LittleEndian(source);
+            _idHigh = BinaryPrimitives.ReadInt64LittleEndian(source.Slice(8));
         }
 
-        public unsafe UniqueId(string value)
+        public UniqueId(string value)
         {
-            if (value == null)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperArgumentNull(nameof(value));
+            ArgumentNullException.ThrowIfNull(value);
+
             if (value.Length == 0)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new FormatException(SR.XmlInvalidUniqueId));
+                throw new FormatException(SR.XmlInvalidUniqueId);
             fixed (char* pch = value)
             {
-                UnsafeParse(pch, value.Length);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    UnsafeParse(pch, value.Length);
+                }
             }
             _s = value;
         }
 
-        public unsafe UniqueId(char[] chars, int offset, int count)
+        public UniqueId(char[] chars, int offset, int count)
         {
-            if (chars == null)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentNullException(nameof(chars)));
-            if (offset < 0)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentOutOfRangeException(nameof(offset), SR.ValueMustBeNonNegative));
+            ArgumentNullException.ThrowIfNull(chars);
+
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
             if (offset > chars.Length)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentOutOfRangeException(nameof(offset), SR.Format(SR.OffsetExceedsBufferSize, chars.Length)));
-            if (count < 0)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentOutOfRangeException(nameof(count), SR.ValueMustBeNonNegative));
+                throw new ArgumentOutOfRangeException(nameof(offset), SR.Format(SR.OffsetExceedsBufferSize, chars.Length));
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
             if (count > chars.Length - offset)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentOutOfRangeException(nameof(count), SR.Format(SR.SizeExceedsRemainingBufferSpace, chars.Length - offset)));
+                throw new ArgumentOutOfRangeException(nameof(count), SR.Format(SR.SizeExceedsRemainingBufferSpace, chars.Length - offset));
             if (count == 0)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new FormatException(SR.XmlInvalidUniqueId));
+                throw new FormatException(SR.XmlInvalidUniqueId);
             fixed (char* pch = &chars[offset])
             {
-                UnsafeParse(pch, count);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    UnsafeParse(pch, count);
+                }
             }
             if (!IsGuid)
             {
@@ -133,13 +138,21 @@ namespace System.Xml
             if ((ch1 | ch2) >= 0x80)
                 return 0x100;
 
-            return char2val[ch1] | char2val[0x80 + ch2];
+            // SAFETY: To be audited
+            unsafe
+            {
+                return char2val[ch1] | char2val[0x80 + ch2];
+            }
         }
 
         private static unsafe void UnsafeEncode(byte b, char* pch)
         {
-            pch[0] = HexConverter.ToCharLower(b >> 4);
-            pch[1] = HexConverter.ToCharLower(b);
+            // SAFETY: To be audited
+            unsafe
+            {
+                pch[0] = HexConverter.ToCharLower(b >> 4);
+                pch[1] = HexConverter.ToCharLower(b);
+            }
         }
 
         public bool IsGuid => ((_idLow | _idHigh) != 0);
@@ -150,19 +163,23 @@ namespace System.Xml
             // 012345678901234567890123456789012345678901234
             // urn:uuid:xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 
-            if (charCount != uuidLength ||
-                chars[0] != 'u' || chars[1] != 'r' || chars[2] != 'n' || chars[3] != ':' ||
-                chars[4] != 'u' || chars[5] != 'u' || chars[6] != 'i' || chars[7] != 'd' || chars[8] != ':' ||
-                chars[17] != '-' || chars[22] != '-' || chars[27] != '-' || chars[32] != '-')
+            // SAFETY: To be audited
+            unsafe
             {
-                return;
+                if (charCount != uuidLength ||
+                    chars[0] != 'u' || chars[1] != 'r' || chars[2] != 'n' || chars[3] != ':' ||
+                    chars[4] != 'u' || chars[5] != 'u' || chars[6] != 'i' || chars[7] != 'd' || chars[8] != ':' ||
+                    chars[17] != '-' || chars[22] != '-' || chars[27] != '-' || chars[32] != '-')
+                {
+                    return;
+                }
             }
 
             byte* bytes = stackalloc byte[guidLength];
 
             int i = 0;
             int j = 0;
-            fixed (short* ps = &s_char2val[0])
+            fixed (short* ps = &Char2val[0])
             {
                 short* _char2val = ps;
 
@@ -173,51 +190,53 @@ namespace System.Xml
                 //   0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5
                 //   ddccbbaaffeehhgg0011223344556677
 
-                i = UnsafeDecode(_char2val, chars[15], chars[16]); bytes[0] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[13], chars[14]); bytes[1] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[11], chars[12]); bytes[2] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[9], chars[10]); bytes[3] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[20], chars[21]); bytes[4] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[18], chars[19]); bytes[5] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[25], chars[26]); bytes[6] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[23], chars[24]); bytes[7] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[28], chars[29]); bytes[8] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[30], chars[31]); bytes[9] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[33], chars[34]); bytes[10] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[35], chars[36]); bytes[11] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[37], chars[38]); bytes[12] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[39], chars[40]); bytes[13] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[41], chars[42]); bytes[14] = (byte)i; j |= i;
-                i = UnsafeDecode(_char2val, chars[43], chars[44]); bytes[15] = (byte)i; j |= i;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    i = UnsafeDecode(_char2val, chars[15], chars[16]); bytes[0] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[13], chars[14]); bytes[1] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[11], chars[12]); bytes[2] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[9], chars[10]); bytes[3] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[20], chars[21]); bytes[4] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[18], chars[19]); bytes[5] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[25], chars[26]); bytes[6] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[23], chars[24]); bytes[7] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[28], chars[29]); bytes[8] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[30], chars[31]); bytes[9] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[33], chars[34]); bytes[10] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[35], chars[36]); bytes[11] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[37], chars[38]); bytes[12] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[39], chars[40]); bytes[13] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[41], chars[42]); bytes[14] = (byte)i; j |= i;
+                    i = UnsafeDecode(_char2val, chars[43], chars[44]); bytes[15] = (byte)i; j |= i;
 
-                if (j >= 0x100)
-                    return;
+                    if (j >= 0x100)
+                        return;
 
-                _idLow = UnsafeGetInt64(bytes);
-                _idHigh = UnsafeGetInt64(&bytes[8]);
+                    _idLow = UnsafeGetInt64(bytes);
+                    _idHigh = UnsafeGetInt64(&bytes[8]);
+                }
             }
         }
 
         public int ToCharArray(char[] chars, int offset)
         {
+            ArgumentNullException.ThrowIfNull(chars);
+
             int count = CharArrayLength;
 
-            if (chars == null)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentNullException(nameof(chars)));
-
-            if (offset < 0)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentOutOfRangeException(nameof(offset), SR.ValueMustBeNonNegative));
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
             if (offset > chars.Length)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentOutOfRangeException(nameof(offset), SR.Format(SR.OffsetExceedsBufferSize, chars.Length)));
+                throw new ArgumentOutOfRangeException(nameof(offset), SR.Format(SR.OffsetExceedsBufferSize, chars.Length));
 
             if (count > chars.Length - offset)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentOutOfRangeException(nameof(chars), SR.Format(SR.XmlArrayTooSmallOutput, count)));
+                throw new ArgumentOutOfRangeException(nameof(chars), SR.Format(SR.XmlArrayTooSmallOutput, count));
 
             ToSpan(chars.AsSpan(offset, count));
             return count;
         }
 
-        private unsafe void ToSpan(Span<char> chars)
+        private void ToSpan(Span<char> chars)
         {
             if (_s != null)
             {
@@ -226,80 +245,87 @@ namespace System.Xml
             else
             {
                 byte* bytes = stackalloc byte[guidLength];
-                UnsafeSetInt64(_idLow, bytes);
-                UnsafeSetInt64(_idHigh, &bytes[8]);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    UnsafeSetInt64(_idLow, bytes);
+                    UnsafeSetInt64(_idHigh, &bytes[8]);
+                }
 
                 fixed (char* _pch = &chars[0])
                 {
                     char* pch = _pch;
-                    pch[0] = 'u';
-                    pch[1] = 'r';
-                    pch[2] = 'n';
-                    pch[3] = ':';
-                    pch[4] = 'u';
-                    pch[5] = 'u';
-                    pch[6] = 'i';
-                    pch[7] = 'd';
-                    pch[8] = ':';
-                    pch[17] = '-';
-                    pch[22] = '-';
-                    pch[27] = '-';
-                    pch[32] = '-';
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        pch[0] = 'u';
+                        pch[1] = 'r';
+                        pch[2] = 'n';
+                        pch[3] = ':';
+                        pch[4] = 'u';
+                        pch[5] = 'u';
+                        pch[6] = 'i';
+                        pch[7] = 'd';
+                        pch[8] = ':';
+                        pch[17] = '-';
+                        pch[22] = '-';
+                        pch[27] = '-';
+                        pch[32] = '-';
 
-                    UnsafeEncode(bytes[0], &pch[15]);
-                    UnsafeEncode(bytes[1], &pch[13]);
-                    UnsafeEncode(bytes[2], &pch[11]);
-                    UnsafeEncode(bytes[3], &pch[9]);
-                    UnsafeEncode(bytes[4], &pch[20]);
-                    UnsafeEncode(bytes[5], &pch[18]);
-                    UnsafeEncode(bytes[6], &pch[25]);
-                    UnsafeEncode(bytes[7], &pch[23]);
-                    UnsafeEncode(bytes[8], &pch[28]);
-                    UnsafeEncode(bytes[9], &pch[30]);
-                    UnsafeEncode(bytes[10], &pch[33]);
-                    UnsafeEncode(bytes[11], &pch[35]);
-                    UnsafeEncode(bytes[12], &pch[37]);
-                    UnsafeEncode(bytes[13], &pch[39]);
-                    UnsafeEncode(bytes[14], &pch[41]);
-                    UnsafeEncode(bytes[15], &pch[43]);
+                        UnsafeEncode(bytes[0], &pch[15]);
+                        UnsafeEncode(bytes[1], &pch[13]);
+                        UnsafeEncode(bytes[2], &pch[11]);
+                        UnsafeEncode(bytes[3], &pch[9]);
+                        UnsafeEncode(bytes[4], &pch[20]);
+                        UnsafeEncode(bytes[5], &pch[18]);
+                        UnsafeEncode(bytes[6], &pch[25]);
+                        UnsafeEncode(bytes[7], &pch[23]);
+                        UnsafeEncode(bytes[8], &pch[28]);
+                        UnsafeEncode(bytes[9], &pch[30]);
+                        UnsafeEncode(bytes[10], &pch[33]);
+                        UnsafeEncode(bytes[11], &pch[35]);
+                        UnsafeEncode(bytes[12], &pch[37]);
+                        UnsafeEncode(bytes[13], &pch[39]);
+                        UnsafeEncode(bytes[14], &pch[41]);
+                        UnsafeEncode(bytes[15], &pch[43]);
+                    }
                 }
             }
         }
 
         public bool TryGetGuid(out Guid guid)
         {
-            byte[] buffer = new byte[guidLength];
-            if (!TryGetGuid(buffer, 0))
+            if (!IsGuid)
             {
                 guid = Guid.Empty;
                 return false;
             }
 
+            Span<byte> buffer = stackalloc byte[guidLength];
+            BinaryPrimitives.WriteInt64LittleEndian(buffer, _idLow);
+            BinaryPrimitives.WriteInt64LittleEndian(buffer.Slice(8), _idHigh);
+
             guid = new Guid(buffer);
             return true;
         }
 
-        public unsafe bool TryGetGuid(byte[] buffer, int offset)
+        public bool TryGetGuid(byte[] buffer, int offset)
         {
             if (!IsGuid)
                 return false;
 
-            if (buffer == null)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentNullException(nameof(buffer)));
+            ArgumentNullException.ThrowIfNull(buffer);
 
-            if (offset < 0)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentOutOfRangeException(nameof(offset), SR.ValueMustBeNonNegative));
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
             if (offset > buffer.Length)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentOutOfRangeException(nameof(offset), SR.Format(SR.OffsetExceedsBufferSize, buffer.Length)));
+                throw new ArgumentOutOfRangeException(nameof(offset), SR.Format(SR.OffsetExceedsBufferSize, buffer.Length));
 
             if (guidLength > buffer.Length - offset)
-                throw System.Runtime.Serialization.DiagnosticUtility.ExceptionUtility.ThrowHelperError(new ArgumentOutOfRangeException(nameof(buffer), SR.Format(SR.XmlArrayTooSmallOutput, guidLength)));
+                throw new ArgumentOutOfRangeException(nameof(buffer), SR.Format(SR.XmlArrayTooSmallOutput, guidLength));
 
-            fixed (byte* pb = &buffer[offset])
-            {
-                UnsafeSetInt64(_idLow, pb);
-                UnsafeSetInt64(_idHigh, &pb[8]);
-            }
+            Span<byte> destination = buffer.AsSpan(offset, guidLength);
+            BinaryPrimitives.WriteInt64LittleEndian(destination, _idLow);
+            BinaryPrimitives.WriteInt64LittleEndian(destination.Slice(8), _idHigh);
 
             return true;
         }
@@ -315,7 +341,6 @@ namespace System.Xml
             if (id1 is null || id2 is null)
                 return false;
 
-#pragma warning suppress 56506 // Microsoft, checks for whether id1 and id2 are null done above.
             if (id1.IsGuid && id2.IsGuid)
             {
                 return id1._idLow == id2._idLow && id1._idHigh == id2._idHigh;
@@ -349,38 +374,57 @@ namespace System.Xml
 
         private unsafe long UnsafeGetInt64(byte* pb)
         {
-            int idLow = UnsafeGetInt32(pb);
-            int idHigh = UnsafeGetInt32(&pb[4]);
+            int idLow;
+            int idHigh;
+            // SAFETY: To be audited
+            unsafe
+            {
+                idLow = UnsafeGetInt32(pb);
+                idHigh = UnsafeGetInt32(&pb[4]);
+            }
             return (((long)idHigh) << 32) | ((uint)idLow);
         }
 
         private unsafe int UnsafeGetInt32(byte* pb)
         {
-            int value = pb[3];
-            value <<= 8;
-            value |= pb[2];
-            value <<= 8;
-            value |= pb[1];
-            value <<= 8;
-            value |= pb[0];
+            int value;
+            // SAFETY: To be audited
+            unsafe
+            {
+                value = pb[3];
+                value <<= 8;
+                value |= pb[2];
+                value <<= 8;
+                value |= pb[1];
+                value <<= 8;
+                value |= pb[0];
+            }
             return value;
         }
 
         private unsafe void UnsafeSetInt64(long value, byte* pb)
         {
-            UnsafeSetInt32((int)value, pb);
-            UnsafeSetInt32((int)(value >> 32), &pb[4]);
+            // SAFETY: To be audited
+            unsafe
+            {
+                UnsafeSetInt32((int)value, pb);
+                UnsafeSetInt32((int)(value >> 32), &pb[4]);
+            }
         }
 
         private unsafe void UnsafeSetInt32(int value, byte* pb)
         {
-            pb[0] = (byte)value;
-            value >>= 8;
-            pb[1] = (byte)value;
-            value >>= 8;
-            pb[2] = (byte)value;
-            value >>= 8;
-            pb[3] = (byte)value;
+            // SAFETY: To be audited
+            unsafe
+            {
+                pb[0] = (byte)value;
+                value >>= 8;
+                pb[1] = (byte)value;
+                value >>= 8;
+                pb[2] = (byte)value;
+                value >>= 8;
+                pb[3] = (byte)value;
+            }
         }
     }
 }

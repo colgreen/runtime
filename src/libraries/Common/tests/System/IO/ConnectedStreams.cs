@@ -1,7 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-#nullable enable
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -147,7 +146,12 @@ namespace System.IO
                 ThrowIfReadingNotSupported();
 
                 byte b = 0;
-                int n = _buffer.Read(MemoryMarshal.CreateSpan(ref b, 1));
+                int n;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    n = _buffer.Read(MemoryMarshal.CreateSpan(ref b, 1));
+                }
                 return n != 0 ? b : -1;
             }
 
@@ -160,14 +164,14 @@ namespace System.IO
             }
 
             public override IAsyncResult BeginRead(byte[] buffer, int offset, int count, AsyncCallback? callback, object? state) =>
-                TaskToApm.Begin(ReadAsync(buffer, offset, count), callback, state);
+                TaskToAsyncResult.Begin(ReadAsync(buffer, offset, count), callback, state);
 
             public override int EndRead(IAsyncResult asyncResult)
             {
                 ThrowIfDisposed();
                 ThrowIfReadingNotSupported();
 
-                return TaskToApm.End<int>(asyncResult);
+                return TaskToAsyncResult.End<int>(asyncResult);
             }
 
             public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
@@ -201,7 +205,11 @@ namespace System.IO
                 ThrowIfDisposed();
                 ThrowIfWritingNotSupported();
 
-                _buffer.Write(MemoryMarshal.CreateReadOnlySpan(ref value, 1));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    _buffer.Write(MemoryMarshal.CreateReadOnlySpan(ref value, 1));
+                }
             }
 
             public override void Write(ReadOnlySpan<byte> buffer)
@@ -230,14 +238,14 @@ namespace System.IO
             }
 
             public override IAsyncResult BeginWrite(byte[] buffer, int offset, int count, AsyncCallback? callback, object? state) =>
-                TaskToApm.Begin(WriteAsync(buffer, offset, count), callback, state);
+                TaskToAsyncResult.Begin(WriteAsync(buffer, offset, count), callback, state);
 
             public override void EndWrite(IAsyncResult asyncResult)
             {
                 ThrowIfDisposed();
                 ThrowIfWritingNotSupported();
 
-                TaskToApm.End(asyncResult);
+                TaskToAsyncResult.End(asyncResult);
             }
 
             public override long Length => throw new NotSupportedException();
@@ -338,7 +346,12 @@ namespace System.IO
                 ThrowIfDisposed();
 
                 byte b = 0;
-                int n = _readBuffer.Read(MemoryMarshal.CreateSpan(ref b, 1));
+                int n;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    n = _readBuffer.Read(MemoryMarshal.CreateSpan(ref b, 1));
+                }
                 return n != 0 ? b : -1;
             }
 
@@ -349,12 +362,12 @@ namespace System.IO
             }
 
             public override IAsyncResult BeginRead(byte[] buffer, int offset, int count, AsyncCallback? callback, object? state) =>
-                TaskToApm.Begin(ReadAsync(buffer, offset, count), callback, state);
+                TaskToAsyncResult.Begin(ReadAsync(buffer, offset, count), callback, state);
 
             public override int EndRead(IAsyncResult asyncResult)
             {
                 ThrowIfDisposed();
-                return TaskToApm.End<int>(asyncResult);
+                return TaskToAsyncResult.End<int>(asyncResult);
             }
 
             public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
@@ -380,7 +393,11 @@ namespace System.IO
             public override void WriteByte(byte value)
             {
                 ThrowIfDisposed();
-                _writeBuffer.Write(MemoryMarshal.CreateReadOnlySpan(ref value, 1));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    _writeBuffer.Write(MemoryMarshal.CreateReadOnlySpan(ref value, 1));
+                }
             }
 
             public override void Write(ReadOnlySpan<byte> buffer)
@@ -403,12 +420,12 @@ namespace System.IO
             }
 
             public override IAsyncResult BeginWrite(byte[] buffer, int offset, int count, AsyncCallback? callback, object? state) =>
-                TaskToApm.Begin(WriteAsync(buffer, offset, count), callback, state);
+                TaskToAsyncResult.Begin(WriteAsync(buffer, offset, count), callback, state);
 
             public override void EndWrite(IAsyncResult asyncResult)
             {
                 ThrowIfDisposed();
-                TaskToApm.End(asyncResult);
+                TaskToAsyncResult.End(asyncResult);
             }
 
             public override long Length => throw new NotSupportedException();

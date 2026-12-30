@@ -37,13 +37,25 @@ namespace System.Net.Sockets.Tests
             await Assert.ThrowsAsync<NotSupportedException>(() => SendFileAsync(s, null, null, null, TransmitFileOptions.UseDefaultWorkerThread));
         }
 
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        public void SendFile_NonBlockingSocket_ThrowsInvalidOperationException()
+        {
+            (Socket client, Socket server) = SocketTestExtensions.CreateConnectedSocketPair();
+            using (client)
+            using (server)
+            {
+                client.Blocking = false;
+                Assert.Throws<InvalidOperationException>(() => client.SendFile(null));
+            }
+        }
+
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
         public async Task FileDoesNotExist_ThrowsFileNotFoundException(bool useOverloadWithBuffers)
         {
             string doesNotExist = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-            (Socket client, Socket server) = SocketTestExtensions.CreateConnectedSocketPair();
+            (Socket client, Socket server) = await SocketTestExtensions.CreateConnectedSocketPairAsync();
 
             using (client)
             using (server)
@@ -62,7 +74,6 @@ namespace System.Net.Sockets.Tests
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
-        [PlatformSpecific(TestPlatforms.Windows)]
         public async Task UdpConnection_ThrowsException(bool usePreAndPostbufferOverload)
         {
             // Create file to send
@@ -75,18 +86,16 @@ namespace System.Net.Sockets.Tests
             using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             listener.BindToAnonymousPort(IPAddress.Loopback);
 
-            client.Connect(listener.LocalEndPoint);
+            await client.ConnectAsync(listener.LocalEndPoint);
 
-            SocketException ex;
             if (usePreAndPostbufferOverload)
             {
-                ex = await Assert.ThrowsAsync<SocketException>(() => SendFileAsync(client, tempFile.Path, Array.Empty<byte>(), Array.Empty<byte>(), TransmitFileOptions.UseDefaultWorkerThread));
+                await Assert.ThrowsAsync<NotSupportedException>(() => SendFileAsync(client, tempFile.Path, Array.Empty<byte>(), Array.Empty<byte>(), TransmitFileOptions.UseDefaultWorkerThread));
             }
             else
             {
-                ex = await Assert.ThrowsAsync<SocketException>(() => SendFileAsync(client, tempFile.Path));
+                await Assert.ThrowsAsync<NotSupportedException>(() => SendFileAsync(client, tempFile.Path));
             }
-            Assert.Equal(SocketError.NotConnected, ex.SocketErrorCode);
         }
 
         public static IEnumerable<object[]> SendFile_MemberData()
@@ -104,11 +113,11 @@ namespace System.Net.Sockets.Tests
         }
 
         [OuterLoop("Creates a file of ~12MB, execution takes long.")]
-        [Theory]
+        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         [MemberData(nameof(Loopbacks))]
         public Task IncludeFile_Success_LargeFile(IPAddress listenAt) => IncludeFile_Success(listenAt, true, 12_345_678);
 
-        [Theory]
+        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         [MemberData(nameof(SendFile_MemberData))]
         public async Task IncludeFile_Success(IPAddress listenAt, bool sendPreAndPostBuffers, int bytesToSend)
         {
@@ -128,11 +137,11 @@ namespace System.Net.Sockets.Tests
 
             int bytesReceived = 0;
             var receivedChecksum = new Fletcher32();
-            var serverTask = Task.Run(() =>
+            var serverTask = Task.Run(async () =>
             {
                 using (server)
                 {
-                    Socket remote = server.Accept();
+                    Socket remote = await server.AcceptAsync();
                     Assert.NotNull(remote);
 
                     using (remote)
@@ -179,11 +188,12 @@ namespace System.Net.Sockets.Tests
             listener.BindToAnonymousPort(IPAddress.Loopback);
             listener.Listen(1);
 
-            client.Connect(listener.LocalEndPoint);
-            using Socket server = listener.Accept();
+            await client.ConnectAsync(listener.LocalEndPoint);
+            using Socket server = await listener.AcceptAsync();
 
             await SendFileAsync(server, null);
-            Assert.Equal(0, client.Available);
+            if (!OperatingSystem.IsWasi()) // https://github.com/WebAssembly/wasi-libc/issues/538
+                Assert.Equal(0, client.Available);
 
             byte[] preBuffer = usePreBuffer ? new byte[1] : null;
             byte[] postBuffer = usePostBuffer ? new byte[1] : null;
@@ -194,10 +204,11 @@ namespace System.Net.Sockets.Tests
             byte[] receiveBuffer = new byte[1];
             for (int i = 0; i < bytesExpected; i++)
             {
-                Assert.Equal(1, client.Receive(receiveBuffer));
+                Assert.Equal(1, await client.ReceiveAsync(receiveBuffer));
             }
 
-            Assert.Equal(0, client.Available);
+            if (!OperatingSystem.IsWasi()) // https://github.com/WebAssembly/wasi-libc/issues/538
+                Assert.Equal(0, client.Available);
         }
 
         [Fact]
@@ -235,55 +246,27 @@ namespace System.Net.Sockets.Tests
             }
         }
 
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/42534", TestPlatforms.Windows)]
-        [OuterLoop("Creates and sends a file several gigabytes long")]
-        [Fact]
-        public async Task GreaterThan2GBFile_SendsAllBytes()
+        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [InlineData(true)]
+        [InlineData(false)]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/73536", TestPlatforms.iOS | TestPlatforms.tvOS)]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/80169", typeof(PlatformDetection), nameof(PlatformDetection.IsApplePlatform))]
+        public async Task SendFileGetsCanceledByDispose(bool owning)
         {
-            const long FileLength = 100L + int.MaxValue;
-
-            using var tmpFile = TempFile.Create();
-            using (FileStream fs = File.Create(tmpFile.Path))
+            // Aborting sync operations for non-owning handles is not supported on Unix.
+            if (!owning && UsesSync && !PlatformDetection.IsWindows)
             {
-                fs.SetLength(FileLength);
+                return;
             }
 
-            using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            listener.BindToAnonymousPort(IPAddress.Loopback);
-            listener.Listen(1);
-
-            client.Connect(listener.LocalEndPoint);
-            using Socket server = listener.Accept();
-
-            await new Task[]
-            {
-                SendFileAsync(server, tmpFile.Path),
-                Task.Run(() =>
-                {
-                    byte[] buffer = new byte[100_000];
-                    long count = 0;
-                    while (count < FileLength)
-                    {
-                        int received = client.Receive(buffer);
-                        Assert.NotEqual(0, received);
-                        count += received;
-                    }
-                    Assert.Equal(0, client.Available);
-                })
-            }.WhenAllOrAnyFailed();
-        }
-
-        [Fact]
-        public async Task SendFileGetsCanceledByDispose()
-        {
             // We try this a couple of times to deal with a timing race: if the Dispose happens
             // before the operation is started, the peer won't see a ConnectionReset SocketException and we won't
             // see a SocketException either.
-            int msDelay = 100;
             await RetryHelper.ExecuteAsync(async () =>
             {
                 (Socket socket1, Socket socket2) = SocketTestExtensions.CreateConnectedSocketPair();
+                using SafeSocketHandle? owner = ReplaceWithNonOwning(ref socket1, owning);
+
                 using (socket2)
                 {
                     Task socketOperation = Task.Run(async () =>
@@ -298,16 +281,17 @@ namespace System.Net.Sockets.Tests
                         await SendFileAsync(socket1, tempFile.Path);
                     });
 
-                    // Wait a little so the operation is started.
-                    await Task.Delay(msDelay);
-                    msDelay *= 2;
+                    // read one byte to make sure SendFileAsync started
+                    byte[] buffer = new byte[1];
+                    socket2.Receive(buffer);
+
                     Task disposeTask = Task.Run(() => socket1.Dispose());
 
                     await Task.WhenAny(disposeTask, socketOperation).WaitAsync(TimeSpan.FromSeconds(30));
                     await disposeTask;
 
                     SocketError? localSocketError = null;
-                    bool disposedException = false;
+
                     try
                     {
                         await socketOperation;
@@ -316,17 +300,8 @@ namespace System.Net.Sockets.Tests
                     {
                         localSocketError = se.SocketErrorCode;
                     }
-                    catch (ObjectDisposedException)
-                    {
-                        disposedException = true;
-                    }
 
-                    if (UsesApm)
-                    {
-                        Assert.Null(localSocketError);
-                        Assert.True(disposedException);
-                    }
-                    else if (UsesSync)
+                    if (UsesSync)
                     {
                         Assert.Equal(SocketError.ConnectionAborted, localSocketError);
                     }
@@ -335,9 +310,11 @@ namespace System.Net.Sockets.Tests
                         Assert.Equal(SocketError.OperationAborted, localSocketError);
                     }
 
+                    owner?.Dispose();
+
                     // On OSX, we're unable to unblock the on-going socket operations and
                     // perform an abortive close.
-                    if (!(UsesSync && PlatformDetection.IsOSXLike))
+                    if (!(UsesSync && PlatformDetection.IsApplePlatform))
                     {
                         SocketError? peerSocketError = null;
                         var receiveBuffer = new byte[4096];
@@ -398,21 +375,25 @@ namespace System.Net.Sockets.Tests
         }
     }
 
+    [ConditionalClass(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
     public sealed class SendFile_SyncSpan : SendFile<SocketHelperSpanSync>
     {
         public SendFile_SyncSpan(ITestOutputHelper output) : base(output) { }
     }
 
+    [ConditionalClass(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
     public sealed class SendFile_SyncSpanForceNonBlocking : SendFile<SocketHelperSpanSyncForceNonBlocking>
     {
         public SendFile_SyncSpanForceNonBlocking(ITestOutputHelper output) : base(output) { }
     }
 
+    [ConditionalClass(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
     public sealed class SendFile_ArraySync : SendFile<SocketHelperArraySync>
     {
         public SendFile_ArraySync(ITestOutputHelper output) : base(output) { }
     }
 
+    [ConditionalClass(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
     public sealed class SendFile_SyncForceNonBlocking : SendFile<SocketHelperSyncForceNonBlocking>
     {
         public SendFile_SyncForceNonBlocking(ITestOutputHelper output) : base(output) { }
@@ -450,13 +431,14 @@ namespace System.Net.Sockets.Tests
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/137519", TestPlatforms.Wasi)]
         public async Task SendFileAsync_CanceledDuringOperation_Throws(bool ipv6)
         {
             const int CancelAfter = 200; // ms
             const int NumOfSends = 100;
             const int SendBufferSize = 1024;
 
-            (Socket client, Socket server) = SocketTestExtensions.CreateConnectedSocketPair(ipv6);
+            (Socket client, Socket server) = await SocketTestExtensions.CreateConnectedSocketPairAsync(ipv6);
             byte[] buffer = new byte[1024 * 64];
             using (client)
             using (server)
@@ -493,7 +475,6 @@ namespace System.Net.Sockets.Tests
             s.Dispose();
             Assert.Throws<ObjectDisposedException>(() => s.BeginSendFile(null, null, null));
             Assert.Throws<ObjectDisposedException>(() => s.BeginSendFile(null, null, null, TransmitFileOptions.UseDefaultWorkerThread, null, null));
-            Assert.Throws<ObjectDisposedException>(() => s.EndSendFile(null));
         }
 
         [Fact]
@@ -502,5 +483,87 @@ namespace System.Net.Sockets.Tests
             using Socket s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             Assert.Throws<ArgumentNullException>(() => s.EndSendFile(null));
         }
+    }
+
+    // Running all cases of GreaterThan2GBFile_SendsAllBytes in parallel may attempt to allocate Min(ProcessorCount, Subclass_Count) * 2GB of disk space
+    // in extreme cases. Some CI machines may run out of disk space if this happens.
+    [Collection(nameof(DisableParallelization))]
+    public abstract class SendFile_NonParallel<T> : SocketTestHelperBase<T> where T : SocketHelperBase, new()
+    {
+        protected SendFile_NonParallel(ITestOutputHelper output) : base(output)
+        {
+        }
+
+        [OuterLoop("Creates and sends a file several gigabytes long")]
+        [Fact]
+        public async Task GreaterThan2GBFile_SendsAllBytes()
+        {
+            const long FileLength = 100L + int.MaxValue;
+
+            using var tmpFile = TempFile.Create();
+            using (FileStream fs = File.Create(tmpFile.Path))
+            {
+                fs.SetLength(FileLength);
+            }
+
+            using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            listener.BindToAnonymousPort(IPAddress.Loopback);
+            listener.Listen(1);
+
+            Task<Socket> acceptTask = listener.AcceptAsync();
+            await client.ConnectAsync(listener.LocalEndPoint);
+            using Socket server = await acceptTask;
+
+            await new Task[]
+            {
+                SendFileAsync(server, tmpFile.Path),
+                ReceiveAllAsync()
+            }.WhenAllOrAnyFailed();
+
+            async Task ReceiveAllAsync()
+            {
+                byte[] buffer = new byte[100_000];
+                long count = 0;
+                while (count < FileLength)
+                {
+                    int received = await client.ReceiveAsync(buffer, SocketFlags.None);
+                    Assert.NotEqual(0, received);
+                    count += received;
+                }
+                if (!OperatingSystem.IsWasi()) // FIONREAD is not supported on WASI
+                {
+                    Assert.Equal(0, client.Available);
+                }
+            }
+        }
+    }
+
+    [ConditionalClass(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+    public sealed class SendFile_NonParallel_SyncSpan : SendFile_NonParallel<SocketHelperSpanSync>
+    {
+        public SendFile_NonParallel_SyncSpan(ITestOutputHelper output) : base(output) { }
+    }
+
+    [ConditionalClass(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+    public sealed class SendFile_NonParallel_SyncSpanForceNonBlocking : SendFile_NonParallel<SocketHelperSpanSyncForceNonBlocking>
+    {
+        public SendFile_NonParallel_SyncSpanForceNonBlocking(ITestOutputHelper output) : base(output) { }
+    }
+
+    [ConditionalClass(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+    public sealed class SendFile_NonParallel_ArraySync : SendFile_NonParallel<SocketHelperArraySync>
+    {
+        public SendFile_NonParallel_ArraySync(ITestOutputHelper output) : base(output) { }
+    }
+
+    public sealed class SendFile_NonParallel_Task : SendFile_NonParallel<SocketHelperTask>
+    {
+        public SendFile_NonParallel_Task(ITestOutputHelper output) : base(output) { }
+    }
+
+    public sealed class SendFile_NonParallel_Apm : SendFile_NonParallel<SocketHelperApm>
+    {
+        public SendFile_NonParallel_Apm(ITestOutputHelper output) : base(output) { }
     }
 }

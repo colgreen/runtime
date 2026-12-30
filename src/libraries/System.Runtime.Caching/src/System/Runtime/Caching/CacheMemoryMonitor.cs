@@ -2,9 +2,9 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
+using System.Diagnostics;
 using System.Runtime.Caching.Configuration;
 using System.Runtime.Caching.Hosting;
-using System.Diagnostics;
 using System.Security;
 using System.Threading;
 
@@ -20,7 +20,7 @@ namespace System.Runtime.Caching
         private const long PRIVATE_BYTES_LIMIT_64BIT = 1L * TERABYTE;
         private const int SAMPLE_COUNT = 2;
 
-        private static IMemoryCacheManager s_memoryCacheManager;
+        private static IMemoryCacheManager? s_memoryCacheManager;
         private static long s_autoPrivateBytesLimit = -1;
         private static long s_effectiveProcessMemoryLimit = -1;
 
@@ -28,18 +28,13 @@ namespace System.Runtime.Caching
         private readonly long[] _cacheSizeSamples;
         private readonly DateTime[] _cacheSizeSampleTimes;
         private int _idx;
-        private SRefMultiple _sizedRefMultiple;
+        private SRefMultiple? _sizedRefMultiple;
         private int _gen2Count;
         private long _memoryLimit;
 
         internal long MemoryLimit
         {
             get { return _memoryLimit; }
-        }
-
-        private CacheMemoryMonitor()
-        {
-            // hide default ctor
         }
 
         internal CacheMemoryMonitor(MemoryCache memoryCache, int cacheMemoryLimitMegabytes)
@@ -60,7 +55,7 @@ namespace System.Runtime.Caching
             bool dispose = true;
             try
             {
-                _sizedRefMultiple = new SRefMultiple(_memoryCache.AllSRefTargets);
+                _sizedRefMultiple = new SRefMultiple();
                 SetLimit(cacheMemoryLimitMegabytes);
                 InitHistory();
                 dispose = false;
@@ -132,16 +127,12 @@ namespace System.Runtime.Caching
 
         public void Dispose()
         {
-            SRefMultiple sref = _sizedRefMultiple;
+            SRefMultiple? sref = _sizedRefMultiple;
             if (sref != null && Interlocked.CompareExchange(ref _sizedRefMultiple, null, sref) == sref)
             {
                 sref.Dispose();
             }
-            IMemoryCacheManager memoryCacheManager = s_memoryCacheManager;
-            if (memoryCacheManager != null)
-            {
-                memoryCacheManager.ReleaseCache(_memoryCache);
-            }
+            s_memoryCacheManager?.ReleaseCache(_memoryCache);
         }
 
         internal static long EffectiveProcessMemoryLimit
@@ -165,7 +156,7 @@ namespace System.Runtime.Caching
             // This update must happen, otherwise the CacheManager won't
             // know the total cache size.
             int gen2Count = GC.CollectionCount(2);
-            SRefMultiple sref = _sizedRefMultiple;
+            SRefMultiple? sref = _sizedRefMultiple;
             if (gen2Count != _gen2Count && sref != null)
             {
                 // update _gen2Count
@@ -175,17 +166,13 @@ namespace System.Runtime.Caching
 
                 // increment the index (it's either 1 or 0)
                 Debug.Assert(SAMPLE_COUNT == 2);
-                _idx = _idx ^ 1;
+                _idx ^= 1;
                 // remember the sample time
                 _cacheSizeSampleTimes[_idx] = DateTime.UtcNow;
                 // remember the sample value
                 _cacheSizeSamples[_idx] = sref.ApproximateSize;
                 Dbg.Trace("MemoryCacheStats", "SizedRef.ApproximateSize=" + _cacheSizeSamples[_idx]);
-                IMemoryCacheManager memoryCacheManager = s_memoryCacheManager;
-                if (memoryCacheManager != null)
-                {
-                    memoryCacheManager.UpdateCacheSize(_cacheSizeSamples[_idx], _memoryCache);
-                }
+                s_memoryCacheManager?.UpdateCacheSize(_cacheSizeSamples[_idx], _memoryCache);
             }
 
             // if there's no memory limit, then there's nothing more to do
@@ -258,8 +245,8 @@ namespace System.Runtime.Caching
         {
             if (s_memoryCacheManager == null)
             {
-                IMemoryCacheManager memoryCacheManager = null;
-                IServiceProvider host = ObjectCache.Host;
+                IMemoryCacheManager? memoryCacheManager = null;
+                IServiceProvider? host = ObjectCache.Host;
                 if (host != null)
                 {
                     memoryCacheManager = host.GetService(typeof(IMemoryCacheManager)) as IMemoryCacheManager;

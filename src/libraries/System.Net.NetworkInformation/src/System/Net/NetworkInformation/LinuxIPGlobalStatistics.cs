@@ -14,9 +14,9 @@ namespace System.Net.NetworkInformation
         private readonly IPGlobalStatisticsTable _table;
 
         // Miscellaneous IP information, not defined in MIB-II.
-        private int _numRoutes;
-        private int _numInterfaces;
-        private int _numIPAddresses;
+        private readonly int _numRoutes;
+        private readonly int _numInterfaces;
+        private readonly int _numIPAddresses;
 
         public LinuxIPGlobalStatistics(bool ipv4)
         {
@@ -93,23 +93,35 @@ namespace System.Net.NetworkInformation
         [UnmanagedCallersOnly]
         private static unsafe void ProcessIpv4Address(void* pContext, byte* ifaceName, Interop.Sys.IpAddressInfo* ipAddr)
         {
-            (*(int*)pContext)++;
+            // SAFETY: To be audited
+            unsafe
+            {
+                (*(int*)pContext)++;
+            }
         }
 
         [UnmanagedCallersOnly]
         private static unsafe void ProcessIpv6Address(void* pContext, byte* ifaceName, Interop.Sys.IpAddressInfo* ipAddr, uint* scopeId)
         {
-            (*(int*)pContext)++;
+            // SAFETY: To be audited
+            unsafe
+            {
+                (*(int*)pContext)++;
+            }
         }
 
-        private static unsafe int GetNumIPAddresses()
+        private static int GetNumIPAddresses()
         {
             int count = 0;
-            Interop.Sys.EnumerateInterfaceAddresses(&count,
-                &ProcessIpv4Address,
-                &ProcessIpv6Address,
-                // Ignore link-layer addresses that are discovered; don't create a callback.
-                null);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.Sys.EnumerateInterfaceAddresses(&count,
+                    &ProcessIpv4Address,
+                    &ProcessIpv6Address,
+                    // Ignore link-layer addresses that are discovered; don't create a callback.
+                    null);
+            }
             return count;
         }
     }

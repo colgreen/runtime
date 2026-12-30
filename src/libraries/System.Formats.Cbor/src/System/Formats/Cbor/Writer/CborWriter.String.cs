@@ -17,28 +17,25 @@ namespace System.Formats.Cbor
         /// <summary>Writes a buffer as a byte string encoding (major type 2).</summary>
         /// <param name="value">The value to write.</param>
         /// <exception cref="ArgumentNullException">The provided value cannot be <see langword="null" />.</exception>
-        /// <exception cref="InvalidOperationException">Writing a new value exceeds the definite length of the parent data item.
-        /// -or-
-        /// The major type of the encoded value is not permitted in the parent data item.
-        /// -or-
-        /// The written data is not accepted under the current conformance mode.</exception>
+        /// <exception cref="InvalidOperationException"><para>Writing a new value exceeds the definite length of the parent data item.</para>
+        /// <para>-or-</para>
+        /// <para>The major type of the encoded value is not permitted in the parent data item.</para>
+        /// <para>-or-</para>
+        /// <para>The written data is not accepted under the current conformance mode.</para></exception>
         public void WriteByteString(byte[] value)
         {
-            if (value is null)
-            {
-                throw new ArgumentNullException(nameof(value));
-            }
+            ArgumentNullException.ThrowIfNull(value);
 
             WriteByteString(value.AsSpan());
         }
 
         /// <summary>Writes a buffer as a byte string encoding (major type 2).</summary>
         /// <param name="value">The value to write.</param>
-        /// <exception cref="InvalidOperationException">Writing a new value exceeds the definite length of the parent data item.
-        /// -or-
-        /// The major type of the encoded value is not permitted in the parent data item.
-        /// -or-
-        /// The written data is not accepted under the current conformance mode.</exception>
+        /// <exception cref="InvalidOperationException"><para>Writing a new value exceeds the definite length of the parent data item.</para>
+        /// <para>-or-</para>
+        /// <para>The major type of the encoded value is not permitted in the parent data item.</para>
+        /// <para>-or-</para>
+        /// <para>The written data is not accepted under the current conformance mode.</para></exception>
         public void WriteByteString(ReadOnlySpan<byte> value)
         {
             WriteUnsignedInteger(CborMajorType.ByteString, (ulong)value.Length);
@@ -59,11 +56,11 @@ namespace System.Formats.Cbor
         }
 
         /// <summary>Writes the start of an indefinite-length byte string (major type 2).</summary>
-        /// <exception cref="InvalidOperationException">Writing a new value exceeds the definite length of the parent data item.
-        /// -or-
-        /// The major type of the encoded value is not permitted in the parent data item.
-        /// -or-
-        /// The written data is not accepted under the current conformance mode.</exception>
+        /// <exception cref="InvalidOperationException"><para>Writing a new value exceeds the definite length of the parent data item.</para>
+        /// <para>-or-</para>
+        /// <para>The major type of the encoded value is not permitted in the parent data item.</para>
+        /// <para>-or-</para>
+        /// <para>The written data is not accepted under the current conformance mode.</para></exception>
         /// <remarks>
         /// Pushes a context where definite-length chunks of the same major type can be written.
         /// In canonical conformance modes, the writer will reject indefinite-length writes unless
@@ -71,10 +68,12 @@ namespace System.Formats.Cbor
         /// </remarks>
         public void WriteStartIndefiniteLengthByteString()
         {
-            if (!ConvertIndefiniteLengthEncodings && CborConformanceModeHelpers.RequiresDefiniteLengthItems(ConformanceMode))
+            if (!ConvertIndefiniteLengthEncodings && _requiresDefiniteLengthItems)
             {
                 throw new InvalidOperationException(SR.Format(SR.Cbor_ConformanceMode_IndefiniteLengthItemsNotSupported, ConformanceMode));
             }
+
+            EnsureMaxDepthNotExceeded();
 
             if (ConvertIndefiniteLengthEncodings)
             {
@@ -86,7 +85,7 @@ namespace System.Formats.Cbor
 
             EnsureWriteCapacity(1);
             WriteInitialByte(new CborInitialByte(CborMajorType.ByteString, CborAdditionalInfo.IndefiniteLength));
-            PushDataItem(CborMajorType.ByteString, definiteLength: null);
+            PushDataItem(CborMajorType.ByteString, definiteLength: NoDefiniteLength);
         }
 
         /// <summary>Writes the end of an indefinite-length byte string (major type 2).</summary>
@@ -101,17 +100,14 @@ namespace System.Formats.Cbor
         /// <param name="value">The value to write.</param>
         /// <exception cref="ArgumentNullException">The provided value cannot be <see langword="null" />.</exception>
         /// <exception cref="ArgumentException">The supplied string is not a valid UTF-8 encoding, which is not permitted under the current conformance mode.</exception>
-        /// <exception cref="InvalidOperationException">Writing a new value exceeds the definite length of the parent data item.
-        /// -or-
-        /// The major type of the encoded value is not permitted in the parent data item.
-        /// -or-
-        /// The written data is not accepted under the current conformance mode.</exception>
+        /// <exception cref="InvalidOperationException"><para>Writing a new value exceeds the definite length of the parent data item.</para>
+        /// <para>-or-</para>
+        /// <para>The major type of the encoded value is not permitted in the parent data item.</para>
+        /// <para>-or-</para>
+        /// <para>The written data is not accepted under the current conformance mode.</para></exception>
         public void WriteTextString(string value)
         {
-            if (value is null)
-            {
-                throw new ArgumentNullException(nameof(value));
-            }
+            ArgumentNullException.ThrowIfNull(value);
 
             WriteTextString(value.AsSpan());
         }
@@ -119,14 +115,14 @@ namespace System.Formats.Cbor
         /// <summary>Writes a buffer as a UTF-8 string encoding (major type 3).</summary>
         /// <param name="value">The value to write.</param>
         /// <exception cref="ArgumentException">The supplied string is not a valid UTF-8 encoding, which is not permitted under the current conformance mode.</exception>
-        /// <exception cref="InvalidOperationException">Writing a new value exceeds the definite length of the parent data item.
-        /// -or-
-        /// The major type of the encoded value is not permitted in the parent data item.
-        /// -or-
-        /// The written data is not accepted under the current conformance mode.</exception>
+        /// <exception cref="InvalidOperationException"><para>Writing a new value exceeds the definite length of the parent data item.</para>
+        /// <para>-or-</para>
+        /// <para>The major type of the encoded value is not permitted in the parent data item.</para>
+        /// <para>-or-</para>
+        /// <para>The written data is not accepted under the current conformance mode.</para></exception>
         public void WriteTextString(ReadOnlySpan<char> value)
         {
-            Encoding utf8Encoding = CborConformanceModeHelpers.GetUtf8Encoding(ConformanceMode);
+            Encoding utf8Encoding = _encoding;
 
             int length;
             try
@@ -147,7 +143,7 @@ namespace System.Formats.Cbor
                 // the string will be converted to a definite-length encoding later,
                 // so we need to record the ranges of each chunk
                 Debug.Assert(_currentIndefiniteLengthStringRanges != null);
-                _currentIndefiniteLengthStringRanges.Add((_offset, value.Length));
+                _currentIndefiniteLengthStringRanges.Add((_offset, length));
             }
 
             utf8Encoding.GetBytes(value, _buffer.AsSpan(_offset, length));
@@ -156,11 +152,11 @@ namespace System.Formats.Cbor
         }
 
         /// <summary>Writes the start of an indefinite-length UTF-8 string (major type 3).</summary>
-        /// <exception cref="InvalidOperationException">Writing a new value exceeds the definite length of the parent data item.
-        /// -or-
-        /// The major type of the encoded value is not permitted in the parent data item.
-        /// -or-
-        /// The written data is not accepted under the current conformance mode.</exception>
+        /// <exception cref="InvalidOperationException"><para>Writing a new value exceeds the definite length of the parent data item.</para>
+        /// <para>-or-</para>
+        /// <para>The major type of the encoded value is not permitted in the parent data item.</para>
+        /// <para>-or-</para>
+        /// <para>The written data is not accepted under the current conformance mode.</para></exception>
         /// <remarks>
         /// Pushes a context where definite-length chunks of the same major type can be written.
         /// In canonical conformance modes, the writer will reject indefinite-length writes unless
@@ -168,10 +164,12 @@ namespace System.Formats.Cbor
         /// </remarks>
         public void WriteStartIndefiniteLengthTextString()
         {
-            if (!ConvertIndefiniteLengthEncodings && CborConformanceModeHelpers.RequiresDefiniteLengthItems(ConformanceMode))
+            if (!ConvertIndefiniteLengthEncodings && _requiresDefiniteLengthItems)
             {
                 throw new InvalidOperationException(SR.Format(SR.Cbor_ConformanceMode_IndefiniteLengthItemsNotSupported, ConformanceMode));
             }
+
+            EnsureMaxDepthNotExceeded();
 
             if (ConvertIndefiniteLengthEncodings)
             {
@@ -183,7 +181,7 @@ namespace System.Formats.Cbor
 
             EnsureWriteCapacity(1);
             WriteInitialByte(new CborInitialByte(CborMajorType.TextString, CborAdditionalInfo.IndefiniteLength));
-            PushDataItem(CborMajorType.TextString, definiteLength: null);
+            PushDataItem(CborMajorType.TextString, definiteLength: NoDefiniteLength);
         }
 
         /// <summary>Writes the end of an indefinite-length UTF-8 string (major type 3).</summary>

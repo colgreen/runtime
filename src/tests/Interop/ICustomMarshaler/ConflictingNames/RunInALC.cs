@@ -7,10 +7,14 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.Loader;
 using TestLibrary;
+using Xunit;
 
+[ActiveIssue("https://github.com/dotnet/runtime/issues/91388", typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.PlatformDoesNotSupportNativeTestAssets))]
+[ConditionalClass(typeof(PlatformDetection), nameof(PlatformDetection.IsCollectibleAssembliesSupported))]
 public class RunInALC
 {
-    public static int Main(string[] args)
+    [ConditionalFact(typeof(Utilities), nameof(Utilities.HasAssemblyFiles))]
+    public static int TestEntryPoint()
     {
         try
         {
@@ -44,7 +48,7 @@ public class RunInALC
         Type inContextType = inContextAssembly.GetType("CustomMarshalers.CustomMarshalerTest");
         object instance = Activator.CreateInstance(inContextType);
         MethodInfo parseIntMethod = inContextType.GetMethod("ParseInt", BindingFlags.Instance | BindingFlags.Public);
-        Assert.AreEqual(1234, (int)parseIntMethod.Invoke(instance, new object[]{"1234"}));
+        Assert.Equal(1234, (int)parseIntMethod.Invoke(instance, new object[]{"1234"}));
         GC.KeepAlive(context);
     }
 }

@@ -13,6 +13,7 @@
 
 #include "utilcode.h"
 #include "holder.h"
+#include <minipal/types.h>
 
 #ifndef __CLRConfig_h__
 #define __CLRConfig_h__
@@ -36,6 +37,9 @@ public:
         // The configuration should be parsed using a 10 radix as opposed to the
         // default of 16.
         ParseIntegerAsBase10 = 0x4,
+        
+        // If set, prepend DOTNET_ or CORECLR_ prefix when doing environment variable lookup.
+        CoreclrFallbackPrefix = 0x8,
     };
 
     // Struct used to store information about where/how to find a Config DWORD.
@@ -123,21 +127,25 @@ public:
     // Look up a string config value, passing it out through a pointer reference. Reports out of memory
     // errors (HRESULT E_OUTOFMEMORY).
     // You own the string that's returned.
-    static HRESULT GetConfigValue(const ConfigStringInfo & info, __deref_out_z LPWSTR * outVal);
+    static HRESULT GetConfigValue(const ConfigStringInfo & info, _Outptr_result_z_ LPWSTR * outVal);
 
     //
-    // Check whether an option is specified (e.g. explicitly listed) in any of the CLRConfig
-    // locations: environment or registry (with or without COMPlus_) or any config file.
-    // The result is therefore a conservative approximation (some settings do not actually
-    // take effect everywhere and no setting is valid both with and without COMPlus_)
+    // Check whether an option is specified (e.g. explicitly listed) in the CLRConfig.
     //
     static BOOL IsConfigOptionSpecified(LPCWSTR name);
 
     // Free a string returned by GetConfigValue
-    static void FreeConfigString(__in __in_z LPWSTR name);
+    static void FreeConfigString(_In_ _In_z_ LPWSTR name) noexcept;
 
     // Initialize the configuration.
     static void Initialize();
+
+    // Replace how environment variables are read. The runtime uses this on Unix to read its own copy of the
+    // process environment, so that variables set through the profiler or diagnostic server are visible.
+    // The enumeration callback calls entryCallback with each UTF-8 "name=value" entry.
+    typedef uint32_t (*GetEnvironmentVariableCallback)(const CHAR16_T* name, CHAR16_T* buffer, uint32_t bufferSize);
+    typedef void (*EnumerateEnvironmentCallback)(void (*entryCallback)(const char* entry, void* context), void* context);
+    static void SetEnvironmentCallbacks(GetEnvironmentVariableCallback getVariable, EnumerateEnvironmentCallback enumerate);
 };
 
 inline CLRConfig::LookupOptions operator|(CLRConfig::LookupOptions lhs, CLRConfig::LookupOptions rhs)
@@ -150,6 +158,13 @@ inline CLRConfig::LookupOptions operator&(CLRConfig::LookupOptions lhs, CLRConfi
     return static_cast<CLRConfig::LookupOptions>(static_cast<DWORD>(lhs) & static_cast<DWORD>(rhs));
 }
 
-typedef Wrapper<LPWSTR, DoNothing, CLRConfig::FreeConfigString, NULL> CLRConfigStringHolder;
+struct CLRConfigStringTraits final
+{
+    using Type = LPWSTR;
+    static constexpr Type Default() { return NULL; }
+    static void Free(Type value) noexcept { CLRConfig::FreeConfigString(value); }
+};
+
+using CLRConfigStringHolder = LifetimeHolder<CLRConfigStringTraits>;
 
 #endif //__CLRConfig_h__

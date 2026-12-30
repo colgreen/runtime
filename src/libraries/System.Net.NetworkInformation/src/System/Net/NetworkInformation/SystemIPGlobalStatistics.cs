@@ -14,15 +14,22 @@ namespace System.Net.NetworkInformation
 
         internal SystemIPGlobalStatistics(AddressFamily family)
         {
-            uint result = Interop.IpHlpApi.GetIpStatisticsEx(out _stats, family);
-
-            if (result != Interop.IpHlpApi.ERROR_SUCCESS)
+            fixed (Interop.IpHlpApi.MibIpStats* pStats = &_stats)
             {
-                throw new NetworkInformationException((int)result);
+                uint result;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    result = Interop.IpHlpApi.GetIpStatisticsEx(pStats, family);
+                }
+                if (result != Interop.IpHlpApi.ERROR_SUCCESS)
+                {
+                    throw new NetworkInformationException((int)result);
+                }
             }
         }
 
-        public override bool ForwardingEnabled { get { return _stats.forwardingEnabled; } }
+        public override bool ForwardingEnabled { get { return _stats.forwarding == Interop.IpHlpApi.MibIpStatsForwarding.Forwarding; } }
 
         public override int DefaultTtl { get { return (int)_stats.defaultTtl; } }
 

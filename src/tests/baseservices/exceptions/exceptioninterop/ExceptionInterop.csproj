@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+      <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+      <NativeAotIncompatible>true</NativeAotIncompatible>
+    </PropertyGroup>
+    <ItemGroup>
+      <NativeProjectReference Include="CMakeLists.txt" />
+      <Compile Include="ExceptionInterop.cs" />
+    </ItemGroup>
+    <ItemGroup>
+      <ProjectReference Include="$(TestLibraryProjectPath)" />
+    </ItemGroup>
+  </Project>
+  

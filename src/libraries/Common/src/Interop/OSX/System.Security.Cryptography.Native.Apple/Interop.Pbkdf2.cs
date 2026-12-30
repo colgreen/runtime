@@ -10,7 +10,7 @@ internal static partial class Interop
 {
     internal static partial class AppleCrypto
     {
-        internal static unsafe void Pbkdf2(
+        internal static void Pbkdf2(
             PAL_HashAlgorithm prfAlgorithm,
             ReadOnlySpan<byte> password,
             ReadOnlySpan<byte> salt,
@@ -21,16 +21,22 @@ internal static partial class Interop
             fixed (byte* pSalt = salt)
             fixed (byte* pDestination = destination)
             {
-                int ret = AppleCryptoNative_Pbkdf2(
-                    prfAlgorithm,
-                    pPassword,
-                    password.Length,
-                    pSalt,
-                    salt.Length,
-                    iterations,
-                    pDestination,
-                    destination.Length,
-                    out int ccStatus);
+                int ccStatus;
+                int ret;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    ret = AppleCryptoNative_Pbkdf2(
+                        prfAlgorithm,
+                        pPassword,
+                        password.Length,
+                        pSalt,
+                        salt.Length,
+                        iterations,
+                        pDestination,
+                        destination.Length,
+                        &ccStatus);
+                }
 
                 if (ret == 0)
                 {
@@ -47,8 +53,8 @@ internal static partial class Interop
             }
         }
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern unsafe int AppleCryptoNative_Pbkdf2(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_Pbkdf2(
             PAL_HashAlgorithm prfAlgorithm,
             byte* password,
             int passwordLen,
@@ -57,6 +63,6 @@ internal static partial class Interop
             int iterations,
             byte* derivedKey,
             int derivedKeyLen,
-            out int errorCode);
+            int* errorCode);
     }
 }

@@ -1,8 +1,5 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
 
 #include "stdafx.h"
 
@@ -11,6 +8,7 @@
 #include "corhlpr.h"
 #include "utilcode.h"
 #include "pedecoder.h" // for IMAGE_FILE_MACHINE_NATIVE
+#include <minipal/utils.h>
 
 //This is a workaround. We need to work with the debugger team to figure
 //out how the module handle of the CLR can be found in a SxS safe way.
@@ -29,18 +27,16 @@ HINSTANCE LoadImageHlp()
     STATIC_CONTRACT_NOTHROW;
     STATIC_CONTRACT_GC_NOTRIGGER;
     STATIC_CONTRACT_CANNOT_TAKE_LOCK;
-    SCAN_IGNORE_FAULT; // Faults from Wsz funcs are handled.
 
-    return LoadLibraryExA("imagehlp.dll", NULL, 0);
+    return WszLoadLibrary(W("imagehlp.dll"), NULL, 0);
 }
 
 HINSTANCE LoadDbgHelp()
 {
     STATIC_CONTRACT_NOTHROW;
     STATIC_CONTRACT_GC_NOTRIGGER;
-    SCAN_IGNORE_FAULT; // Faults from Wsz funcs are handled.
 
-    return LoadLibraryExA("dbghelp.dll", NULL, 0);
+    return WszLoadLibrary(W("dbghelp.dll"), NULL, 0);
 }
 
 /****************************************************************************
@@ -102,8 +98,6 @@ PVOID UserContext
 //
 //--- Macros ------------------------------------------------------------------
 //
-
-#define COUNT_OF(x)    (sizeof(x) / sizeof(x[0]))
 
 //
 // Types and Constants --------------------------------------------------------
@@ -277,7 +271,6 @@ LPSTR FillSymbolSearchPathThrows(CQuickBytes &qb)
 {
     STATIC_CONTRACT_GC_NOTRIGGER;
     STATIC_CONTRACT_CANNOT_TAKE_LOCK;
-    SCAN_IGNORE_FAULT; // Faults from Wsz funcs are handled.
 
 #ifndef DACCESS_COMPILE
     // not allowed to do allocation if current thread suspends EE.
@@ -295,9 +288,9 @@ LPSTR FillSymbolSearchPathThrows(CQuickBytes &qb)
         rcBuff.Append(W(';'));
 
     // Copy the defacto NT symbol path as well.
-    size_t sympathLength = chTotal + NumItems(DEFAULT_SYM_PATH) + 1;
+    size_t sympathLength = chTotal + ARRAY_SIZE(DEFAULT_SYM_PATH) + 1;
 		// integer overflow occurred
-	if (sympathLength < (size_t)chTotal || sympathLength < NumItems(DEFAULT_SYM_PATH))
+	if (sympathLength < (size_t)chTotal || sympathLength < ARRAY_SIZE(DEFAULT_SYM_PATH))
 	{
 		return NULL;
 	}
@@ -342,7 +335,7 @@ LPSTR FillSymbolSearchPathThrows(CQuickBytes &qb)
 
     if (ch != 0 && (pathLocationLength < MAX_SYM_PATH))
     {
-        chTotal = chTotal + ch - NumItems(STR_ENGINE_NAME);
+        chTotal = chTotal + ch - ARRAY_SIZE(STR_ENGINE_NAME);
         rcBuff.Append(W(';'));
     }
 #endif
@@ -350,11 +343,11 @@ LPSTR FillSymbolSearchPathThrows(CQuickBytes &qb)
     // Now we have a working buffer with a bunch of interesting stuff.  Time
     // to convert it back to ansi for the imagehlp api's.  Allocate the buffer
     // 2x bigger to handle worst case for MBCS.
-    ch = ::WszWideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, rcBuff, -1, 0, 0, 0, 0);
+    ch = ::WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, rcBuff, -1, 0, 0, 0, 0);
     LPSTR szRtn = (LPSTR) qb.AllocNoThrow(ch + 1);
     if (!szRtn)
         return NULL;
-    WszWideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, rcBuff, -1, szRtn, ch+1, 0, 0);
+    WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, rcBuff, -1, szRtn, ch+1, 0, 0);
     return (szRtn);
 }
 LPSTR FillSymbolSearchPath(CQuickBytes &qb)
@@ -362,8 +355,8 @@ LPSTR FillSymbolSearchPath(CQuickBytes &qb)
     STATIC_CONTRACT_NOTHROW;
     STATIC_CONTRACT_GC_NOTRIGGER;
     STATIC_CONTRACT_CANNOT_TAKE_LOCK;
-    SCAN_IGNORE_FAULT; // Faults from Wsz funcs are handled.
-    LPSTR retval;
+
+    LPSTR retval = NULL;
     HRESULT hr = S_OK;
 
     EX_TRY
@@ -432,7 +425,7 @@ void MagicInit()
     //
     // Try to get the API entrypoints in imagehlp.dll
     //
-    for (int i = 0; i < COUNT_OF(ailFuncList); i++)
+    for (size_t i = 0; i < ARRAY_SIZE(ailFuncList); i++)
     {
         *(ailFuncList[i].ppvfn) = GetProcAddress(
                 g_hinstImageHlp,
@@ -509,12 +502,12 @@ DWORD_PTR dwAddr
 
     if (!_SymGetModuleInfo(g_hProcess, dwAddr, &mi))
     {
-        strcpy_s(psi->achModule, _countof(psi->achModule), "<no module>");
+        strcpy_s(psi->achModule, ARRAY_SIZE(psi->achModule), "<no module>");
     }
     else
     {
-        strcpy_s(psi->achModule, _countof(psi->achModule), mi.ModuleName);
-        _strupr_s(psi->achModule, _countof(psi->achModule));
+        strcpy_s(psi->achModule, ARRAY_SIZE(psi->achModule), mi.ModuleName);
+        _strupr_s(psi->achModule, ARRAY_SIZE(psi->achModule));
     }
 
     CHAR rgchUndec[256];
@@ -538,7 +531,7 @@ DWORD_PTR dwAddr
         {
             pszSymbol = sym.Name;
 
-            if (_SymUnDName(&sym, rgchUndec, COUNT_OF(rgchUndec)-1))
+            if (_SymUnDName(&sym, rgchUndec, STRING_LENGTH(rgchUndec)))
             {
                 pszSymbol = rgchUndec;
             }
@@ -554,7 +547,7 @@ DWORD_PTR dwAddr
         psi->dwOffset = dwAddr - mi.BaseOfImage;
     }
 
-    strcpy_s(psi->achSymbol, _countof(psi->achSymbol), pszSymbol);
+    strcpy_s(psi->achSymbol, ARRAY_SIZE(psi->achSymbol), pszSymbol);
 }
 
 /****************************************************************************
@@ -898,36 +891,6 @@ CONTEXT * pContext  // @parm Context to start the stack trace at; null for curre
 #endif // !defined(DACCESS_COMPILE)
 
 /****************************************************************************
-* GetStringFromAddr *
-*-------------------*
-*   Description:
-*       Returns a string from an address.
-****************************************************************************/
-void GetStringFromAddr
-(
-DWORD_PTR dwAddr,
-__out_ecount(cchMaxAssertStackLevelStringLen) LPSTR szString // Place to put string.
-                // Buffer must hold at least cchMaxAssertStackLevelStringLen.
-)
-{
-    STATIC_CONTRACT_NOTHROW;
-    STATIC_CONTRACT_GC_NOTRIGGER;
-
-    LOCAL_ASSERT(szString);
-
-    SYM_INFO si;
-    FillSymbolInfo(&si, dwAddr);
-
-    sprintf_s(szString,
-              cchMaxAssertStackLevelStringLen,
-              "%s! %s + 0x%p (0x%p)",
-              (si.achModule[0]) ? si.achModule : "<no module>",
-              (si.achSymbol[0]) ? si.achSymbol : "<no symbol>",
-              (void*)si.dwOffset,
-              (void*)dwAddr);
-}
-
-/****************************************************************************
 * MagicDeinit *
 *-------------*
 *   Description:
@@ -956,8 +919,14 @@ void MagicDeinit(void)
 *       Exactly the contents of RtlCaptureContext for Win7 - Win2K doesn't
 *       support this, so we need it for CoreCLR 4, if we require Win2K support
 ****************************************************************************/
-extern "C" __declspec(naked) void __stdcall
-ClrCaptureContext(__out PCONTEXT ctx)
+extern "C"
+#ifdef TARGET_WINDOWS
+__declspec(naked)
+#else
+__attribute__((naked))
+#endif
+void __stdcall
+ClrCaptureContext(_Out_ PCONTEXT ctx)
 {
     __asm {
         push ebx;

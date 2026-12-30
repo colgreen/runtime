@@ -3,10 +3,15 @@
 
 using System.ComponentModel;
 using System.Globalization;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.DirectoryServices.Tests;
 using System.Linq;
 using Xunit;
+using System.Collections.Generic;
+using System.Security.Principal;
+using Microsoft.DotNet.XUnitExtensions;
+using Microsoft.Win32.SafeHandles;
 
 namespace System.DirectoryServices.AccountManagement.Tests
 {
@@ -16,40 +21,142 @@ namespace System.DirectoryServices.AccountManagement.Tests
         internal static bool IsActiveDirectoryServer => IsLdapConfigurationExist && LdapConfiguration.Configuration.IsActiveDirectoryServer;
         internal static bool IsDomainJoinedClient => !Environment.MachineName.Equals(Environment.UserDomainName, StringComparison.OrdinalIgnoreCase);
 
-        [ConditionalFact(nameof(IsActiveDirectoryServer))]
+        [Fact]
+        public void TestConstructors()
+        {
+            using var context = new PrincipalContext(ContextType.Machine);
+
+            using (var principal = new ComputerPrincipal(context))
+            {
+                Assert.Same(context, principal.Context);
+                Assert.Empty(principal.ServicePrincipalNames);
+                Assert.Equal(ContextType.Machine, principal.ContextType);
+            }
+            Assert.Throws<ArgumentException>(() => new ComputerPrincipal(null));
+            Assert.Throws<ArgumentException>(() => new ComputerPrincipal(null, "samAccountName", "password", true));
+            Assert.Throws<ArgumentException>(() => new ComputerPrincipal(context, null, "password", true));
+            Assert.Throws<ArgumentException>(() => new ComputerPrincipal(context, "samAccountName", null, true));
+
+            using (var principal = new UserPrincipal(context))
+            {
+                Assert.Same(context, principal.Context);
+                Assert.Equal(ContextType.Machine, principal.ContextType);
+            }
+            Assert.Throws<ArgumentException>(() => new UserPrincipal(null));
+            Assert.Throws<ArgumentException>(() => new UserPrincipal(null, "samAccountName", "password", true));
+            Assert.Throws<ArgumentException>(() => new UserPrincipal(context, null, "password", true));
+            Assert.Throws<ArgumentException>(() => new UserPrincipal(context, "samAccountName", null, true));
+
+            using (var principal = new GroupPrincipal(context))
+            {
+                Assert.Same(context, principal.Context);
+                Assert.Equal(ContextType.Machine, principal.ContextType);
+            }
+            Assert.Throws<ArgumentException>(() => new GroupPrincipal(null));
+            Assert.Throws<ArgumentException>(() => new GroupPrincipal(null, "samAccountName"));
+            Assert.Throws<ArgumentException>(() => new GroupPrincipal(context, null));
+        }
+
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
         public void TestCurrentUser()
         {
             using (PrincipalContext context = DomainContext)
             using (UserPrincipal p = FindUser(LdapConfiguration.Configuration.UserNameWithNoDomain, context))
             {
                 Assert.NotNull(p);
-                Assert.Equal(LdapConfiguration.Configuration.UserNameWithNoDomain, p.Name);
+                Assert.Equal(LdapConfiguration.Configuration.UserNameWithNoDomain, p.SamAccountName);
             }
         }
 
-        [ConditionalFact(nameof(IsActiveDirectoryServer), nameof(IsDomainJoinedClient))]
+#if !NETFRAMEWORK
+        private const int Logon32LogonNetwork = 3;
+        private const int Logon32LogonNetworkCleartext = 8;
+
+        [ConditionalTheory(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer), nameof(IsDomainJoinedClient))]
+        [InlineData(Logon32LogonNetwork)]
+        [InlineData(Logon32LogonNetworkCleartext)]
+        public void GetAuthorizationGroups_Impersonated(int logonType)
+        {
+            if (logonType == Logon32LogonNetwork)
+            {
+                Type utilsType = typeof(PrincipalContext).Assembly.GetType("System.DirectoryServices.AccountManagement.Utils", throwOnError: true);
+                MethodInfo isMachineDC = utilsType.GetMethod("IsMachineDC", BindingFlags.Static | BindingFlags.NonPublic);
+                if (!(bool)isMachineDC.Invoke(null, new object[] { null }))
+                {
+                    throw new SkipTestException("Network logon coverage requires a local domain controller.");
+                }
+            }
+
+            UserData userData = UserData.GenerateUserData("Authz" + Guid.NewGuid().ToString("N").Substring(0, 10));
+            try
+            {
+                using PrincipalContext context = DomainContext;
+                using UserPrincipal user = CreateUser(context, userData);
+                using (PrincipalSearchResult<Principal> groups = user.GetAuthorizationGroups())
+                {
+                    Assert.NotEmpty(groups);
+                }
+
+                string domain = string.Join(".", user.DistinguishedName.Split(',')
+                    .Where(part => part.StartsWith("DC=", StringComparison.OrdinalIgnoreCase))
+                    .Select(part => part.Substring(3)));
+                string userName = $"{userData.Name}@{domain}";
+                user.UserPrincipalName = userName;
+                user.Save();
+                string sid = user.Sid.Value;
+
+                bool loggedOn = LogonUser(userName, null, userData.Password, logonType, 0, out SafeAccessTokenHandle token);
+                using (token)
+                {
+                    Assert.True(loggedOn, new Win32Exception(Marshal.GetLastPInvokeError()).Message);
+                    WindowsIdentity.RunImpersonated(token, () =>
+                    {
+                        using var impersonatedContext = new PrincipalContext(ContextType.Domain, LdapConfiguration.Configuration.ServerName, userName, userData.Password);
+                        using UserPrincipal impersonatedUser = UserPrincipal.FindByIdentity(impersonatedContext, IdentityType.Sid, sid);
+                        Assert.NotNull(impersonatedUser);
+                        using PrincipalSearchResult<Principal> groups = impersonatedUser.GetAuthorizationGroups();
+                        FieldInfo resultSetField = typeof(PrincipalSearchResult<Principal>).GetField("_resultSet", BindingFlags.Instance | BindingFlags.NonPublic);
+                        Assert.NotNull(resultSetField);
+                        Assert.Equal("AuthZSet", resultSetField.GetValue(groups)?.GetType().Name);
+                        Assert.NotEmpty(groups);
+                    });
+                }
+            }
+            finally
+            {
+                DeleteUser(userData.Name);
+            }
+        }
+
+        // SAFETY: To be audited
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static safe extern bool LogonUser(string userName, string domain, string password, int logonType, int logonProvider, out SafeAccessTokenHandle token);
+#endif
+
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer), nameof(IsDomainJoinedClient))]
         public void TestCurrentUserContext()
         {
             using (PrincipalContext context = DomainContext)
             using (UserPrincipal p = FindUser(LdapConfiguration.Configuration.UserNameWithNoDomain, context))
             using (UserPrincipal cu = UserPrincipal.Current)
             {
+                Assert.NotNull(cu);
                 Assert.NotEqual(cu.Context.Name, p.Context.Name);
             }
         }
 
-        [ConditionalFact(nameof(IsActiveDirectoryServer))]
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
         public void TestCurrentUserUsingSearchFilter()
         {
             using (PrincipalContext context = DomainContext)
             using (UserPrincipal p = FindUserUsingFilter(LdapConfiguration.Configuration.UserNameWithNoDomain, context))
             {
                 Assert.NotNull(p);
-                Assert.Equal(LdapConfiguration.Configuration.UserNameWithNoDomain, p.Name);
+                Assert.Equal(LdapConfiguration.Configuration.UserNameWithNoDomain, p.SamAccountName);
             }
         }
 
-        [ConditionalFact(nameof(IsActiveDirectoryServer))]
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
         public void TestGuestsGroup()
         {
             using (PrincipalContext context = DomainContext)
@@ -61,7 +168,7 @@ namespace System.DirectoryServices.AccountManagement.Tests
             }
         }
 
-        [ConditionalFact(nameof(IsActiveDirectoryServer))]
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
         public void TestAddingUser()
         {
             UserData u1 = UserData.GenerateUserData("CoreFxUser1");
@@ -100,7 +207,7 @@ namespace System.DirectoryServices.AccountManagement.Tests
             }
         }
 
-        [ConditionalFact(nameof(IsActiveDirectoryServer))]
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
         public void TestAddingGroup()
         {
             GroupData gd1 = GroupData.GenerateGroupData("CoreFXGroup1");
@@ -139,7 +246,7 @@ namespace System.DirectoryServices.AccountManagement.Tests
             }
         }
 
-        [ConditionalFact(nameof(IsActiveDirectoryServer))]
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
         public void TestAddingUserToAGroup()
         {
             UserData u1 = UserData.GenerateUserData("CoreFxUser4");
@@ -187,7 +294,7 @@ namespace System.DirectoryServices.AccountManagement.Tests
             }
         }
 
-        [ConditionalFact(nameof(IsActiveDirectoryServer))]
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
         public void TestDeleteUserAndGroup()
         {
             UserData u1 = UserData.GenerateUserData("CoreFxUser5");
@@ -229,7 +336,7 @@ namespace System.DirectoryServices.AccountManagement.Tests
             }
         }
 
-        [ConditionalFact(nameof(IsActiveDirectoryServer))]
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
         public void TestNegativeCases()
         {
             UserData u1 = UserData.GenerateUserData("CoreFxUser6");
@@ -278,7 +385,28 @@ namespace System.DirectoryServices.AccountManagement.Tests
             }
         }
 
-        [ConditionalFact(nameof(IsActiveDirectoryServer))]
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
+        public void TestInvalidSaves()
+        {
+            UserData u1 = UserData.GenerateUserData("CoreFxUser9");
+
+            DeleteUser(u1.Name);
+
+            try
+            {
+                using var context = DomainContext;
+                using var user = new UserPrincipal(context, u1.Name, u1.Password, true);
+                
+                Assert.Throws<InvalidOperationException>(() => user.Save(null));
+                Assert.Throws<InvalidOperationException>(() => user.Save(new PrincipalContext(ContextType.Machine)));
+            }
+            finally
+            {
+                DeleteUser(u1.Name);
+            }
+        }
+
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
         public void TestComputerContext()
         {
             using (PrincipalContext context = DomainContext)
@@ -306,7 +434,14 @@ namespace System.DirectoryServices.AccountManagement.Tests
             }
         }
 
-        [ConditionalFact(nameof(IsActiveDirectoryServer))]
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
+        public void TestComputerNegativeCases()
+        {
+            using var context = DomainContext;
+
+        }
+
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
         public void TestUpdateUserAndGroupData()
         {
             UserData u1 = UserData.GenerateUserData("CoreFxUser7");
@@ -325,6 +460,7 @@ namespace System.DirectoryServices.AccountManagement.Tests
                     using (GroupPrincipal gp = FindGroup(g1.Name, context)) { Assert.Equal(group.DisplayName, gp.DisplayName); }
 
                     user.DisplayName = "Updated CoreFx Test Child User 4";
+                    
                     user.Save();
                     group.DisplayName = "Updated CoreFX Test Group Container 4";
                     group.Save();
@@ -340,7 +476,7 @@ namespace System.DirectoryServices.AccountManagement.Tests
             }
         }
 
-        [ConditionalFact(nameof(IsActiveDirectoryServer))]
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
         public void TestCredentials()
         {
             UserData u1 = UserData.GenerateUserData("CoreFxUser8");
@@ -362,6 +498,91 @@ namespace System.DirectoryServices.AccountManagement.Tests
             finally
             {
                 DeleteUser(u1.Name);
+            }
+        }
+
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
+        public void TestCustomUserAttributes()
+        {
+            var userData = CustomUserData.GenerateUserData("CustomCoreFxUser1");
+
+            DeleteUser(userData.Name);
+
+            try
+            {
+                using var context = DomainContext;
+                using (var principal = CreateCustomUser(context, userData))
+                {
+                    Assert.NotNull(principal);
+                    ValidateRecentAddedUser(context, userData);
+                    ValidateUserUsingPrincipal(context, principal);
+
+                    using var foundPrincipal = FindCustomUser(userData.Name, context);
+                    Assert.NotNull(foundPrincipal);
+
+                    Assert.Equal(userData.PostalCode, foundPrincipal.PostalCode);
+                    Assert.Equal(principal.PostalCode, foundPrincipal.PostalCode);
+
+                    Assert.Equal(userData.PostalAddress, foundPrincipal.PostalAddress);
+                    Assert.Equal(principal.PostalAddress, foundPrincipal.PostalAddress);
+                }
+            }
+            finally
+            {
+                DeleteUser(userData.Name);
+            }
+        }
+
+        [ConditionalFact(typeof(AccountManagementTests), nameof(IsActiveDirectoryServer))]
+        public void TestMultiValueCustomAttributes()
+        {
+            var userData = CustomUserData.GenerateUserData("CustomCoreFxUser2");
+            userData.PostalAddress.Add("Second address");
+
+            DeleteUser(userData.Name);
+
+            // Check whether directory-data is equivalent to expected data
+            void CheckAddressWithDirectory(PrincipalContext context, List<string> address)
+            {
+                using var foundPrincipal = FindCustomUser(userData.Name, context);
+                Assert.NotNull(foundPrincipal);
+                Assert.Equal(address.ToHashSet(), foundPrincipal.PostalAddress.ToHashSet());
+            };
+
+            // Helper to update list
+            void UpdateAddressList(CustomUserPrincipal principal, Action<List<string>> update)
+            {
+                var localCopy = principal.PostalAddress;
+                update(localCopy);
+                principal.PostalAddress = localCopy;
+                principal.Save();
+            }
+
+            try
+            {
+                // Initial setup
+                using var context = DomainContext;
+                using var principal = CreateCustomUser(context, userData);
+                Assert.NotNull(principal);
+                Assert.Equal(userData.PostalAddress, principal.PostalAddress);
+
+                CheckAddressWithDirectory(context, principal.PostalAddress);
+
+                // Add address
+                UpdateAddressList(principal, addresses => addresses.Add("Third address"));
+                CheckAddressWithDirectory(context, principal.PostalAddress);
+
+                // Remove address
+                UpdateAddressList(principal, addresses => addresses.Remove("Second address"));
+                CheckAddressWithDirectory(context, principal.PostalAddress);
+
+                // Remove address so we have one remaining
+                UpdateAddressList(principal, addresses => addresses.Remove("Third address"));
+                CheckAddressWithDirectory(context, principal.PostalAddress);
+            }
+            finally
+            {
+                DeleteUser(userData.Name);
             }
         }
 
@@ -440,6 +661,20 @@ namespace System.DirectoryServices.AccountManagement.Tests
             return user;
         }
 
+        private CustomUserPrincipal CreateCustomUser(PrincipalContext context, CustomUserData userData)
+        {
+            CustomUserPrincipal user = new CustomUserPrincipal(context, userData.Name, userData.Password, true);
+
+            // assign some properties to the custom user principal
+            user.GivenName = userData.FirstName;
+            user.Surname = userData.LastName;
+            user.DisplayName = userData.DisplayName;
+            user.PostalCode = userData.PostalCode;
+            user.PostalAddress = userData.PostalAddress;
+            user.Save();
+            return user;
+        }
+
         private GroupPrincipal CreateGroup(PrincipalContext context, GroupData groupData)
         {
             GroupPrincipal group = new GroupPrincipal(context, groupData.Name);
@@ -490,7 +725,12 @@ namespace System.DirectoryServices.AccountManagement.Tests
 
         private UserPrincipal FindUser(string userName, PrincipalContext context)
         {
-            return UserPrincipal.FindByIdentity(context, IdentityType.Name, userName);
+            return UserPrincipal.FindByIdentity(context, IdentityType.SamAccountName, userName);
+        }
+
+        private CustomUserPrincipal FindCustomUser(string userName, PrincipalContext context)
+        {
+            return CustomUserPrincipal.FindByIdentity(context, IdentityType.SamAccountName, userName);
         }
 
         private UserPrincipal FindUserUsingFilter(string userName, PrincipalContext context)
@@ -528,6 +768,23 @@ namespace System.DirectoryServices.AccountManagement.Tests
         internal string DisplayName { get; set; }
     }
 
+    internal class CustomUserData : UserData
+    {
+        internal static new CustomUserData GenerateUserData(string name) => new CustomUserData
+        {
+            Name = name,
+            Password = Guid.NewGuid().ToString() + "#1aZ",
+            FirstName = "First " + name,
+            LastName = "Last " + name,
+            DisplayName = "Display " + name,
+            PostalAddress = new List<string> { "Postal Address " + name },
+            PostalCode = "Code " + name
+        };
+
+        internal string PostalCode { get; set; }
+        internal List<string> PostalAddress { get; set; }
+    }
+
     internal class GroupData
     {
         internal static GroupData GenerateGroupData(string name)
@@ -545,28 +802,41 @@ namespace System.DirectoryServices.AccountManagement.Tests
     }
 
     [DirectoryObjectClass("user")]
+    [DirectoryRdnPrefix("CN")]
     public class CustomUserPrincipal : UserPrincipal
     {
         private CustomFilter _customFilter;
 
         public CustomUserPrincipal(PrincipalContext context) : base(context) { }
+        public CustomUserPrincipal(PrincipalContext context, string samAccountName, string password, bool enabled)
+            : base(context, samAccountName, password, enabled) { }
 
         public void SetUserNameFilter(string name)
         {
             ((CustomFilter) AdvancedSearchFilter).SetFilter(name);
         }
 
-        public override AdvancedFilters AdvancedSearchFilter
-        {
-            get
-            {
-                if (_customFilter == null)
-                {
-                    _customFilter = new CustomFilter(this);
-                }
+        public override AdvancedFilters AdvancedSearchFilter => _customFilter ??= new CustomFilter(this);
 
-                return _customFilter;
-            }
+        // Custom properties
+        [DirectoryProperty("postalCode")]
+        public string PostalCode
+        {
+            get => ExtensionGet("postalCode").FirstOrDefault() as string;
+            set => ExtensionSet("postalCode", value);
+        }
+
+        [DirectoryProperty("postalAddress")]
+        public List<string> PostalAddress
+        {
+            get => ExtensionGet("postalAddress").OfType<string>().ToList();
+            set => ExtensionSet("postalAddress", value == null || value?.Count == 0 ? null : value.ToArray());
+        }
+
+        // Method overrides
+        public new static CustomUserPrincipal FindByIdentity(PrincipalContext context, IdentityType identityType, string identityValue)
+        {
+            return FindByIdentityWithType(context, typeof(CustomUserPrincipal), identityType, identityValue) as CustomUserPrincipal;
         }
     }
 
@@ -576,7 +846,7 @@ namespace System.DirectoryServices.AccountManagement.Tests
 
         public void SetFilter(string userName)
         {
-            this.AdvancedFilterSet("cn", userName, typeof(string), MatchType.Equals);
+            this.AdvancedFilterSet("samAccountName", userName, typeof(string), MatchType.Equals);
         }
     }
 }

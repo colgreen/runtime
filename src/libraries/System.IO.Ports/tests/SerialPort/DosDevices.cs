@@ -3,6 +3,7 @@
 
 using System.Collections;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 
 namespace System.IO.Ports.Tests
@@ -118,27 +119,41 @@ namespace System.IO.Ports.Tests
         {
             char[] buffer = new char[1024];
 
-            dataSize = QueryDosDevice(name, buffer, buffer.Length);
+            // SAFETY: To be audited
+            unsafe
+            {
+                dataSize = QueryDosDevice(name, buffer, buffer.Length);
+            }
             while (dataSize <= 0)
             {
                 int lastError = Marshal.GetLastWin32Error();
                 if (lastError == ERROR_INSUFFICIENT_BUFFER || lastError == ERROR_MORE_DATA)
                 {
                     buffer = new char[buffer.Length * 2];
-                    dataSize = QueryDosDevice(null, buffer, buffer.Length);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        dataSize = QueryDosDevice(null, buffer, buffer.Length);
+                    }
+                }
+                else if (lastError == ERROR_ACCESS_DENIED) // Access denied eg for "MSSECFLTSYS" - just skip
+                {
+                    dataSize = 0;
+                    break;
                 }
                 else
                 {
-                    throw new Exception("Unknown Win32 Error: " + lastError);
+                    throw new Exception($"Error {lastError} calling QueryDosDevice for '{name}' with buffer size {buffer.Length}. {new Win32Exception((int)lastError).Message}");
                 }
             }
             return buffer;
         }
 
+        public const int ERROR_ACCESS_DENIED = 5;
         public const int ERROR_INSUFFICIENT_BUFFER = 122;
         public const int ERROR_MORE_DATA = 234;
 
         [DllImport("Kernel32.dll", SetLastError = true, EntryPoint = "QueryDosDeviceW", CharSet = CharSet.Unicode)]
-        private static extern int QueryDosDevice(string lpDeviceName, char[] lpTargetPath, int ucchMax);
+        private static extern unsafe int QueryDosDevice(string lpDeviceName, char[] lpTargetPath, int ucchMax);
     }
 }

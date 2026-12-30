@@ -24,6 +24,7 @@ namespace System.Reflection.Emit.Tests
         {
             TypeBuilder type = Helpers.DynamicType(attributes);
             Type createdType = type.CreateType();
+            Assert.NotNull(createdType);
             Assert.Equal(type.Name, createdType.Name);
 
             TypeInfo typeInfo = type.CreateTypeInfo();
@@ -36,10 +37,8 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Theory]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         [InlineData(TypeAttributes.ClassSemanticsMask)]
         [InlineData(TypeAttributes.HasSecurity)]
-        [InlineData(TypeAttributes.LayoutMask)]
         [InlineData(TypeAttributes.NestedAssembly)]
         [InlineData(TypeAttributes.NestedFamANDAssem)]
         [InlineData(TypeAttributes.NestedFamily)]
@@ -65,7 +64,7 @@ namespace System.Reflection.Emit.Tests
                 return; // All others should fail with this exception
             }
 
-            Assert.True(false, "Type creation should have failed.");
+            Assert.Fail("Type creation should have failed.");
         }
 
         [Fact]
@@ -75,6 +74,7 @@ namespace System.Reflection.Emit.Tests
             type.DefineNestedType("NestedType");
 
             Type createdType = type.CreateType();
+            Assert.NotNull(createdType);
             Assert.Equal(type.Name, createdType.Name);
         }
 
@@ -85,6 +85,7 @@ namespace System.Reflection.Emit.Tests
             type.DefineGenericParameters("T");
 
             Type createdType = type.CreateType();
+            Assert.NotNull(createdType);
             Assert.Equal(type.Name, createdType.Name);
         }
     }

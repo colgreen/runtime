@@ -5,38 +5,46 @@
 //
 
 //
-// FCall's for the DependentHandle class
-//
-// Handle functions require cooperative mode, making these fcalls poor candidates for QCall conversion.
+// FCalls and QCalls for the DependentHandle class
 //
 
 
 #include "common.h"
 #include "comdependenthandle.h"
 
-FCIMPL2(OBJECTHANDLE, DependentHandle::InternalInitialize, Object *_target, Object *_dependent)
+FCIMPL2(OBJECTHANDLE, DependentHandle_TryAlloc, Object *target, Object *dependent)
 {
     FCALL_CONTRACT;
 
-    OBJECTREF target(_target);
-    OBJECTREF dependent(_dependent);
-    OBJECTHANDLE result = NULL;
+#ifdef PROFILING_SUPPORTED
+    // Use slow path if profiler is tracking GC
+    if (CORProfilerTrackGC())
+        return NULL;
+#endif // PROFILING_SUPPORTED
 
-    HELPER_METHOD_FRAME_BEGIN_RET_NOPOLL();
-
-    // Create the handle.
-    result = GetAppDomain()->CreateDependentHandle(target, dependent);
-
-    HELPER_METHOD_FRAME_END_POLL();
-
-    return result;
+    return GetAppDomain()->GetHandleStore()->CreateDependentHandle(target, dependent);
 }
 FCIMPLEND
 
-FCIMPL1(Object*, DependentHandle::InternalGetTarget, OBJECTHANDLE handle)
+extern "C" OBJECTHANDLE QCALLTYPE DependentHandle_AllocWithGCTransition(QCall::ObjectHandleOnStack target, QCall::ObjectHandleOnStack dependent, QCallExceptionStatus* qcallError)
+{
+    QCALL_CONTRACT;
+
+    OBJECTHANDLE result = NULL;
+
+    BEGIN_QCALL;
+
+    GCX_COOP();
+    result = GetAppDomain()->CreateDependentHandle(target.Get(), dependent.Get());
+
+    END_QCALL;
+
+    return result;
+}
+
+FCIMPL1(Object*, DependentHandle_GetTargetWithDebugValidation, OBJECTHANDLE handle)
 {
     FCALL_CONTRACT;
-    FCUnique(0x54);
 
     _ASSERTE(handle != NULL);
 
@@ -44,7 +52,7 @@ FCIMPL1(Object*, DependentHandle::InternalGetTarget, OBJECTHANDLE handle)
 }
 FCIMPLEND
 
-FCIMPL1(Object*, DependentHandle::InternalGetDependent, OBJECTHANDLE handle)
+FCIMPL1(Object*, DependentHandle_GetDependent, OBJECTHANDLE handle)
 {
     FCALL_CONTRACT;
 
@@ -59,7 +67,7 @@ FCIMPL1(Object*, DependentHandle::InternalGetDependent, OBJECTHANDLE handle)
 }
 FCIMPLEND
 
-FCIMPL2(Object*, DependentHandle::InternalGetTargetAndDependent, OBJECTHANDLE handle, Object **outDependent)
+FCIMPL2(Object*, DependentHandle_GetTargetAndDependent, OBJECTHANDLE handle, Object **outDependent)
 {
     FCALL_CONTRACT;
 
@@ -75,7 +83,7 @@ FCIMPL2(Object*, DependentHandle::InternalGetTargetAndDependent, OBJECTHANDLE ha
 }
 FCIMPLEND
 
-FCIMPL1(VOID, DependentHandle::InternalSetTargetToNull, OBJECTHANDLE handle)
+FCIMPL1(VOID, DependentHandle_SetTargetToNull, OBJECTHANDLE handle)
 {
     FCALL_CONTRACT;
 
@@ -86,7 +94,7 @@ FCIMPL1(VOID, DependentHandle::InternalSetTargetToNull, OBJECTHANDLE handle)
 }
 FCIMPLEND
 
-FCIMPL2(VOID, DependentHandle::InternalSetDependent, OBJECTHANDLE handle, Object *_dependent)
+FCIMPL2(VOID, DependentHandle_SetDependent, OBJECTHANDLE handle, Object *_dependent)
 {
     FCALL_CONTRACT;
 
@@ -97,16 +105,33 @@ FCIMPL2(VOID, DependentHandle::InternalSetDependent, OBJECTHANDLE handle, Object
 }
 FCIMPLEND
 
-FCIMPL1(VOID, DependentHandle::InternalFree, OBJECTHANDLE handle)
+FCIMPL1(FC_BOOL_RET, DependentHandle_TryFree, OBJECTHANDLE handle)
 {
     FCALL_CONTRACT;
 
     _ASSERTE(handle != NULL);
 
-    HELPER_METHOD_FRAME_BEGIN_0();
+#ifdef PROFILING_SUPPORTED
+    // Use slow path if profiler is tracking GC
+    if (CORProfilerTrackGC())
+        FC_RETURN_BOOL(false);
+#endif // PROFILING_SUPPORTED
 
     DestroyDependentHandle(handle);
-
-    HELPER_METHOD_FRAME_END();
+    FC_RETURN_BOOL(true);
 }
 FCIMPLEND
+
+extern "C" void QCALLTYPE DependentHandle_FreeWithGCTransition(OBJECTHANDLE handle, QCallExceptionStatus* qcallError)
+{
+    QCALL_CONTRACT;
+
+    _ASSERTE(handle != NULL);
+
+    BEGIN_QCALL;
+
+    GCX_COOP();
+    DestroyDependentHandle(handle);
+
+    END_QCALL;
+}

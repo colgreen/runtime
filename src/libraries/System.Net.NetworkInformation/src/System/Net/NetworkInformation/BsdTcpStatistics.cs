@@ -20,9 +20,13 @@ namespace System.Net.NetworkInformation
         public BsdTcpStatistics()
         {
             Interop.Sys.TcpGlobalStatistics statistics;
-            if (Interop.Sys.GetTcpGlobalStatistics(out statistics) != 0)
+            // SAFETY: To be audited
+            unsafe
             {
-                throw new NetworkInformationException(SR.net_PInvokeError);
+                if (Interop.Sys.GetTcpGlobalStatistics(&statistics) != 0)
+                {
+                    throw new NetworkInformationException(SR.net_PInvokeError);
+                }
             }
 
             _connectionsAccepted = (long)statistics.ConnectionsAccepted;

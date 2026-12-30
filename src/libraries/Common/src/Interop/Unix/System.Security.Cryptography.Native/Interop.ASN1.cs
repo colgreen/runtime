@@ -4,7 +4,9 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
 using System.Security.Cryptography;
+using System.Text;
 
 using Microsoft.Win32.SafeHandles;
 
@@ -12,17 +14,22 @@ internal static partial class Interop
 {
     internal static partial class Crypto
     {
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_ObjTxt2Obj", CharSet = CharSet.Ansi)]
-        internal static extern SafeAsn1ObjectHandle ObjTxt2Obj(string s);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_ObjTxt2Obj", StringMarshalling = StringMarshalling.Utf8)]
+        internal static unsafe partial SafeAsn1ObjectHandle ObjTxt2Obj(string s);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_ObjObj2Txt")]
-        private static extern unsafe int ObjObj2Txt(byte* buf, int buf_len, IntPtr a);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_ObjObj2Txt")]
+        private static unsafe partial int ObjObj2Txt(byte* buf, int buf_len, IntPtr a);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_GetObjectDefinitionByName", CharSet = CharSet.Ansi)]
-        private static extern IntPtr CryptoNative_GetObjectDefinitionByName(string friendlyName);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_GetObjectDefinitionByName", StringMarshalling = StringMarshalling.Utf8)]
+        private static unsafe partial IntPtr CryptoNative_GetObjectDefinitionByName(string friendlyName);
         internal static IntPtr GetObjectDefinitionByName(string friendlyName)
         {
-            IntPtr ret = CryptoNative_GetObjectDefinitionByName(friendlyName);
+            IntPtr ret;
+            // SAFETY: To be audited
+            unsafe
+            {
+                ret = CryptoNative_GetObjectDefinitionByName(friendlyName);
+            }
             if (ret == IntPtr.Zero)
             {
                 ErrClearError();
@@ -32,32 +39,23 @@ internal static partial class Interop
         }
 
         // Returns shared pointers, should not be tracked as a SafeHandle.
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_ObjNid2Obj")]
-        internal static extern IntPtr ObjNid2Obj(int nid);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_ObjNid2Obj")]
+        internal static unsafe partial IntPtr ObjNid2Obj(int nid);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_Asn1ObjectFree")]
-        internal static extern void Asn1ObjectFree(IntPtr o);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_Asn1ObjectFree")]
+        internal static unsafe partial void Asn1ObjectFree(IntPtr o);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_DecodeAsn1BitString")]
-        internal static extern SafeAsn1BitStringHandle DecodeAsn1BitString(byte[] buf, int len);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_Asn1OctetStringNew")]
+        internal static unsafe partial SafeAsn1OctetStringHandle Asn1OctetStringNew();
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_Asn1BitStringFree")]
-        internal static extern void Asn1BitStringFree(IntPtr o);
-
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_Asn1OctetStringNew")]
-        internal static extern SafeAsn1OctetStringHandle Asn1OctetStringNew();
-
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_Asn1OctetStringSet")]
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_Asn1OctetStringSet")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        internal static extern bool Asn1OctetStringSet(SafeAsn1OctetStringHandle o, byte[] d, int len);
+        internal static unsafe partial bool Asn1OctetStringSet(SafeAsn1OctetStringHandle o, byte[] d, int len);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_Asn1OctetStringFree")]
-        internal static extern void Asn1OctetStringFree(IntPtr o);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_Asn1OctetStringFree")]
+        internal static unsafe partial void Asn1OctetStringFree(IntPtr o);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_Asn1StringFree")]
-        internal static extern void Asn1StringFree(IntPtr o);
-
-        internal static unsafe string GetOidValue(IntPtr asn1ObjectPtr)
+        internal static string GetOidValue(IntPtr asn1ObjectPtr)
         {
             // OBJ_obj2txt returns the number of bytes that should have been in the answer, but it does not accept
             // a NULL buffer.  The documentation says "A buffer length of 80 should be more than enough to handle
@@ -65,7 +63,12 @@ internal static partial class Interop
             const int StackCapacity = 80;
             byte* bufStack = stackalloc byte[StackCapacity];
 
-            int bytesNeeded = ObjObj2Txt(bufStack, StackCapacity, asn1ObjectPtr);
+            int bytesNeeded;
+            // SAFETY: To be audited
+            unsafe
+            {
+                bytesNeeded = ObjObj2Txt(bufStack, StackCapacity, asn1ObjectPtr);
+            }
 
             if (bytesNeeded < 0)
             {
@@ -76,7 +79,11 @@ internal static partial class Interop
 
             if (bytesNeeded < StackCapacity)
             {
-                return Marshal.PtrToStringAnsi((IntPtr)bufStack, bytesNeeded);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return Encoding.UTF8.GetString(bufStack, bytesNeeded);
+                }
             }
 
             // bytesNeeded does not count the \0 which will be written on the end (based on OpenSSL 1.0.1f),
@@ -85,7 +92,11 @@ internal static partial class Interop
             byte[] bufHeap = new byte[bytesNeeded + 1];
             fixed (byte* buf = &bufHeap[0])
             {
-                bytesNeeded = ObjObj2Txt(buf, bufHeap.Length, asn1ObjectPtr);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    bytesNeeded = ObjObj2Txt(buf, bufHeap.Length, asn1ObjectPtr);
+                }
 
                 if (bytesNeeded < 0)
                 {
@@ -102,7 +113,11 @@ internal static partial class Interop
                     throw new CryptographicException();
                 }
 
-                return Marshal.PtrToStringAnsi((IntPtr)buf, bytesNeeded);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return Encoding.UTF8.GetString(buf, bytesNeeded);
+                }
             }
         }
     }

@@ -1,18 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-/*============================================================
-**
-**
-**
-**
-**
-** Purpose: A collection of quick methods for comparing
-**          resource keys (strings)
-**
-**
-===========================================================*/
-
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -20,6 +8,9 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace System.Resources
 {
+    /// <summary>
+    /// A collection of quick methods for comparing resource keys (strings).
+    /// </summary>
     internal sealed class FastResourceComparer : IComparer, IEqualityComparer, IComparer<string?>, IEqualityComparer<string?>
     {
         internal static readonly FastResourceComparer Default = new FastResourceComparer();
@@ -28,15 +19,15 @@ namespace System.Resources
         public int GetHashCode(object key)
         {
             string s = (string)key;
-            return FastResourceComparer.HashFunction(s);
+            return HashFunction(s);
         }
 
         public int GetHashCode([DisallowNull] string? key)
         {
-            return FastResourceComparer.HashFunction(key!);
+            return HashFunction(key);
         }
 
-        // This hash function MUST be publically documented with the resource
+        // This hash function MUST be publicly documented with the resource
         // file format, AND we may NEVER change this hash function's return
         // value (without changing the file format).
         internal static int HashFunction(string key)
@@ -79,7 +70,7 @@ namespace System.Resources
 
         // Input is one string to compare with, and a byte[] containing chars in
         // little endian unicode.  Pass in the number of valid chars.
-        public static unsafe int CompareOrdinal(string a, byte[] bytes, int bCharLength)
+        public static int CompareOrdinal(string a, byte[] bytes, int bCharLength)
         {
             Debug.Assert(a != null && bytes != null, "FastResourceComparer::CompareOrdinal must have non-null params");
             Debug.Assert(bCharLength * 2 <= bytes.Length, "FastResourceComparer::CompareOrdinal - numChars is too big!");
@@ -99,7 +90,12 @@ namespace System.Resources
                 while (i < numChars && r == 0)
                 {
                     // little endian format
-                    int b = pChar[0] | pChar[1] << 8;
+                    int b;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        b = pChar[0] | pChar[1] << 8;
+                    }
                     r = a[i++] - b;
                     pChar += sizeof(char);
                 }
@@ -130,7 +126,12 @@ namespace System.Resources
             while (i < numChars && r == 0)
             {
                 // Must compare character by character, not byte by byte.
-                char aCh = (char)(*a++ | (*a++ << 8));
+                char aCh;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    aCh = (char)(*a++ | (*a++ << 8));
+                }
                 r = aCh - b[i++];
             }
             if (r != 0) return r;

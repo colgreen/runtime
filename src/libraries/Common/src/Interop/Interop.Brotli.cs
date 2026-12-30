@@ -2,49 +2,55 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
-using System.Runtime.InteropServices;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 internal static partial class Interop
 {
-    internal static class Brotli
+    internal static partial class Brotli
     {
-        [DllImport(Libraries.CompressionNative)]
-        internal static extern SafeBrotliDecoderHandle BrotliDecoderCreateInstance(IntPtr allocFunc, IntPtr freeFunc, IntPtr opaque);
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial SafeBrotliDecoderHandle BrotliDecoderCreateInstance(IntPtr allocFunc, IntPtr freeFunc, IntPtr opaque);
 
-        [DllImport(Libraries.CompressionNative)]
-        internal static extern unsafe int BrotliDecoderDecompressStream(
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial BOOL BrotliDecoderSetParameter(SafeBrotliDecoderHandle state, BrotliDecoderParameter parameter, uint value);
+
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial int BrotliDecoderDecompressStream(
             SafeBrotliDecoderHandle state, ref nuint availableIn, byte** nextIn,
             ref nuint availableOut, byte** nextOut, out nuint totalOut);
 
-        [DllImport(Libraries.CompressionNative)]
-        internal static extern unsafe BOOL BrotliDecoderDecompress(nuint availableInput, byte* inBytes, nuint* availableOutput, byte* outBytes);
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial BOOL BrotliDecoderDecompress(nuint availableInput, byte* inBytes, nuint* availableOutput, byte* outBytes);
 
-        [DllImport(Libraries.CompressionNative)]
-        internal static extern void BrotliDecoderDestroyInstance(IntPtr state);
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial void BrotliDecoderDestroyInstance(IntPtr state);
 
-        [DllImport(Libraries.CompressionNative)]
-        internal static extern BOOL BrotliDecoderIsFinished(SafeBrotliDecoderHandle state);
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial BOOL BrotliDecoderIsFinished(SafeBrotliDecoderHandle state);
 
-        [DllImport(Libraries.CompressionNative)]
-        internal static extern SafeBrotliEncoderHandle BrotliEncoderCreateInstance(IntPtr allocFunc, IntPtr freeFunc, IntPtr opaque);
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial SafeBrotliEncoderHandle BrotliEncoderCreateInstance(IntPtr allocFunc, IntPtr freeFunc, IntPtr opaque);
 
-        [DllImport(Libraries.CompressionNative)]
-        internal static extern BOOL BrotliEncoderSetParameter(SafeBrotliEncoderHandle state, BrotliEncoderParameter parameter, uint value);
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial BOOL BrotliEncoderSetParameter(SafeBrotliEncoderHandle state, BrotliEncoderParameter parameter, uint value);
 
-        [DllImport(Libraries.CompressionNative)]
-        internal static extern unsafe BOOL BrotliEncoderCompressStream(
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial BOOL BrotliEncoderCompressStream(
             SafeBrotliEncoderHandle state, BrotliEncoderOperation op, ref nuint availableIn,
             byte** nextIn, ref nuint availableOut, byte** nextOut, out nuint totalOut);
 
-        [DllImport(Libraries.CompressionNative)]
-        internal static extern BOOL BrotliEncoderHasMoreOutput(SafeBrotliEncoderHandle state);
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial BOOL BrotliEncoderHasMoreOutput(SafeBrotliEncoderHandle state);
 
-        [DllImport(Libraries.CompressionNative)]
-        internal static extern void BrotliEncoderDestroyInstance(IntPtr state);
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial nuint BrotliEncoderMaxCompressedSize(nuint inputSize);
 
-        [DllImport(Libraries.CompressionNative)]
-        internal static extern unsafe BOOL BrotliEncoderCompress(int quality, int window, int v, nuint availableInput, byte* inBytes, nuint* availableOutput, byte* outBytes);
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial void BrotliEncoderDestroyInstance(IntPtr state);
+
+        [LibraryImport(Libraries.CompressionNative)]
+        internal static unsafe partial BOOL BrotliEncoderCompress(int quality, int window, int v, nuint availableInput, byte* inBytes, nuint* availableOutput, byte* outBytes);
     }
 }

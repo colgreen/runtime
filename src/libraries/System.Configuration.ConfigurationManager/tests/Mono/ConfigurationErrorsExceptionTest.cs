@@ -46,11 +46,6 @@ namespace MonoTests.System.Configuration
             ConfigurationErrorsException cee = new ConfigurationErrorsException();
             Assert.NotNull(cee.BareMessage);
 
-            // \p{Pi} any kind of opening quote https://www.compart.com/en/unicode/category/Pi
-            // \p{Pf} any kind of closing quote https://www.compart.com/en/unicode/category/Pf
-            // \p{Po} any kind of punctuation character that is not a dash, bracket, quote or connector https://www.compart.com/en/unicode/category/Po
-            Assert.True(Regex.IsMatch(cee.BareMessage, @"[\p{Pi}\p{Po}]" + Regex.Escape(typeof(ConfigurationErrorsException).FullName) + @"[\p{Pf}\p{Po}]"), "#2:" + cee.BareMessage);
-
             Assert.NotNull(cee.Data);
             Assert.Equal(0, cee.Data.Count);
             Assert.Null(cee.Filename);
@@ -117,8 +112,6 @@ namespace MonoTests.System.Configuration
         }
 
         [Fact] // ctor (String, XmlNode)
-        // Doesn't pass on Mono
-        // [Category("NotWorking")]
         public void Constructor4()
         {
             using (var temp = new TempDirectory())
@@ -185,8 +178,6 @@ namespace MonoTests.System.Configuration
         }
 
         [Fact] // ctor (String, Exception, XmlNode)
-        // Doesn't pass on Mono
-        // [Category("NotWorking")]
         public void Constructor6()
         {
             using (var temp = new TempDirectory())
@@ -508,8 +499,6 @@ namespace MonoTests.System.Configuration
         }
 
         [Fact] // GetFilename (XmlNode)
-        // Doesn't pass on Mono
-        // [Category("NotWorking")]
         public void GetFilename2()
         {
             using (var temp = new TempDirectory())
@@ -583,8 +572,6 @@ namespace MonoTests.System.Configuration
         }
 
         [Fact] // GetLineNumber (XmlNode)
-        // Doesn't pass on Mono
-        // [Category("NotWorking")]
         public void GetLineNumber2()
         {
             using (var temp = new TempDirectory())

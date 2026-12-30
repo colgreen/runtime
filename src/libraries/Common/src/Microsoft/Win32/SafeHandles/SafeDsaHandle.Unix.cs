@@ -3,8 +3,8 @@
 
 using System;
 using System.Diagnostics;
-using System.Security;
 using System.Runtime.InteropServices;
+using System.Security;
 
 namespace Microsoft.Win32.SafeHandles
 {
@@ -17,7 +17,11 @@ namespace Microsoft.Win32.SafeHandles
 
         protected override bool ReleaseHandle()
         {
-            Interop.Crypto.DsaDestroy(handle);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.Crypto.DsaDestroy(handle);
+            }
             SetHandle(IntPtr.Zero);
             return true;
         }
@@ -35,9 +39,15 @@ namespace Microsoft.Win32.SafeHandles
             // that we don't lose a tracked reference in low-memory situations.
             SafeDsaHandle safeHandle = new SafeDsaHandle();
 
-            if (!Interop.Crypto.DsaUpRef(handle))
+            // SAFETY: To be audited
+            unsafe
             {
-                throw Interop.Crypto.CreateOpenSslCryptographicException();
+                if (!Interop.Crypto.DsaUpRef(handle))
+                {
+                    Exception e = Interop.Crypto.CreateOpenSslCryptographicException();
+                    safeHandle.Dispose();
+                    throw e;
+                }
             }
 
             safeHandle.SetHandle(handle);

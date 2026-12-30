@@ -13,12 +13,11 @@ namespace Microsoft.Win32.SafeHandles
 
         protected override bool ReleaseHandle()
         {
-            return Interop.Kernel32.CloseHandle(handle);
-        }
-
-        internal void SetHandle(IntPtr descriptor, bool ownsHandle = true)
-        {
-            base.SetHandle(descriptor);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return Interop.Kernel32.CloseHandle(handle);
+            }
         }
     }
 }

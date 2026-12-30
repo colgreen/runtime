@@ -1,18 +1,19 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.IO;
-using System.Text;
 using System.Diagnostics;
 using System.Globalization;
-using System.Xml.Schema;
+using System.IO;
+using System.Text;
 using System.Threading.Tasks;
+using System.Xml.Schema;
 
 namespace System.Xml
 {
-    // Represents a reader that provides fast, non-cached forward only stream access to XML data.
-    [DebuggerDisplay("{DebuggerDisplayProxy}")]
+#pragma warning disable PLATDOC002 // Async partial uses established TypeNameAsync.cs naming convention
+    [DebuggerDisplay($"{{{nameof(DebuggerDisplayProxy)}}}")]
     public abstract partial class XmlReader : IDisposable
+#pragma warning restore PLATDOC002
     {
         public virtual Task<string> GetValueAsync()
         {
@@ -117,11 +118,7 @@ namespace System.Xml
         // Skips to the end tag of the current element.
         public virtual Task SkipAsync()
         {
-            if (ReadState != ReadState.Interactive)
-            {
-                return Task.CompletedTask;
-            }
-            return SkipSubtreeAsync();
+            return ReadState != ReadState.Interactive ? Task.CompletedTask : SkipSubtreeAsync();
         }
 
         // Returns decoded bytes of the current base64 text content. Call this methods until it returns 0 to get all the data.
@@ -136,13 +133,13 @@ namespace System.Xml
             throw new NotSupportedException(SR.Format(SR.Xml_ReadBinaryContentNotSupported, "ReadElementContentAsBase64"));
         }
 
-        // Returns decoded bytes of the current binhex text content. Call this methods until it returns 0 to get all the data.
+        // Returns decoded bytes of the current bin hex text content. Call this methods until it returns 0 to get all the data.
         public virtual Task<int> ReadContentAsBinHexAsync(byte[] buffer, int index, int count)
         {
             throw new NotSupportedException(SR.Format(SR.Xml_ReadBinaryContentNotSupported, "ReadContentAsBinHex"));
         }
 
-        // Returns decoded bytes of the current binhex element content. Call this methods until it returns 0 to get all the data.
+        // Returns decoded bytes of the current bin hex element content. Call this methods until it returns 0 to get all the data.
         public virtual Task<int> ReadElementContentAsBinHexAsync(byte[] buffer, int index, int count)
         {
             throw new NotSupportedException(SR.Format(SR.Xml_ReadBinaryContentNotSupported, "ReadElementContentAsBinHex"));
@@ -166,7 +163,7 @@ namespace System.Xml
                 {
                     case XmlNodeType.Attribute:
                         MoveToElement();
-                        goto case XmlNodeType.Element;
+                        return NodeType;
                     case XmlNodeType.Element:
                     case XmlNodeType.EndElement:
                     case XmlNodeType.CDATA:
@@ -193,31 +190,27 @@ namespace System.Xml
             }
 
             StringWriter sw = new(CultureInfo.InvariantCulture);
-            XmlWriter xtw = CreateWriterForInnerOuterXml(sw);
 
-            try
+            using (XmlTextWriter xtw = CreateWriterForInnerOuterXml(sw))
             {
                 if (NodeType == XmlNodeType.Attribute)
                 {
-                    ((XmlTextWriter)xtw).QuoteChar = QuoteChar;
+                    xtw.QuoteChar = QuoteChar;
                     WriteAttributeValue(xtw);
                 }
+
                 if (NodeType == XmlNodeType.Element)
                 {
                     await WriteNodeAsync(xtw, false).ConfigureAwait(false);
                 }
             }
-            finally
-            {
-                xtw.Close();
-            }
+
             return sw.ToString();
         }
 
-        // Writes the content (inner XML) of the current node into the provided XmlWriter.
-        private async Task WriteNodeAsync(XmlWriter xtw, bool defattr)
+        // Writes the content (inner XML) of the current node into the provided XmlTextWriter.
+        private async Task WriteNodeAsync(XmlTextWriter xtw, bool defattr)
         {
-            Debug.Assert(xtw is XmlTextWriter);
             int d = NodeType == XmlNodeType.None ? -1 : Depth;
             while (await ReadAsync().ConfigureAwait(false) && d < Depth)
             {
@@ -225,7 +218,7 @@ namespace System.Xml
                 {
                     case XmlNodeType.Element:
                         xtw.WriteStartElement(Prefix, LocalName, NamespaceURI);
-                        ((XmlTextWriter)xtw).QuoteChar = QuoteChar;
+                        xtw.QuoteChar = QuoteChar;
                         xtw.WriteAttributes(this, defattr);
                         if (IsEmptyElement)
                         {
@@ -280,9 +273,8 @@ namespace System.Xml
             }
 
             StringWriter sw = new(CultureInfo.InvariantCulture);
-            XmlWriter xtw = CreateWriterForInnerOuterXml(sw);
 
-            try
+            using (XmlTextWriter xtw = CreateWriterForInnerOuterXml(sw))
             {
                 if (NodeType == XmlNodeType.Attribute)
                 {
@@ -292,13 +284,10 @@ namespace System.Xml
                 }
                 else
                 {
-                   xtw.WriteNode(this, false);
+                    xtw.WriteNode(this, false);
                 }
             }
-            finally
-            {
-                xtw.Close();
-            }
+
             return sw.ToString();
         }
 
@@ -351,11 +340,7 @@ namespace System.Xml
                         }
                         else
                         {
-                            if (sb == null)
-                            {
-                                sb = new StringBuilder();
-                                sb.Append(value);
-                            }
+                            sb ??= new StringBuilder().Append(value);
                             sb.Append(await GetValueAsync().ConfigureAwait(false));
                         }
                         break;
@@ -370,7 +355,7 @@ namespace System.Xml
                             ResolveEntity();
                             break;
                         }
-                        goto default;
+                        goto ReturnContent;
                     default:
                         goto ReturnContent;
                 }
@@ -411,7 +396,7 @@ namespace System.Xml
             return true;
         }
 
-        private Task FinishReadElementContentAsXxxAsync()
+        private Task<bool> FinishReadElementContentAsXxxAsync()
         {
             if (NodeType != XmlNodeType.EndElement)
             {

@@ -47,14 +47,13 @@ namespace System.Reflection.Emit.Tests
             ilGenerator.Emit(OpCodes.Ldc_I4, 100);
             ilGenerator.Emit(OpCodes.Ret);
 
-            Type resultType = type.CreateTypeInfo().AsType();
+            Type resultType = type.CreateType();
             Type[] typeArguments = { typeof(int), typeof(string), typeof(object) };
             MethodInfo constructedMethod = resultType.GetMethod("TestMethod").MakeGenericMethod(typeArguments);
             Assert.Equal(typeArguments, constructedMethod.GetGenericArguments());
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         public void DefineGenericParameters_SingleTypeParameter_SetImplementationFlagsCalled_ThrowsInvalidOperationException()
         {
             TypeBuilder type = Helpers.DynamicType(TypeAttributes.NotPublic);
@@ -64,7 +63,6 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         public void DefineGenericParameters_TwoTypeParameters_SetImplementationFlagsCalled_ThrowsInvalidOperationException()
         {
             TypeBuilder type = Helpers.DynamicType(TypeAttributes.NotPublic);
@@ -76,7 +74,6 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         public void DefineGenericParameters_SingleTypeParameter_AlreadyDefined_ThrowsInvalidOperationException()
         {
             TypeBuilder type = Helpers.DynamicType(TypeAttributes.NotPublic);
@@ -87,7 +84,6 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         public void DefineGenericParameters_TwoTypeParameters_AlreadyDefined_ThrowsInvalidOperationException()
         {
             TypeBuilder type = Helpers.DynamicType(TypeAttributes.NotPublic);
@@ -135,7 +131,7 @@ namespace System.Reflection.Emit.Tests
             MethodBuilder method = type.DefineMethod("method1", MethodAttributes.Public | MethodAttributes.Static);
             method.GetILGenerator().Emit(OpCodes.Ret);
 
-            Type resultType = type.CreateTypeInfo().AsType();
+            Type resultType = type.CreateType();
             Assert.Throws<InvalidOperationException>(() => method.DefineGenericParameters("T", "U"));
         }
     }

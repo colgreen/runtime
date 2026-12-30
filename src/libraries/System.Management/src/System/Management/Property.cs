@@ -1,9 +1,9 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.Runtime.InteropServices;
-using System.Runtime.CompilerServices;
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace System.Management
 {
@@ -108,7 +108,13 @@ namespace System.Management
                 if ((status & 0xfffff000) == 0x80041000)
                     ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                 else
-                    Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                {
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    }
+                }
             }
         }
 
@@ -121,7 +127,7 @@ namespace System.Management
         /// </value>
         public string Name
         { //doesn't change for this object so we don't need to refresh
-            get { return propertyName != null ? propertyName : ""; }
+            get { return propertyName ?? ""; }
         }
 
         /// <summary>
@@ -155,7 +161,13 @@ namespace System.Management
                     if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
                 //if succeeded and this object has a path, update the path to reflect the new key value
                 //NOTE : we could only do this for key properties but since it's not trivial to find out
@@ -235,7 +247,13 @@ namespace System.Management
                     else if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
 
                 return className;
@@ -250,16 +268,8 @@ namespace System.Management
         /// <para>A <see cref='System.Management.QualifierDataCollection'/> that represents
         ///    the set of qualifiers defined on the property.</para>
         /// </value>
-        public QualifierDataCollection Qualifiers
-        {
-            get
-            {
-                if (qualifiers == null)
-                    qualifiers = new QualifierDataCollection(parent, propertyName, QualifierType.PropertyQualifier);
+        public QualifierDataCollection Qualifiers => qualifiers ??= new QualifierDataCollection(parent, propertyName, QualifierType.PropertyQualifier);
 
-                return qualifiers;
-            }
-        }
         internal long NullEnumValue
         {
             get
@@ -505,7 +515,11 @@ namespace System.Management
 
                             for (int i = 0; i < length; i++)
                             {
-                                ((IWbemClassObject_DoNotMarshal[])(wmiValue))[i] = (IWbemClassObject_DoNotMarshal)(Marshal.GetObjectForIUnknown(((ManagementBaseObject)valArray.GetValue(i)).wbemObject));
+                                // SAFETY: To be audited
+                                unsafe
+                                {
+                                    ((IWbemClassObject_DoNotMarshal[])(wmiValue))[i] = (IWbemClassObject_DoNotMarshal)(Marshal.GetObjectForIUnknown(((ManagementBaseObject)valArray.GetValue(i)).wbemObject));
+                                }
                             }
                             break;
 
@@ -575,7 +589,11 @@ namespace System.Management
                         case CimType.Object:
                             if (val is ManagementBaseObject)
                             {
-                                wmiValue = Marshal.GetObjectForIUnknown(((ManagementBaseObject)val).wbemObject);
+                                // SAFETY: To be audited
+                                unsafe
+                                {
+                                    wmiValue = Marshal.GetObjectForIUnknown(((ManagementBaseObject)val).wbemObject);
+                                }
                             }
                             else
                             {
@@ -728,7 +746,11 @@ namespace System.Management
 
                                 for (int i = 0; i < length; i++)
                                 {
-                                    ((IWbemClassObject_DoNotMarshal[])(wmiValue))[i] = (IWbemClassObject_DoNotMarshal)(Marshal.GetObjectForIUnknown(((ManagementBaseObject)valArray.GetValue(i)).wbemObject));
+                                    // SAFETY: To be audited
+                                    unsafe
+                                    {
+                                        ((IWbemClassObject_DoNotMarshal[])(wmiValue))[i] = (IWbemClassObject_DoNotMarshal)(Marshal.GetObjectForIUnknown(((ManagementBaseObject)valArray.GetValue(i)).wbemObject));
+                                    }
                                 }
                             }
                         }
@@ -810,7 +832,11 @@ namespace System.Management
                         if (val is ManagementBaseObject)
                         {
                             type = CimType.Object;
-                            wmiValue = Marshal.GetObjectForIUnknown(((ManagementBaseObject)val).wbemObject);
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                wmiValue = Marshal.GetObjectForIUnknown(((ManagementBaseObject)val).wbemObject);
+                            }
                         }
                     }
                 }

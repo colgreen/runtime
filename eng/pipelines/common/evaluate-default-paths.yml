@@ -2,6 +2,85 @@
 parameters:
   extraSubsets: ''
 
+  # _* parameters are being used as a const array,
+  # do not set them when using the template
+  _const_paths:
+    _wasm_specific_only: [
+        eng/testing/bump-chrome-version.proj
+        eng/testing/BrowserVersions.props
+        eng/testing/WasmRunner*
+        eng/testing/WasiRunner*
+        eng/testing/tests.browser.targets
+        eng/testing/tests.was*.targets
+        eng/testing/was*provisioning.targets
+        eng/testing/workloads-browser.targets
+        eng/testing/workloads-testing.targets
+        eng/testing/workloads-wasi.targets
+        src/libraries/sendtohelix-browser.targets
+        src/libraries/sendtohelix-wasi.targets
+        src/libraries/sendtohelix-wasm.targets
+        src/libraries/System.Runtime.InteropServices.JavaScript/src/*
+        src/wasm/packaging/Microsoft.NET.Runtime.WebAssembly.Sdk/*
+        src/wasm/packaging/Microsoft.NET.Runtime.WebAssembly.Wasi.Sdk/*
+        src/wasm/packaging/Microsoft.NET.Sdk.WebAssembly.Pack/*
+        src/wasm/packaging/Microsoft.NET.Workload*
+        src/samples/wasm/*
+        src/wasm/browser/*
+        src/wasm/wasi/*
+        src/wasm/*
+        src/tasks/WasmAppBuilder/*
+        src/tasks/WasmBuildTasks/*
+        src/tasks/WorkloadBuildTasks/*
+        src/tasks/Microsoft.NET.Sdk.WebAssembly.Pack.Tasks/*
+        src/tasks/Microsoft.NET.WebAssembly.Webcil/*
+        src/tests/Common/wasm-test-runner/*
+        src/coreclr/vm/wasm/*
+        src/native/corehost/browserhost/*
+        src/native/libs/Common/JavaScript/*
+        src/native/libs/System.Native.Browser/*
+        src/native/libs/System.Runtime.InteropServices.JavaScript.Native/*
+    ]
+    _wasm_pipelines: [
+        eng/pipelines/**/*wasm*
+    ]
+    _wasm_src_native: [
+        src/coreclr/vm/wasm/*
+        src/coreclr/hosts/*
+        src/native/minipal/*
+        src/native/libs/CMakeLists.txt
+        src/native/libs/configure.cmake
+        src/native/libs/build*
+        src/native/libs/Common/*
+        src/native/libs/System.Globalization.Native/*
+        src/native/libs/System.IO.Compression.Native/*
+        src/native/libs/System.Native/*
+        src/native/corehost/*
+        src/native/libs/Common/JavaScript/*
+        src/native/libs/System.Native.Browser/*
+        src/native/libs/System.Runtime.InteropServices.JavaScript.Native/*
+        src/native/package.json
+        src/native/package-lock.json
+        src/native/tsconfig.json
+        src/native/.npmrc
+        src/native/rollup.config*
+    ]
+    _wasm_chrome: [
+        eng/testing/bump-chrome-version.proj
+        eng/testing/BrowserVersions.props
+    ]
+    _perf_pipeline_specific_only: [
+        eng/pipelines/performance/*
+        eng/testing/performance/*
+    ]
+
+    _always_exclude: [
+        eng/pipelines/common/evaluate-default-paths.yml
+        '*.md'
+        LICENSE.TXT
+        PATENTS.TXT
+        THIRD-PARTY-NOTICES.TXT
+    ]
+
 jobs:
 - template: /eng/pipelines/common/evaluate-paths-job.yml
   parameters:
@@ -9,79 +88,81 @@ jobs:
     - subset: coreclr
       include:
       - src/libraries/System.Private.CoreLib/*
-      - src/libraries/Native/Unix/System.Globalization.Native/*
-      - src/libraries/Native/Unix/Common/*
+      - src/native/libs/Common/*
+      - src/native/libs/System.Globalization.Native/*
+      - src/native/libs/System.IO.Compression.Native/*
       exclude:
       - eng/Version.Details.xml
-      - '*.md'
-      - LICENSE.TXT
-      - PATENTS.TXT
-      - THIRD-PARTY-NOTICES.TXT
       - docs/*
       - src/installer/*
-      - src/mono/*
       - src/libraries/*
+      - src/native/libs/*
+      - src/native/managed/cdac/*
       - src/tests/*
+      - src/tools/*
       - eng/pipelines/installer/*
-      - eng/pipelines/mono/*
       - eng/pipelines/libraries/*
-    - subset: mono
-      include:
-      - src/libraries/System.Private.CoreLib/*
-      - src/libraries/Native/Unix/System.Globalization.Native/*
-      - src/libraries/Native/Unix/Common/*
-      - src/tests/BuildWasmApps/*
-      exclude:
-      - eng/Version.Details.xml
-      - '*.md'
-      - LICENSE.TXT
-      - PATENTS.TXT
-      - THIRD-PARTY-NOTICES.TXT
-      - docs/*
-      - src/installer/*
-      - src/coreclr/*
-      - src/libraries/*
-      - src/tests/*
-      - eng/pipelines/installer/*
-      - eng/pipelines/coreclr/*
-      - eng/pipelines/libraries/*
+      - ${{ parameters._const_paths._wasm_specific_only }}
+      - ${{ parameters._const_paths._wasm_pipelines }}
+      - ${{ parameters._const_paths._always_exclude }}
+      - ${{ parameters._const_paths._perf_pipeline_specific_only }}
+
     - subset: libraries
       exclude:
       - eng/Version.Details.xml
-      - '*.md'
-      - LICENSE.TXT
-      - PATENTS.TXT
-      - THIRD-PARTY-NOTICES.TXT
       - docs/*
       - src/installer/*
-      - src/mono/*
       - src/coreclr/*
       - src/tests/*
+      - src/tools/*
       - src/native/eventpipe/*
+      - src/native/managed/cdac/*
       - eng/pipelines/coreclr/*
-      - eng/pipelines/mono/*
       - eng/pipelines/installer/*
+      - ${{ parameters._const_paths._wasm_specific_only }}
+      - ${{ parameters._const_paths._wasm_pipelines }}
+      - ${{ parameters._const_paths._always_exclude }}
+      - ${{ parameters._const_paths._perf_pipeline_specific_only }}
+
     - subset: runtimetests
+      combined: true
       include:
       - src/tests/*
+      exclude:
+      - ${{ parameters._const_paths._wasm_specific_only }}
+      - ${{ parameters._const_paths._perf_pipeline_specific_only }}
+
+    - subset: tools_illink
+      include:
+      - src/tools/illink/*
+      - src/coreclr/tools/aot/ILCompiler.DependencyAnalysisFramework/*
+      - src/coreclr/tools/ILVerification/*
+      - global.json
+
+    - subset: tools_cdac
+      include:
+      - src/native/managed/cdac/*
+      - src/coreclr/debug/runtimeinfo/*
+      - src/tools/StressLogAnalyzer/*
+
     - subset: installer
       include:
-      - docs/manpages/*
       exclude:
       - eng/Version.Details.xml
-      - '*.md'
-      - LICENSE.TXT
-      - PATENTS.TXT
-      - THIRD-PARTY-NOTICES.TXT
       - docs/*
       - src/coreclr/*
-      - src/mono/*
       - src/libraries/*
       - src/tests/*
+      - src/tools/*
       - src/native/eventpipe/*
+      - src/native/managed/cdac/*
       - eng/pipelines/coreclr/*
-      - eng/pipelines/mono/*
       - eng/pipelines/libraries/*
+      - ${{ parameters._const_paths._wasm_specific_only }}
+      - ${{ parameters._const_paths._wasm_pipelines }}
+      - ${{ parameters._const_paths._always_exclude }}
+      - ${{ parameters._const_paths._perf_pipeline_specific_only }}
+
     # We have limited Apple Silicon testing capacity
     # We want PR testing on a narrower set of changes
     # Specifically runtime directories which are higher risk of
@@ -95,8 +176,125 @@ jobs:
       - src/coreclr/jit/*
       - src/coreclr/pal/*
       - src/coreclr/vm/*
+
+    #
+    # ** WASM **
+    # Changes in *only* Wasm.Build.Tests or runtime-tests are very
+    # self-contained, so we try to trigger only those relevant tests
+    #
+    - subset: wasmbuildtests
+      combined: true
+      include:
+      - eng/Version.Details.xml
+      - eng/Versions.props
+      - eng/AcquireWasiSdk.targets
+      - eng/AcquireEmscriptenSdk.targets
+      - eng/wasm/*
+      - eng/testing/tests.browser.targets
+      - eng/testing/tests.was*.targets
+      - eng/testing/workloads-testing.core.targets
+      - eng/testing/workloads-browser.targets
+      - eng/testing/workloads-testing.targets
+      - eng/testing/workloads-wasi.targets
+      - src/installer/pkg/sfx/Microsoft.NETCore.App/*
+      - src/libraries/sendtohelix*
+      - src/libraries/System.Net.WebSockets.Client/*
+      - src/libraries/System.Runtime.InteropServices/*
+      - src/libraries/System.Runtime.InteropServices.JavaScript/*
+      - src/wasm/packaging/Microsoft.NET.Runtime.WebAssembly.Sdk/*
+      - src/wasm/packaging/Microsoft.NET.Runtime.WebAssembly.Wasi.Sdk/*
+      - src/wasm/packaging/Microsoft.NET.Sdk.WebAssembly.Pack/*
+      - src/wasm/packaging/Microsoft.NET.Workload*
+      - src/wasm/browser/build/*
+      - src/wasm/browser/emscripten-version.txt
+      - src/wasm/build/*
+      - src/wasm/host/*
+      - src/wasm/templates/*
+      - src/wasm/testassets/*
+      - src/wasm/Wasm.Build.Tests/*
+      - src/wasm/wasi/build/*
+      - src/wasm/wasi/testassets/*
+      - ${{ parameters._const_paths._wasm_chrome }}
+      - ${{ parameters._const_paths._wasm_src_native }}
+      - src/tasks/*
+      - ${{ parameters._const_paths._wasm_pipelines }}
       exclude:
-      - '*'
+      - ${{ parameters._const_paths._always_exclude }}
+      - ${{ parameters._const_paths._perf_pipeline_specific_only }}
+
+    # Build the prebuilt CoreCLR wasm hosts when their framework interop inputs change.
+    # Their call helpers are generated from the managed framework during host relinking.
+    - subset: wasm_coreclr_framework_interop
+      combined: true
+      include:
+      - src/libraries/*/src/*
+      - src/coreclr/System.Private.CoreLib/*
+      - src/coreclr/tools/aot/ILCompiler.ReadyToRun/*
+      - src/coreclr/tools/Common/*
+      - src/coreclr/vm/wasm/*
+      - eng/wasm/WasmPInvokeModules.props
+      exclude:
+      - ${{ parameters._const_paths._always_exclude }}
+
+    # wasm/runtimetests coreCLR need to be run
+    - subset: wasm_coreclr_runtimetests
+      combined: true
+      include:
+      - eng/AcquireWasiR2RTools.targets
+      - src/tests/Common/WasiR2RComposer.proj
+      - src/tasks/Microsoft.NET.WebAssembly.Webcil/*
+      - src/tasks/WasmAppBuilder/*
+      - src/tests/*
+      - src/coreclr/*
+      - ${{ parameters._const_paths._wasm_src_native }}
+      exclude:
+      - ${{ parameters._const_paths._wasm_pipelines }}
+      - ${{ parameters._const_paths._always_exclude }}
+      - ${{ parameters._const_paths._perf_pipeline_specific_only }}
+
+    # Wasm-specific paths excluding Wasm.Build.Tests and WASI (build/runtime/testassets)
+    - subset: wasm_specific_except_wbt
+      combined: true
+      include:
+      - ${{ parameters._const_paths._wasm_specific_only }}
+      - ${{ parameters._const_paths._wasm_pipelines }}
+      exclude:
+      - eng/testing/workloads-testing.core.targets
+      - eng/testing/workloads-browser.targets
+      - eng/testing/workloads-testing.targets
+      - eng/testing/workloads-wasi.targets
+      - src/wasm/host/*
+      - src/wasm/templates/*
+      - src/wasm/testassets/*
+      - src/wasm/Wasm.Build.Tests/*
+      - src/wasm/wasi/build/*
+      - src/wasm/wasi/testassets/*
+      - src/wasm/packaging/Microsoft.NET.Runtime*
+      - src/wasm/packaging/Microsoft.NET.Workload*
+      - ${{ parameters._const_paths._always_exclude }}
+      - ${{ parameters._const_paths._perf_pipeline_specific_only }}
+
+    - subset: wasm_chrome
+      include:
+      - ${{ parameters._const_paths._wasm_chrome }}
+
+    # Anything outside the platform-specific WebAssembly and mobile paths
+    - subset: non_wasm_and_mobile
+      exclude:
+      - ${{ parameters._const_paths._wasm_specific_only }}
+      - ${{ parameters._const_paths._wasm_pipelines }}
+      - ${{ parameters._const_paths._always_exclude }}
+      - ${{ parameters._const_paths._perf_pipeline_specific_only }}
+      - eng/testing/Android/*
+      - eng/testing/Apple/*
+      - eng/testing/tests.mobile.targets
+      - src/samples/Android/*
+      - src/samples/AppleMobile/*
+      - src/tasks/AndroidAppBuilder/*
+      - src/tasks/AppleAppBuilder/*
+      - src/tasks/WasmAppBuilder/*
+      - src/tasks/WasmBuildTasks/*
+      - src/tasks/WorkloadBuildTasks/*
 
     - ${{ if ne(parameters.extraSubsets, '') }}:
       - ${{ parameters.extraSubsets }}

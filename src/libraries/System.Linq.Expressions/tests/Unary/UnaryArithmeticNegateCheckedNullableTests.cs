@@ -201,9 +201,7 @@ namespace System.Linq.Expressions.Tests
 
         #endregion
 
-#if FEATURE_COMPILE
-        [Fact]
-        [ActiveIssue("https://github.com/mono/mono/issues/14919", TestRuntimes.Mono)]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsNotLinqExpressionsBuiltWithIsInterpretingOnly))]
         public static void VerifyIL_NullableShortNegateChecked()
         {
             ParameterExpression param = Expression.Parameter(typeof(short?));
@@ -213,7 +211,7 @@ namespace System.Linq.Expressions.Tests
             f.VerifyIL(
                 @".method valuetype [System.Private.CoreLib]System.Nullable`1<int16> ::lambda_method(class [System.Linq.Expressions]System.Runtime.CompilerServices.Closure,valuetype [System.Private.CoreLib]System.Nullable`1<int16>)
                 {
-                    .maxstack 4
+                    .maxstack 3
                     .locals init (
                         [0] valuetype [System.Private.CoreLib]System.Nullable`1<int16>
                     )
@@ -234,7 +232,5 @@ namespace System.Linq.Expressions.Tests
                     IL_001d: ret
                 }");
         }
-#endif
-
     }
 }

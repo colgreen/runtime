@@ -12,8 +12,8 @@ internal static partial class Interop
 {
     internal static partial class AppleCrypto
     {
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern int AppleCryptoNative_EcdhKeyAgree(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_EcdhKeyAgree(
             SafeSecKeyRefHandle privateKey,
             SafeSecKeyRefHandle publicKey,
             out SafeCFDataHandle cfDataOut,
@@ -31,7 +31,12 @@ internal static partial class Interop
             SafeCFDataHandle data;
             SafeCFErrorHandle error;
 
-            int status = AppleCryptoNative_EcdhKeyAgree(privateKey, publicKey, out data, out error);
+            int status;
+            // SAFETY: To be audited
+            unsafe
+            {
+                status = AppleCryptoNative_EcdhKeyAgree(privateKey, publicKey, out data, out error);
+            }
 
             using (data)
             using (error)

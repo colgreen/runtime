@@ -15,13 +15,17 @@ namespace Microsoft.Win32.SafeHandles
         }
 
         internal SafeBignumHandle(IntPtr handle, bool ownsHandle)
-            :  base(handle, ownsHandle)
+            : base(handle, ownsHandle)
         {
         }
 
         protected override bool ReleaseHandle()
         {
-            Interop.Crypto.BigNumDestroy(handle);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.Crypto.BigNumDestroy(handle);
+            }
             SetHandle(IntPtr.Zero);
             return true;
         }

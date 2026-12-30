@@ -6,8 +6,10 @@
 using System;
 using System.Threading;
 using System.Runtime.CompilerServices;
+using Xunit;
+using TestLibrary;
 
-public class Test {
+public class Test_finalizenested {
 
     public class D
     {
@@ -112,7 +114,9 @@ public class Test {
         temp.RunTest();
     }
 
-    public static int Main() 
+    [SkipOnCoreClr("This test is not compatible with GC stress.", RuntimeTestModes.AnyGCStress)]
+    [Fact]
+    public static int TestEntryPoint() 
     {
         AllocAndDealloc();
 

@@ -1,23 +1,61 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Microsoft.Win32.SafeHandles;
-using System;
-using System.Collections.Generic;
+using System.Buffers;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.IO;
-using System.Text;
-using System.Buffers;
+using Microsoft.Win32.SafeHandles;
 
-#if MS_IO_REDIST
-namespace Microsoft.IO
-#else
 namespace System.IO
-#endif
 {
     internal static partial class FileSystem
     {
+        public static void Encrypt(string path)
+        {
+            string fullPath = Path.GetFullPath(path);
+
+            if (!Interop.Advapi32.EncryptFile(fullPath))
+            {
+                ThrowExceptionEncryptDecryptFail(fullPath);
+            }
+        }
+
+        public static void Decrypt(string path)
+        {
+            string fullPath = Path.GetFullPath(path);
+
+            if (!Interop.Advapi32.DecryptFile(fullPath))
+            {
+                ThrowExceptionEncryptDecryptFail(fullPath);
+            }
+        }
+
+        private static unsafe void ThrowExceptionEncryptDecryptFail(string fullPath)
+        {
+            int errorCode = Marshal.GetLastPInvokeError();
+            if (errorCode == Interop.Errors.ERROR_ACCESS_DENIED)
+            {
+                // Check to see if the file system support the Encrypted File System (EFS)
+                string name = DriveInfoInternal.NormalizeDriveName(Path.GetPathRoot(fullPath)!);
+
+                using (DisableMediaInsertionPrompt.Create())
+                {
+                    if (!Interop.Kernel32.GetVolumeInformation(name, null, 0, null, null, out int fileSystemFlags, null, 0))
+                    {
+                        errorCode = Marshal.GetLastPInvokeError();
+                        throw Win32Marshal.GetExceptionForWin32Error(errorCode, name);
+                    }
+
+                    if ((fileSystemFlags & Interop.Kernel32.FILE_SUPPORTS_ENCRYPTION) == 0)
+                    {
+                        throw new NotSupportedException(SR.PlatformNotSupported_FileEncryption);
+                    }
+                }
+            }
+            throw Win32Marshal.GetExceptionForWin32Error(errorCode, fullPath);
+        }
+
         public static void CopyFile(string sourceFullPath, string destFullPath, bool overwrite)
         {
             int errorCode = Interop.Kernel32.CopyFile(sourceFullPath, destFullPath, !overwrite);
@@ -53,7 +91,7 @@ namespace System.IO
 
             if (!Interop.Kernel32.ReplaceFile(destFullPath, sourceFullPath, destBackupFullPath, flags, IntPtr.Zero, IntPtr.Zero))
             {
-                throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastWin32Error());
+                throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
             }
         }
 
@@ -62,7 +100,7 @@ namespace System.IO
             bool r = Interop.Kernel32.DeleteFile(fullPath);
             if (!r)
             {
-                int errorCode = Marshal.GetLastWin32Error();
+                int errorCode = Marshal.GetLastPInvokeError();
                 if (errorCode == Interop.Errors.ERROR_FILE_NOT_FOUND)
                     return;
                 else
@@ -70,58 +108,84 @@ namespace System.IO
             }
         }
 
-        public static FileAttributes GetAttributes(string fullPath)
+        public static FileAttributes GetAttributes(string fullPath) =>
+            (FileAttributes)GetAttributeData(fullPath, returnErrorOnNotFound: true).dwFileAttributes;
+
+        public static FileAttributes GetAttributes(SafeFileHandle fileHandle) =>
+            (FileAttributes)GetAttributeData(fileHandle).dwFileAttributes;
+
+        public static DateTimeOffset GetCreationTime(string fullPath) =>
+            GetAttributeData(fullPath).ftCreationTime.ToDateTimeOffset();
+
+        public static DateTimeOffset GetCreationTime(SafeFileHandle fileHandle) =>
+            GetAttributeData(fileHandle).ftCreationTime.ToDateTimeOffset();
+
+        public static DateTimeOffset GetLastAccessTime(string fullPath) =>
+            GetAttributeData(fullPath).ftLastAccessTime.ToDateTimeOffset();
+
+        public static DateTimeOffset GetLastAccessTime(SafeFileHandle fileHandle) =>
+            GetAttributeData(fileHandle).ftLastAccessTime.ToDateTimeOffset();
+
+        public static DateTimeOffset GetLastWriteTime(string fullPath) =>
+            GetAttributeData(fullPath).ftLastWriteTime.ToDateTimeOffset();
+
+        public static DateTimeOffset GetLastWriteTime(SafeFileHandle fileHandle) =>
+            GetAttributeData(fileHandle).ftLastWriteTime.ToDateTimeOffset();
+
+        internal static Interop.Kernel32.WIN32_FILE_ATTRIBUTE_DATA GetAttributeData(string fullPath, bool returnErrorOnNotFound = false)
         {
             Interop.Kernel32.WIN32_FILE_ATTRIBUTE_DATA data = default;
-            int errorCode = FillAttributeInfo(fullPath, ref data, returnErrorOnNotFound: true);
-            if (errorCode != 0)
-                throw Win32Marshal.GetExceptionForWin32Error(errorCode, fullPath);
-
-            return (FileAttributes)data.dwFileAttributes;
+            int errorCode = FillAttributeInfo(fullPath, ref data, returnErrorOnNotFound);
+            return errorCode != Interop.Errors.ERROR_SUCCESS
+                ? throw Win32Marshal.GetExceptionForWin32Error(errorCode, fullPath)
+                : data;
         }
 
-        public static DateTimeOffset GetCreationTime(string fullPath)
+        internal static Interop.Kernel32.WIN32_FILE_ATTRIBUTE_DATA GetAttributeData(SafeFileHandle fileHandle)
         {
             Interop.Kernel32.WIN32_FILE_ATTRIBUTE_DATA data = default;
-            int errorCode = FillAttributeInfo(fullPath, ref data, returnErrorOnNotFound: false);
-            if (errorCode != 0)
-                throw Win32Marshal.GetExceptionForWin32Error(errorCode, fullPath);
-
-            return data.ftCreationTime.ToDateTimeOffset();
+            int errorCode = FillAttributeInfo(fileHandle, ref data);
+            return errorCode != Interop.Errors.ERROR_SUCCESS
+                ? throw Win32Marshal.GetExceptionForWin32Error(errorCode, fileHandle.Path)
+                : data;
         }
 
-        public static FileSystemInfo GetFileSystemInfo(string fullPath, bool asDirectory)
+        private static int FillAttributeInfo(SafeFileHandle fileHandle, ref Interop.Kernel32.WIN32_FILE_ATTRIBUTE_DATA data)
         {
-            return asDirectory ?
-                (FileSystemInfo)new DirectoryInfo(fullPath, null) :
-                (FileSystemInfo)new FileInfo(fullPath, null);
+            if (!Interop.Kernel32.GetFileInformationByHandle(
+                fileHandle,
+                out Interop.Kernel32.BY_HANDLE_FILE_INFORMATION fileInformationData))
+            {
+                return Marshal.GetLastPInvokeError();
+            }
+
+            PopulateAttributeData(ref data, fileInformationData);
+            return Interop.Errors.ERROR_SUCCESS;
         }
 
-        public static DateTimeOffset GetLastAccessTime(string fullPath)
+        private static void PopulateAttributeData(ref Interop.Kernel32.WIN32_FILE_ATTRIBUTE_DATA data, in Interop.Kernel32.BY_HANDLE_FILE_INFORMATION fileInformationData)
         {
-            Interop.Kernel32.WIN32_FILE_ATTRIBUTE_DATA data = default;
-            int errorCode = FillAttributeInfo(fullPath, ref data, returnErrorOnNotFound: false);
-            if (errorCode != 0)
-                throw Win32Marshal.GetExceptionForWin32Error(errorCode, fullPath);
-
-            return data.ftLastAccessTime.ToDateTimeOffset();
+            data.dwFileAttributes = (int)fileInformationData.dwFileAttributes;
+            data.ftCreationTime = fileInformationData.ftCreationTime;
+            data.ftLastAccessTime = fileInformationData.ftLastAccessTime;
+            data.ftLastWriteTime = fileInformationData.ftLastWriteTime;
+            data.nFileSizeHigh = fileInformationData.nFileSizeHigh;
+            data.nFileSizeLow = fileInformationData.nFileSizeLow;
         }
 
-        public static DateTimeOffset GetLastWriteTime(string fullPath)
+        private static void MoveDirectory(string sourceFullPath, string destFullPath, bool _ /*isCaseSensitiveRename*/)
         {
-            Interop.Kernel32.WIN32_FILE_ATTRIBUTE_DATA data = default;
-            int errorCode = FillAttributeInfo(fullPath, ref data, returnErrorOnNotFound: false);
-            if (errorCode != 0)
-                throw Win32Marshal.GetExceptionForWin32Error(errorCode, fullPath);
+            // Source and destination must have the same root.
+            ReadOnlySpan<char> sourceRoot = Path.GetPathRoot(sourceFullPath);
+            ReadOnlySpan<char> destinationRoot = Path.GetPathRoot(destFullPath);
+            if (!sourceRoot.Equals(destinationRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new IOException(SR.IO_SourceDestMustHaveSameRoot);
+            }
 
-            return data.ftLastWriteTime.ToDateTimeOffset();
-        }
-
-        public static void MoveDirectory(string sourceFullPath, string destFullPath)
-        {
             if (!Interop.Kernel32.MoveFile(sourceFullPath, destFullPath, overwrite: false))
             {
-                int errorCode = Marshal.GetLastWin32Error();
+                int errorCode = Marshal.GetLastPInvokeError();
 
                 if (errorCode == Interop.Errors.ERROR_FILE_NOT_FOUND)
                     throw Win32Marshal.GetExceptionForWin32Error(Interop.Errors.ERROR_PATH_NOT_FOUND, sourceFullPath);
@@ -145,25 +209,30 @@ namespace System.IO
             }
         }
 
-        private static SafeFileHandle OpenHandle(string fullPath, bool asDirectory)
+        private static SafeFileHandle OpenHandleToWriteAttributes(string fullPath, bool asDirectory)
         {
-            string root = fullPath.Substring(0, PathInternal.GetRootLength(fullPath.AsSpan()));
-            if (root == fullPath && root[1] == Path.VolumeSeparatorChar)
+            if (fullPath.Length == PathInternal.GetRootLength(fullPath) && fullPath[1] == Path.VolumeSeparatorChar)
             {
                 // intentionally not fullpath, most upstack public APIs expose this as path.
                 throw new ArgumentException(SR.Arg_PathIsVolume, "path");
             }
 
+            int dwFlagsAndAttributes = Interop.Kernel32.FileOperations.FILE_FLAG_OPEN_REPARSE_POINT;
+            if (asDirectory)
+            {
+                dwFlagsAndAttributes |= Interop.Kernel32.FileOperations.FILE_FLAG_BACKUP_SEMANTICS;
+            }
+
             SafeFileHandle handle = Interop.Kernel32.CreateFile(
                 fullPath,
-                Interop.Kernel32.GenericOperations.GENERIC_WRITE,
+                Interop.Kernel32.FileOperations.FILE_WRITE_ATTRIBUTES,
                 FileShare.ReadWrite | FileShare.Delete,
                 FileMode.Open,
-                asDirectory ? Interop.Kernel32.FileOperations.FILE_FLAG_BACKUP_SEMANTICS : 0);
+                dwFlagsAndAttributes);
 
             if (handle.IsInvalid)
             {
-                int errorCode = Marshal.GetLastWin32Error();
+                int errorCode = Marshal.GetLastPInvokeError();
 
                 // NT5 oddity - when trying to open "C:\" as a File,
                 // we usually get ERROR_PATH_NOT_FOUND from the OS.  We should
@@ -171,6 +240,7 @@ namespace System.IO
                 if (!asDirectory && errorCode == Interop.Errors.ERROR_PATH_NOT_FOUND && fullPath.Equals(Directory.GetDirectoryRoot(fullPath)))
                     errorCode = Interop.Errors.ERROR_ACCESS_DENIED;
 
+                handle.Dispose();
                 throw Win32Marshal.GetExceptionForWin32Error(errorCode, fullPath);
             }
 
@@ -208,11 +278,11 @@ namespace System.IO
             using SafeFindHandle handle = Interop.Kernel32.FindFirstFile(Path.TrimEndingDirectorySeparator(fullPath), ref findData);
             if (handle.IsInvalid)
             {
-                int errorCode = Marshal.GetLastWin32Error();
+                int errorCode = Marshal.GetLastPInvokeError();
                 // File not found doesn't make much sense coming from a directory.
                 if (isDirectory && errorCode == Interop.Errors.ERROR_FILE_NOT_FOUND)
                     errorCode = Interop.Errors.ERROR_PATH_NOT_FOUND;
-                if (isDirectory && errorCode == Interop.Errors.ERROR_ACCESS_DENIED && ignoreAccessDenied)
+                if (ignoreAccessDenied && errorCode == Interop.Errors.ERROR_ACCESS_DENIED)
                     return;
                 throw Win32Marshal.GetExceptionForWin32Error(errorCode, fullPath);
             }
@@ -252,7 +322,7 @@ namespace System.IO
                         string fileName = findData.cFileName.GetStringFromFixedBuffer();
                         if (!Interop.Kernel32.DeleteFile(Path.Combine(fullPath, fileName)) && exception == null)
                         {
-                            errorCode = Marshal.GetLastWin32Error();
+                            errorCode = Marshal.GetLastPInvokeError();
 
                             // We don't care if something else deleted the file first
                             if (errorCode != Interop.Errors.ERROR_FILE_NOT_FOUND)
@@ -281,26 +351,29 @@ namespace System.IO
                             }
                             catch (Exception e)
                             {
-                                if (exception == null)
-                                    exception = e;
+                                exception ??= e;
                             }
                         }
                         else
                         {
                             // Name surrogate reparse point, don't recurse, simply remove the directory.
-                            // If a mount point, we have to delete the mount point first.
+                            // If a volume mount point, we have to delete the mount point first.
+                            // Note that IO_REPARSE_TAG_MOUNT_POINT is used for both volume mount points
+                            // and directory junctions. DeleteVolumeMountPoint only works for volume mount
+                            // points; for directory junctions, RemoveDirectory handles removal directly.
+                            Exception? mountPointException = null;
                             if (findData.dwReserved0 == Interop.Kernel32.IOReparseOptions.IO_REPARSE_TAG_MOUNT_POINT)
                             {
                                 // Mount point. Unmount using full path plus a trailing '\'.
                                 // (Note: This doesn't remove the underlying directory)
                                 string mountPoint = Path.Join(fullPath, fileName, PathInternal.DirectorySeparatorCharAsString);
-                                if (!Interop.Kernel32.DeleteVolumeMountPoint(mountPoint) && exception == null)
+                                if (!Interop.Kernel32.DeleteVolumeMountPoint(mountPoint))
                                 {
-                                    errorCode = Marshal.GetLastWin32Error();
+                                    errorCode = Marshal.GetLastPInvokeError();
                                     if (errorCode != Interop.Errors.ERROR_SUCCESS &&
                                         errorCode != Interop.Errors.ERROR_PATH_NOT_FOUND)
                                     {
-                                        exception = Win32Marshal.GetExceptionForWin32Error(errorCode, fileName);
+                                        mountPointException = Win32Marshal.GetExceptionForWin32Error(errorCode, fileName);
                                     }
                                 }
                             }
@@ -308,12 +381,18 @@ namespace System.IO
                             // Note that RemoveDirectory on a symbolic link will remove the link itself.
                             if (!Interop.Kernel32.RemoveDirectory(Path.Combine(fullPath, fileName)) && exception == null)
                             {
-                                errorCode = Marshal.GetLastWin32Error();
+                                errorCode = Marshal.GetLastPInvokeError();
                                 if (errorCode != Interop.Errors.ERROR_PATH_NOT_FOUND)
                                 {
-                                    exception = Win32Marshal.GetExceptionForWin32Error(errorCode, fileName);
+                                    // For a true volume mount point, use its error (it indicates why the
+                                    // unmount step failed). If this is a directory junction, RemoveDirectory
+                                    // succeeds and this code path is not reached.
+                                    exception = mountPointException ?? Win32Marshal.GetExceptionForWin32Error(errorCode, fileName);
                                 }
                             }
+                            // If RemoveDirectory succeeded, mountPointException is discarded. This correctly
+                            // handles directory junctions: DeleteVolumeMountPoint fails for them (since they
+                            // are not volume mount points), but RemoveDirectory removes them successfully.
                         }
                     }
                 } while (Interop.Kernel32.FindNextFile(handle, ref findData));
@@ -321,7 +400,7 @@ namespace System.IO
                 if (exception != null)
                     throw exception;
 
-                errorCode = Marshal.GetLastWin32Error();
+                errorCode = Marshal.GetLastPInvokeError();
                 if (errorCode != Interop.Errors.ERROR_SUCCESS && errorCode != Interop.Errors.ERROR_NO_MORE_FILES)
                     throw Win32Marshal.GetExceptionForWin32Error(errorCode, fullPath);
             }
@@ -336,7 +415,7 @@ namespace System.IO
         {
             if (!Interop.Kernel32.RemoveDirectory(fullPath))
             {
-                int errorCode = Marshal.GetLastWin32Error();
+                int errorCode = Marshal.GetLastPInvokeError();
                 switch (errorCode)
                 {
                     case Interop.Errors.ERROR_FILE_NOT_FOUND:
@@ -363,69 +442,95 @@ namespace System.IO
 
         public static void SetAttributes(string fullPath, FileAttributes attributes)
         {
-            if (!Interop.Kernel32.SetFileAttributes(fullPath, (int)attributes))
+            if (Interop.Kernel32.SetFileAttributes(fullPath, (int)attributes))
             {
-                int errorCode = Marshal.GetLastWin32Error();
-                if (errorCode == Interop.Errors.ERROR_INVALID_PARAMETER)
-                    throw new ArgumentException(SR.Arg_InvalidFileAttrs, nameof(attributes));
-                throw Win32Marshal.GetExceptionForWin32Error(errorCode, fullPath);
+                return;
+            }
+
+            int errorCode = Marshal.GetLastPInvokeError();
+            if (errorCode == Interop.Errors.ERROR_INVALID_PARAMETER)
+                throw new ArgumentException(SR.Arg_InvalidFileAttrs, nameof(attributes));
+            throw Win32Marshal.GetExceptionForWin32Error(errorCode, fullPath);
+        }
+
+        public static unsafe void SetAttributes(SafeFileHandle fileHandle, FileAttributes attributes)
+        {
+            var basicInfo = new Interop.Kernel32.FILE_BASIC_INFO
+            {
+                FileAttributes = (uint)attributes
+            };
+
+            if (!Interop.Kernel32.SetFileInformationByHandle(
+                    fileHandle,
+                    Interop.Kernel32.FileBasicInfo,
+                    &basicInfo,
+                    (uint)sizeof(Interop.Kernel32.FILE_BASIC_INFO)))
+            {
+                throw Win32Marshal.GetExceptionForLastWin32Error(fileHandle.Path);
             }
         }
 
-        // Default values indicate "no change".  Use defaults so that we don't force callsites to be aware of the default values
-        private static unsafe void SetFileTime(
+        // Default values indicate "no change". Use defaults so that we don't force callsites to be aware of the default values
+        private static void SetFileTime(
             string fullPath,
             bool asDirectory,
-            long creationTime = -1,
-            long lastAccessTime = -1,
-            long lastWriteTime = -1,
-            long changeTime = -1,
-            uint fileAttributes = 0)
+            long creationTime = 0,
+            long lastAccessTime = 0,
+            long lastWriteTime = 0)
         {
-            using (SafeFileHandle handle = OpenHandle(fullPath, asDirectory))
-            {
-                var basicInfo = new Interop.Kernel32.FILE_BASIC_INFO()
-                {
-                    CreationTime = creationTime,
-                    LastAccessTime = lastAccessTime,
-                    LastWriteTime = lastWriteTime,
-                    ChangeTime = changeTime,
-                    FileAttributes = fileAttributes
-                };
+            using SafeFileHandle handle = OpenHandleToWriteAttributes(fullPath, asDirectory);
+            SetFileTime(handle, fullPath, creationTime, lastAccessTime, lastWriteTime);
+        }
 
-                if (!Interop.Kernel32.SetFileInformationByHandle(handle, Interop.Kernel32.FileBasicInfo, &basicInfo, (uint)sizeof(Interop.Kernel32.FILE_BASIC_INFO)))
-                {
-                    throw Win32Marshal.GetExceptionForLastWin32Error(fullPath);
-                }
+        private static unsafe void SetFileTime(
+            SafeFileHandle fileHandle,
+            string? fullPath = null,
+            long creationTime = 0,
+            long lastAccessTime = 0,
+            long lastWriteTime = 0)
+        {
+            var basicInfo = new Interop.Kernel32.FILE_BASIC_INFO
+            {
+                CreationTime = creationTime,
+                LastAccessTime = lastAccessTime,
+                LastWriteTime = lastWriteTime,
+            };
+
+            if (!Interop.Kernel32.SetFileInformationByHandle(fileHandle, Interop.Kernel32.FileBasicInfo, &basicInfo, (uint)sizeof(Interop.Kernel32.FILE_BASIC_INFO)))
+            {
+                throw Win32Marshal.GetExceptionForLastWin32Error(fullPath ?? fileHandle.Path);
             }
         }
 
         public static void SetCreationTime(string fullPath, DateTimeOffset time, bool asDirectory)
            => SetFileTime(fullPath, asDirectory, creationTime: time.ToFileTime());
 
+        public static void SetCreationTime(SafeFileHandle fileHandle, DateTimeOffset time)
+            => SetFileTime(fileHandle, creationTime: time.ToFileTime());
+
         public static void SetLastAccessTime(string fullPath, DateTimeOffset time, bool asDirectory)
            => SetFileTime(fullPath, asDirectory, lastAccessTime: time.ToFileTime());
 
+        public static void SetLastAccessTime(SafeFileHandle fileHandle, DateTimeOffset time)
+            => SetFileTime(fileHandle, lastAccessTime: time.ToFileTime());
+
         public static void SetLastWriteTime(string fullPath, DateTimeOffset time, bool asDirectory)
            => SetFileTime(fullPath, asDirectory, lastWriteTime: time.ToFileTime());
+
+        public static void SetLastWriteTime(SafeFileHandle fileHandle, DateTimeOffset time)
+            => SetFileTime(fileHandle, lastWriteTime: time.ToFileTime());
 
         public static string[] GetLogicalDrives()
             => DriveInfoInternal.GetLogicalDrives();
 
         internal static void CreateSymbolicLink(string path, string pathToTarget, bool isDirectory)
         {
-            string pathToTargetFullPath = PathInternal.GetLinkTargetFullPath(path, pathToTarget);
-
-            Interop.Kernel32.WIN32_FILE_ATTRIBUTE_DATA data = default;
-            int errorCode = FillAttributeInfo(pathToTargetFullPath, ref data, returnErrorOnNotFound: true);
-            if (errorCode == Interop.Errors.ERROR_SUCCESS &&
-                data.dwFileAttributes != -1 &&
-                isDirectory != ((data.dwFileAttributes & Interop.Kernel32.FileAttributes.FILE_ATTRIBUTE_DIRECTORY) != 0))
-            {
-                throw new IOException(SR.Format(SR.IO_InconsistentLinkType, path));
-            }
-
             Interop.Kernel32.CreateSymbolicLink(path, pathToTarget, isDirectory);
+        }
+
+        internal static void CreateHardLink(string path, string pathToTarget)
+        {
+            Interop.Kernel32.CreateHardLink(path, pathToTarget);
         }
 
         internal static FileSystemInfo? ResolveLinkTarget(string linkPath, bool returnFinalTarget, bool isDirectory)
@@ -458,7 +563,7 @@ namespace System.IO
                     return null;
                 }
 
-                int error = Marshal.GetLastWin32Error();
+                int error = Marshal.GetLastPInvokeError();
                 // File not found doesn't make much sense coming from a directory.
                 if (isDirectory && error == Interop.Errors.ERROR_FILE_NOT_FOUND)
                 {
@@ -471,15 +576,20 @@ namespace System.IO
             byte[] buffer = ArrayPool<byte>.Shared.Rent(Interop.Kernel32.MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
             try
             {
-                bool success = Interop.Kernel32.DeviceIoControl(
-                    handle,
-                    dwIoControlCode: Interop.Kernel32.FSCTL_GET_REPARSE_POINT,
-                    lpInBuffer: IntPtr.Zero,
-                    nInBufferSize: 0,
-                    lpOutBuffer: buffer,
-                    nOutBufferSize: Interop.Kernel32.MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
-                    out _,
-                    IntPtr.Zero);
+                bool success;
+
+                fixed (byte* pBuffer = buffer)
+                {
+                    success = Interop.Kernel32.DeviceIoControl(
+                        handle,
+                        dwIoControlCode: Interop.Kernel32.FSCTL_GET_REPARSE_POINT,
+                        lpInBuffer: null,
+                        nInBufferSize: 0,
+                        lpOutBuffer: pBuffer,
+                        nOutBufferSize: Interop.Kernel32.MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
+                        out _,
+                        IntPtr.Zero);
+                }
 
                 if (!success)
                 {
@@ -488,7 +598,7 @@ namespace System.IO
                         return null;
                     }
 
-                    int error = Marshal.GetLastWin32Error();
+                    int error = Marshal.GetLastPInvokeError();
                     // The file or directory is not a reparse point.
                     if (error == Interop.Errors.ERROR_NOT_A_REPARSE_POINT)
                     {
@@ -499,36 +609,68 @@ namespace System.IO
                 }
 
                 Span<byte> bufferSpan = new(buffer);
-                success = MemoryMarshal.TryRead(bufferSpan, out Interop.Kernel32.REPARSE_DATA_BUFFER rdb);
+                success = MemoryMarshal.TryRead(bufferSpan, out Interop.Kernel32.SymbolicLinkReparseBuffer rbSymlink);
                 Debug.Assert(success);
 
-                // Only symbolic links are supported at the moment.
-                if ((rdb.ReparseTag & Interop.Kernel32.IOReparseOptions.IO_REPARSE_TAG_SYMLINK) == 0)
+                // We always use SubstituteName(Offset|Length) instead of PrintName(Offset|Length),
+                // the latter is just the display name of the reparse point and it can show something completely unrelated to the target.
+
+                if (rbSymlink.ReparseTag == Interop.Kernel32.IOReparseOptions.IO_REPARSE_TAG_SYMLINK)
                 {
-                    return null;
+                    int offset = sizeof(Interop.Kernel32.SymbolicLinkReparseBuffer) + rbSymlink.SubstituteNameOffset;
+                    int length = rbSymlink.SubstituteNameLength;
+
+                    Span<char> targetPath = MemoryMarshal.Cast<byte, char>(bufferSpan.Slice(offset, length));
+
+                    bool isRelative = (rbSymlink.Flags & Interop.Kernel32.SYMLINK_FLAG_RELATIVE) != 0;
+                    if (!isRelative)
+                    {
+                        // Absolute target is in NT format and we need to clean it up before return it to the user.
+                        if (targetPath.StartsWith(PathInternal.UncNTPathPrefix.AsSpan()))
+                        {
+                            // We need to prepend the Win32 equivalent of UNC NT prefix.
+                            return Path.Join(PathInternal.UncPathPrefix.AsSpan(), targetPath.Slice(PathInternal.UncNTPathPrefix.Length));
+                        }
+
+                        return GetTargetPathWithoutNTPrefix(targetPath);
+                    }
+                    else if (returnFullPath)
+                    {
+                        return Path.Join(Path.GetDirectoryName(linkPath.AsSpan()), targetPath);
+                    }
+                    else
+                    {
+                        return targetPath.ToString();
+                    }
+                }
+                else if (rbSymlink.ReparseTag == Interop.Kernel32.IOReparseOptions.IO_REPARSE_TAG_MOUNT_POINT)
+                {
+                    success = MemoryMarshal.TryRead(bufferSpan, out Interop.Kernel32.MountPointReparseBuffer rbMountPoint);
+                    Debug.Assert(success);
+
+                    int offset = sizeof(Interop.Kernel32.MountPointReparseBuffer) + rbMountPoint.SubstituteNameOffset;
+                    int length = rbMountPoint.SubstituteNameLength;
+
+                    Span<char> targetPath = MemoryMarshal.Cast<byte, char>(bufferSpan.Slice(offset, length));
+
+                    // Unlike symbolic links, mount point paths cannot be relative.
+                    Debug.Assert(!PathInternal.IsPartiallyQualified(targetPath));
+                    // Mount points cannot point to a remote location.
+                    Debug.Assert(!targetPath.StartsWith(PathInternal.UncNTPathPrefix.AsSpan()));
+                    return GetTargetPathWithoutNTPrefix(targetPath);
                 }
 
-                // We use PrintName instead of SubstitutneName given that we don't want to return a NT path when the link wasn't created with such NT path.
-                // Unlike SubstituteName and GetFinalPathNameByHandle(), PrintName doesn't start with a prefix.
-                // Another nuance is that SubstituteName does not contain redundant path segments while PrintName does.
-                // PrintName can ONLY return a NT path if the link was created explicitly targeting a file/folder in such way. e.g: mklink /D linkName \??\C:\path\to\target.
-                int printNameNameOffset = sizeof(Interop.Kernel32.REPARSE_DATA_BUFFER) + rdb.ReparseBufferSymbolicLink.PrintNameOffset;
-                int printNameNameLength = rdb.ReparseBufferSymbolicLink.PrintNameLength;
-
-                Span<char> targetPath = MemoryMarshal.Cast<byte, char>(bufferSpan.Slice(printNameNameOffset, printNameNameLength));
-                Debug.Assert((rdb.ReparseBufferSymbolicLink.Flags & Interop.Kernel32.SYMLINK_FLAG_RELATIVE) == 0 || !PathInternal.IsExtended(targetPath));
-
-                if (returnFullPath && (rdb.ReparseBufferSymbolicLink.Flags & Interop.Kernel32.SYMLINK_FLAG_RELATIVE) != 0)
-                {
-                    // Target path is relative and is for ResolveLinkTarget(), we need to append the link directory.
-                    return Path.Join(Path.GetDirectoryName(linkPath.AsSpan()), targetPath);
-                }
-
-                return targetPath.ToString();
+                return null;
             }
             finally
             {
                 ArrayPool<byte>.Shared.Return(buffer);
+            }
+
+            static string GetTargetPathWithoutNTPrefix(ReadOnlySpan<char> targetPath)
+            {
+                Debug.Assert(targetPath.StartsWith(PathInternal.NTPathPrefix.AsSpan()));
+                return targetPath.Slice(PathInternal.NTPathPrefix.Length).ToString();
             }
         }
 
@@ -539,8 +681,9 @@ namespace System.IO
 
             // The file or directory is not a reparse point.
             if ((data.dwFileAttributes & (uint)FileAttributes.ReparsePoint) == 0 ||
-                // Only symbolic links are supported at the moment.
-                (data.dwReserved0 & Interop.Kernel32.IOReparseOptions.IO_REPARSE_TAG_SYMLINK) == 0)
+                // Only symbolic links and mount points are supported at the moment.
+                (data.dwReserved0 != Interop.Kernel32.IOReparseOptions.IO_REPARSE_TAG_SYMLINK &&
+                 data.dwReserved0 != Interop.Kernel32.IOReparseOptions.IO_REPARSE_TAG_MOUNT_POINT))
             {
                 return null;
             }
@@ -554,7 +697,7 @@ namespace System.IO
             {
                 // If the handle fails because it is unreachable, is because the link was broken.
                 // We need to fallback to manually traverse the links and return the target of the last resolved link.
-                int error = Marshal.GetLastWin32Error();
+                int error = Marshal.GetLastPInvokeError();
                 if (IsPathUnreachableError(error))
                 {
                     return GetFinalLinkTargetSlow(linkPath);
@@ -631,7 +774,7 @@ namespace System.IO
                 path,
                 dwDesiredAccess: 0,
                 FileShare.ReadWrite | FileShare.Delete,
-                lpSecurityAttributes: (Interop.Kernel32.SECURITY_ATTRIBUTES*)IntPtr.Zero,
+                lpSecurityAttributes: null,
                 FileMode.Open,
                 dwFlagsAndAttributes: flags,
                 hTemplateFile: IntPtr.Zero);

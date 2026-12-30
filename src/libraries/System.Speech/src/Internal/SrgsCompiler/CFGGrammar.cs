@@ -1,6 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Speech.Internal.SrgsParser;
@@ -22,6 +23,10 @@ namespace System.Speech.Internal.SrgsCompiler
         // Preprocess CFG header file
         internal struct CfgHeader
         {
+            public CfgHeader(CfgRule[] rules)
+            {
+                this.rules = rules;
+            }
             internal Guid FormatId;
 
             internal Guid GrammarGUID;
@@ -32,19 +37,19 @@ namespace System.Speech.Internal.SrgsCompiler
 
             internal int cArcsInLargestState;
 
-            internal StringBlob pszWords;
+            internal StringBlob? pszWords;
 
-            internal StringBlob pszSymbols;
+            internal StringBlob? pszSymbols;
 
             internal CfgRule[] rules;
 
-            internal CfgArc[] arcs;
+            internal CfgArc[]? arcs;
 
-            internal float[] weights;
+            internal float[]? weights;
 
-            internal CfgSemanticTag[] tags;
+            internal CfgSemanticTag[]? tags;
 
-            internal CfgScriptRef[] scripts;
+            internal CfgScriptRef[]? scripts;
 
             internal uint ulRootRuleIndex;
 
@@ -52,7 +57,7 @@ namespace System.Speech.Internal.SrgsCompiler
 
             internal GrammarType GrammarMode;
 
-            internal string BasePath;
+            internal string? BasePath;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -65,7 +70,7 @@ namespace System.Speech.Internal.SrgsCompiler
 #pragma warning disable 56518 // The Binary reader cannot be disposed or it would close the underlying stream
 
             // Initializes a CfgSerializedHeader from a Stream.
-            // If the data does not represent a cfg then UnsuportedFormatException is thrown.
+            // If the data does not represent a cfg then UnsupportedFormatException is thrown.
             // This isn't a conclusive validity check, but is enough to determine if it's a CFG or not.
             // For a complete check CheckValidCfgFormat is used.
             internal CfgSerializedHeader(Stream stream)
@@ -107,8 +112,8 @@ namespace System.Speech.Internal.SrgsCompiler
                 pWeights = br.ReadUInt32();
                 cTags = br.ReadInt32();
                 tags = br.ReadUInt32();
-                ulReservered1 = br.ReadUInt32();
-                ulReservered2 = br.ReadUInt32();
+                ulReserved1 = br.ReadUInt32();
+                ulReserved2 = br.ReadUInt32();
 
                 if (pszWords > SP_SPCFGSERIALIZEDHEADER_500)
                 {
@@ -122,8 +127,8 @@ namespace System.Speech.Internal.SrgsCompiler
                     GrammarOptions = (GrammarOptions)br.ReadUInt32();
                     cBasePath = br.ReadUInt32();
                     GrammarMode = br.ReadUInt32();
-                    ulReservered3 = br.ReadUInt32();
-                    ulReservered4 = br.ReadUInt32();
+                    ulReserved3 = br.ReadUInt32();
+                    ulReserved4 = br.ReadUInt32();
                 }
                 // Else SAPI 5.0 syntax grammar - parameters set to zero
             }
@@ -187,9 +192,9 @@ namespace System.Speech.Internal.SrgsCompiler
 
             internal uint tags;
 
-            internal uint ulReservered1;
+            internal uint ulReserved1;
 
-            internal uint ulReservered2;
+            internal uint ulReserved2;
 
             internal int cScripts;
 
@@ -211,20 +216,20 @@ namespace System.Speech.Internal.SrgsCompiler
 
             internal uint GrammarMode;
 
-            internal uint ulReservered3;
+            internal uint ulReserved3;
 
-            internal uint ulReservered4;
+            internal uint ulReserved4;
         }
 
         internal class CfgProperty
         {
-            internal string _pszName;
+            internal string? _pszName;
 
             internal uint _ulId;
 #pragma warning disable 0618 // VarEnum is obsolete
             internal VarEnum _comType;
 #pragma warning restore 0618
-            internal object _comValue;
+            internal object? _comValue;
         }
 
         #endregion
@@ -236,7 +241,7 @@ namespace System.Speech.Internal.SrgsCompiler
         //
         internal static CfgHeader ConvertCfgHeader(StreamMarshaler streamHelper)
         {
-            CfgSerializedHeader cfgSerializedHeader = null;
+            CfgSerializedHeader cfgSerializedHeader;
             return ConvertCfgHeader(streamHelper, true, true, out cfgSerializedHeader);
         }
 
@@ -248,7 +253,9 @@ namespace System.Speech.Internal.SrgsCompiler
             //  Because in 64-bit code, pointers != sizeof(ULONG) we copy each member explicitly.
             //
 
-            CfgHeader header = new();
+            CfgRule[] rules = Load<CfgRule>(streamHelper, cfgSerializedHeader.pRules, cfgSerializedHeader.cRules);
+
+            CfgHeader header = new(rules);
             header.FormatId = cfgSerializedHeader.FormatId;
             header.GrammarGUID = cfgSerializedHeader.GrammarGUID;
             header.langId = cfgSerializedHeader.LangID;
@@ -256,7 +263,6 @@ namespace System.Speech.Internal.SrgsCompiler
             header.cArcsInLargestState = cfgSerializedHeader.cArcsInLargestState;
 
             // read all the common fields
-            header.rules = Load<CfgRule>(streamHelper, cfgSerializedHeader.pRules, cfgSerializedHeader.cRules);
 
             if (includeAllGrammarData || loadSymbols)
             {
@@ -272,7 +278,7 @@ namespace System.Speech.Internal.SrgsCompiler
             }
 
             //We know that in SAPI 5.0 grammar format pszWords follows header immediately.
-            if (cfgSerializedHeader.pszWords < Marshal.SizeOf(typeof(CfgSerializedHeader)))
+            if (cfgSerializedHeader.pszWords < Marshal.SizeOf<CfgSerializedHeader>())
             {
                 //This is SAPI 5.0 and SAPI 5.1 grammar format
                 header.ulRootRuleIndex = 0xFFFFFFFF;
@@ -294,7 +300,7 @@ namespace System.Speech.Internal.SrgsCompiler
                 // Get the chars and build the string
                 if (cfgSerializedHeader.cBasePath > 0)
                 {
-                    streamHelper.Stream.Position = (int)cfgSerializedHeader.pRules + (header.rules.Length * Marshal.SizeOf(typeof(CfgRule)));
+                    streamHelper.Stream.Position = (int)cfgSerializedHeader.pRules + (header.rules.Length * Marshal.SizeOf<CfgRule>());
                     header.BasePath = streamHelper.ReadNullTerminatedString();
                 }
             }
@@ -308,7 +314,7 @@ namespace System.Speech.Internal.SrgsCompiler
         //
         //  This helper converts a serialized CFG grammar header into an in-memory header
         //
-        internal static ScriptRef[] LoadScriptRefs(StreamMarshaler streamHelper, CfgSerializedHeader pFH)
+        internal static ScriptRef[]? LoadScriptRefs(StreamMarshaler streamHelper, CfgSerializedHeader pFH)
         {
             //
             //  Because in 64-bit code, pointers != sizeof(ULONG) we copy each member explicitly.
@@ -319,7 +325,7 @@ namespace System.Speech.Internal.SrgsCompiler
             }
 
             //We know that in SAPI 5.0 grammar format pszWords follows header immediately.
-            if (pFH.pszWords < Marshal.SizeOf(typeof(CfgSerializedHeader)))
+            if (pFH.pszWords < Marshal.SizeOf<CfgSerializedHeader>())
             {
                 // Must be SAPI 6.0 or above to hold a .NET script
                 return null;
@@ -342,7 +348,7 @@ namespace System.Speech.Internal.SrgsCompiler
             return scripts;
         }
 
-        internal static ScriptRef[] LoadIL(Stream stream)
+        internal static ScriptRef[]? LoadIL(Stream stream)
         {
             using (StreamMarshaler streamHelper = new(stream))
             {
@@ -354,10 +360,9 @@ namespace System.Speech.Internal.SrgsCompiler
             }
         }
 
-        internal static bool LoadIL(Stream stream, out byte[] assemblyContent, out byte[] assemblyDebugSymbols, out ScriptRef[] scripts)
+        internal static bool LoadIL(Stream stream, [NotNullWhen(true)] out byte[]? assemblyContent, out byte[]? assemblyDebugSymbols, [NotNullWhen(true)] out ScriptRef[]? scripts)
         {
             assemblyContent = assemblyDebugSymbols = null;
-            scripts = null;
 
             using (StreamMarshaler streamHelper = new(stream))
             {
@@ -412,28 +417,30 @@ namespace System.Speech.Internal.SrgsCompiler
             //Check the rule offset
             if (pFH.cRules > 0)
             {
-                CheckSetOffsets(pFH.pRules, pFH.cRules * Marshal.SizeOf(typeof(CfgRule)), ref ullStartOffset, pFH.ulTotalSerializedSize);
+                CheckSetOffsets(pFH.pRules, pFH.cRules * Marshal.SizeOf<CfgRule>(), ref ullStartOffset, pFH.ulTotalSerializedSize);
             }
 
             //Check the arc offset
             if (pFH.cArcs > 0)
             {
-                CheckSetOffsets(pFH.pArcs, pFH.cArcs * Marshal.SizeOf(typeof(CfgArc)), ref ullStartOffset, pFH.ulTotalSerializedSize);
+                CheckSetOffsets(pFH.pArcs, pFH.cArcs * Marshal.SizeOf<CfgArc>(), ref ullStartOffset, pFH.ulTotalSerializedSize);
             }
 
             //Check the weight offset
             if (pFH.pWeights > 0)
             {
-                CheckSetOffsets(pFH.pWeights, pFH.cArcs * Marshal.SizeOf(typeof(float)), ref ullStartOffset, pFH.ulTotalSerializedSize);
+                CheckSetOffsets(pFH.pWeights, pFH.cArcs * sizeof(float), ref ullStartOffset, pFH.ulTotalSerializedSize);
             }
 
             //Check the semantic tag offset
             if (pFH.cTags > 0)
             {
-                CheckSetOffsets(pFH.tags, pFH.cTags * Marshal.SizeOf(typeof(CfgSemanticTag)), ref ullStartOffset, pFH.ulTotalSerializedSize);
+                CheckSetOffsets(pFH.tags, pFH.cTags * Marshal.SizeOf<CfgSemanticTag>(), ref ullStartOffset, pFH.ulTotalSerializedSize);
 
                 if (includeAllGrammarData)
                 {
+                    System.Diagnostics.Debug.Assert(header.tags != null, "Including all grammar data should have populated the tags field");
+                    System.Diagnostics.Debug.Assert(header.arcs != null, "Including all grammar data should have populated the arcs field");
                     //Validate the SPCFGSEMANTICTAG array pointed to by tags
                     //We use header for easy array access
                     //The first arc is dummy, so the start and end arcindex for semantic tag won't be zero
@@ -465,17 +472,17 @@ namespace System.Speech.Internal.SrgsCompiler
             //Check the offset for the scripts
             if (pFH.cScripts > 0)
             {
-                CheckSetOffsets(pFH.pScripts, pFH.cScripts * Marshal.SizeOf(typeof(CfgScriptRef)), ref ullStartOffset, pFH.ulTotalSerializedSize);
+                CheckSetOffsets(pFH.pScripts, pFH.cScripts * Marshal.SizeOf<CfgScriptRef>(), ref ullStartOffset, pFH.ulTotalSerializedSize);
             }
 
             if (pFH.cIL > 0)
             {
-                CheckSetOffsets(pFH.pIL, pFH.cIL * Marshal.SizeOf(typeof(byte)), ref ullStartOffset, pFH.ulTotalSerializedSize);
+                CheckSetOffsets(pFH.pIL, pFH.cIL * sizeof(byte), ref ullStartOffset, pFH.ulTotalSerializedSize);
             }
 
             if (pFH.cPDB > 0)
             {
-                CheckSetOffsets(pFH.pPDB, pFH.cPDB * Marshal.SizeOf(typeof(byte)), ref ullStartOffset, pFH.ulTotalSerializedSize);
+                CheckSetOffsets(pFH.pPDB, pFH.cPDB * sizeof(byte), ref ullStartOffset, pFH.ulTotalSerializedSize);
             }
         }
 
@@ -499,9 +506,10 @@ namespace System.Speech.Internal.SrgsCompiler
         }
 
         private static T[] Load<T>(StreamMarshaler streamHelper, uint iPos, int c)
+            where T : struct
         {
 
-            T[] t = null;
+            T[]? t = null;
 
             t = new T[c];
 
@@ -530,7 +538,7 @@ namespace System.Speech.Internal.SrgsCompiler
 
         #region Internal Fields
 
-        internal static Guid _SPGDF_ContextFree = new(0x4ddc926d, 0x6ce7, 0x4dc0, 0x99, 0xa7, 0xaf, 0x9e, 0x6b, 0x6a, 0x4e, 0x91);
+        internal static readonly Guid _SPGDF_ContextFree = new(0x4ddc926d, 0x6ce7, 0x4dc0, 0x99, 0xa7, 0xaf, 0x9e, 0x6b, 0x6a, 0x4e, 0x91);
 
         //
         internal const int INFINITE = unchecked((int)0xffffffff);

@@ -1,8 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Microsoft.Win32.SafeHandles;
 using System.Diagnostics;
+using Microsoft.Win32.SafeHandles;
 
 namespace System.Security.Cryptography
 {
@@ -34,6 +34,7 @@ namespace System.Security.Cryptography
 
             if (key == null || key.IsInvalid)
             {
+                key?.Dispose();
                 throw new CryptographicException();
             }
 
@@ -114,19 +115,24 @@ namespace System.Security.Cryptography
         private static SafeEcKeyHandle ImportPrimeCurveParameters(ECParameters parameters)
         {
             Debug.Assert(parameters.Curve.IsPrime);
-            SafeEcKeyHandle key = Interop.AndroidCrypto.EcKeyCreateByExplicitParameters(
-                parameters.Curve.CurveType,
-                parameters.Q.X, parameters.Q.X?.Length ?? 0,
-                parameters.Q.Y, parameters.Q.Y?.Length ?? 0,
-                parameters.D, parameters.D == null ? 0 : parameters.D.Length,
-                parameters.Curve.Prime!, parameters.Curve.Prime!.Length,
-                parameters.Curve.A!, parameters.Curve.A!.Length,
-                parameters.Curve.B!, parameters.Curve.B!.Length,
-                parameters.Curve.G.X!, parameters.Curve.G.X!.Length,
-                parameters.Curve.G.Y!, parameters.Curve.G.Y!.Length,
-                parameters.Curve.Order!, parameters.Curve.Order!.Length,
-                parameters.Curve.Cofactor, parameters.Curve.Cofactor!.Length,
-                parameters.Curve.Seed, parameters.Curve.Seed == null ? 0 : parameters.Curve.Seed.Length);
+            SafeEcKeyHandle key;
+            // SAFETY: To be audited
+            unsafe
+            {
+                key = Interop.AndroidCrypto.EcKeyCreateByExplicitParameters(
+                    parameters.Curve.CurveType,
+                    parameters.Q.X, parameters.Q.X?.Length ?? 0,
+                    parameters.Q.Y, parameters.Q.Y?.Length ?? 0,
+                    parameters.D, parameters.D == null ? 0 : parameters.D.Length,
+                    parameters.Curve.Prime!, parameters.Curve.Prime!.Length,
+                    parameters.Curve.A!, parameters.Curve.A!.Length,
+                    parameters.Curve.B!, parameters.Curve.B!.Length,
+                    parameters.Curve.G.X!, parameters.Curve.G.X!.Length,
+                    parameters.Curve.G.Y!, parameters.Curve.G.Y!.Length,
+                    parameters.Curve.Order!, parameters.Curve.Order!.Length,
+                    parameters.Curve.Cofactor, parameters.Curve.Cofactor!.Length,
+                    parameters.Curve.Seed, parameters.Curve.Seed == null ? 0 : parameters.Curve.Seed.Length);
+            }
 
             return key;
         }
@@ -134,19 +140,24 @@ namespace System.Security.Cryptography
         private static SafeEcKeyHandle ImportCharacteristic2CurveParameters(ECParameters parameters)
         {
             Debug.Assert(parameters.Curve.IsCharacteristic2);
-            SafeEcKeyHandle key = Interop.AndroidCrypto.EcKeyCreateByExplicitParameters(
-                parameters.Curve.CurveType,
-                parameters.Q.X, parameters.Q.X?.Length ?? 0,
-                parameters.Q.Y, parameters.Q.Y?.Length ?? 0,
-                parameters.D, parameters.D == null ? 0 : parameters.D.Length,
-                parameters.Curve.Polynomial!, parameters.Curve.Polynomial!.Length,
-                parameters.Curve.A!, parameters.Curve.A!.Length,
-                parameters.Curve.B!, parameters.Curve.B!.Length,
-                parameters.Curve.G.X!, parameters.Curve.G.X!.Length,
-                parameters.Curve.G.Y!, parameters.Curve.G.Y!.Length,
-                parameters.Curve.Order!, parameters.Curve.Order!.Length,
-                parameters.Curve.Cofactor, parameters.Curve.Cofactor!.Length,
-                parameters.Curve.Seed, parameters.Curve.Seed == null ? 0 : parameters.Curve.Seed.Length);
+            SafeEcKeyHandle key;
+            // SAFETY: To be audited
+            unsafe
+            {
+                key = Interop.AndroidCrypto.EcKeyCreateByExplicitParameters(
+                    parameters.Curve.CurveType,
+                    parameters.Q.X, parameters.Q.X?.Length ?? 0,
+                    parameters.Q.Y, parameters.Q.Y?.Length ?? 0,
+                    parameters.D, parameters.D == null ? 0 : parameters.D.Length,
+                    parameters.Curve.Polynomial!, parameters.Curve.Polynomial!.Length,
+                    parameters.Curve.A!, parameters.Curve.A!.Length,
+                    parameters.Curve.B!, parameters.Curve.B!.Length,
+                    parameters.Curve.G.X!, parameters.Curve.G.X!.Length,
+                    parameters.Curve.G.Y!, parameters.Curve.G.Y!.Length,
+                    parameters.Curve.Order!, parameters.Curve.Order!.Length,
+                    parameters.Curve.Cofactor, parameters.Curve.Cofactor!.Length,
+                    parameters.Curve.Seed, parameters.Curve.Seed == null ? 0 : parameters.Curve.Seed.Length);
+            }
 
             return key;
         }
@@ -175,7 +186,10 @@ namespace System.Security.Cryptography
             SafeEcKeyHandle? key = Interop.AndroidCrypto.EcKeyCreateByOid(oid);
 
             if (key == null || key.IsInvalid)
+            {
+                key?.Dispose();
                 throw new PlatformNotSupportedException(SR.Format(SR.Cryptography_CurveNotSupported, oid));
+            }
 
             return key;
         }

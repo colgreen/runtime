@@ -3,10 +3,11 @@
 
 using System;
 using System.Collections;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
+using System.Diagnostics.CodeAnalysis;
 using System.IO.Ports;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Signals = Interop.Termios.Signals;
@@ -20,27 +21,33 @@ namespace System.IO.Ports
         private const int IOLoopIdleTimeout = 2000;
         private bool _ioLoopFinished;
 
-        private SafeSerialDeviceHandle _handle;
+        private SafeSerialDeviceHandle? _handle;
         private int _baudRate;
         private StopBits _stopBits;
         private Parity _parity;
         private int _dataBits = 8;
-        private bool _rtsEnable;
+        private readonly bool _rtsEnable;
         private int _readTimeout;
         private int _writeTimeout;
-        private byte[] _tempBuf = new byte[1];
-        private Task _ioLoop;
-        private object _ioLoopLock = new object();
-        private ConcurrentQueue<SerialStreamIORequest> _readQueue = new ConcurrentQueue<SerialStreamIORequest>();
-        private ConcurrentQueue<SerialStreamIORequest> _writeQueue = new ConcurrentQueue<SerialStreamIORequest>();
+        private readonly byte[] _tempBuf = new byte[1];
+        private Task? _ioLoop;
+        private readonly object _ioLoopLock = new object();
+        // Use a Queue with locking instead of ConcurrentQueue because ConcurrentQueue preserves segments for
+        // observation when using TryPeek(). These segments will not clear out references after a dequeue
+        // and as a result they hold on to SerialStreamIORequest instances so that they cannot be GC'ed.
+        // This in turn means that any buffers that the client supplied are not eligible for GC either.
+        private readonly Queue<SerialStreamIORequest> _readQueue = new();
+        private readonly object _readQueueLock = new();
+        private readonly Queue<SerialStreamIORequest> _writeQueue = new();
+        private readonly object _writeQueueLock = new();
 
         private long _totalBytesRead;
         private long TotalBytesAvailable => _totalBytesRead + BytesToRead;
         private long _lastTotalBytesAvailable;
 
         // called when one character is received.
-        private SerialDataReceivedEventHandler _dataReceived;
-        internal event SerialDataReceivedEventHandler DataReceived
+        private SerialDataReceivedEventHandler? _dataReceived;
+        internal event SerialDataReceivedEventHandler? DataReceived
         {
             add
             {
@@ -59,8 +66,8 @@ namespace System.IO.Ports
         }
 
         // called when any of the pin/ring-related triggers occurs
-        private SerialPinChangedEventHandler _pinChanged;
-        internal event SerialPinChangedEventHandler PinChanged
+        private SerialPinChangedEventHandler? _pinChanged;
+        internal event SerialPinChangedEventHandler? PinChanged
         {
             add
             {
@@ -124,7 +131,11 @@ namespace System.IO.Ports
         {
             get
             {
-                return Interop.Termios.TermiosGetSpeed(_handle);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return Interop.Termios.TermiosGetSpeed(_handle!);
+                }
             }
             set
             {
@@ -132,9 +143,13 @@ namespace System.IO.Ports
                 {
                     CheckBaudRate(value);
 
-                    if (Interop.Termios.TermiosSetSpeed(_handle, value) < 0)
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        throw GetLastIOError();
+                        if (Interop.Termios.TermiosSetSpeed(_handle!, value) < 0)
+                        {
+                            throw GetLastIOError();
+                        }
                     }
 
                     _baudRate = value;
@@ -151,7 +166,11 @@ namespace System.IO.Ports
                 {
                     // Unlike Windows, there is no infinite break and positive value is platform dependent.
                     // As best guess, send break with default duration.
-                    Interop.Termios.TermiosSendBreak(_handle, 0);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Interop.Termios.TermiosSendBreak(_handle!, 0);
+                    }
                 }
                 _inBreak = value;
             }
@@ -159,19 +178,38 @@ namespace System.IO.Ports
 
         internal int BytesToWrite
         {
-            get { return Interop.Termios.TermiosGetAvailableBytes(_handle, false); }
+            get
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return Interop.Termios.TermiosGetAvailableBytes(_handle!, false);
+                }
+            }
         }
 
         internal int BytesToRead
         {
-            get { return Interop.Termios.TermiosGetAvailableBytes(_handle, true); }
+            get
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return Interop.Termios.TermiosGetAvailableBytes(_handle!, true);
+                }
+            }
         }
 
         internal bool CDHolding
         {
             get
             {
-                int status = Interop.Termios.TermiosGetSignal(_handle, Interop.Termios.Signals.SignalDcd);
+                int status;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    status = Interop.Termios.TermiosGetSignal(_handle!, Interop.Termios.Signals.SignalDcd);
+                }
                 if (status < 0)
                 {
                     throw GetLastIOError();
@@ -185,7 +223,12 @@ namespace System.IO.Ports
         {
             get
             {
-                int status = Interop.Termios.TermiosGetSignal(_handle, Interop.Termios.Signals.SignalCts);
+                int status;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    status = Interop.Termios.TermiosGetSignal(_handle!, Interop.Termios.Signals.SignalCts);
+                }
                 if (status < 0)
                 {
                     throw GetLastIOError();
@@ -199,7 +242,12 @@ namespace System.IO.Ports
         {
             get
             {
-                int status = Interop.Termios.TermiosGetSignal(_handle, Interop.Termios.Signals.SignalDsr);
+                int status;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    status = Interop.Termios.TermiosGetSignal(_handle!, Interop.Termios.Signals.SignalDsr);
+                }
                 if (status < 0)
                 {
                     throw GetLastIOError();
@@ -213,7 +261,12 @@ namespace System.IO.Ports
         {
             get
             {
-                int status = Interop.Termios.TermiosGetSignal(_handle, Interop.Termios.Signals.SignalDtr);
+                int status;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    status = Interop.Termios.TermiosGetSignal(_handle!, Interop.Termios.Signals.SignalDtr);
+                }
                 if (status < 0)
                 {
                     throw GetLastIOError();
@@ -224,16 +277,25 @@ namespace System.IO.Ports
 
             set
             {
-                if (Interop.Termios.TermiosGetSignal(_handle, Interop.Termios.Signals.SignalDtr, value ? 1 : 0) != 0)
+                // SAFETY: To be audited
+                unsafe
                 {
-                    throw GetLastIOError();
+                    if (Interop.Termios.TermiosGetSignal(_handle!, Interop.Termios.Signals.SignalDtr, value ? 1 : 0) != 0)
+                    {
+                        throw GetLastIOError();
+                    }
                 }
             }
         }
 
         private bool RtsEnabledNative()
         {
-            int status = Interop.Termios.TermiosGetSignal(_handle, Interop.Termios.Signals.SignalRts);
+            int status;
+            // SAFETY: To be audited
+            unsafe
+            {
+                status = Interop.Termios.TermiosGetSignal(_handle!, Interop.Termios.Signals.SignalRts);
+            }
             if (status < 0)
             {
                 throw GetLastIOError();
@@ -257,9 +319,13 @@ namespace System.IO.Ports
                 if ((_handshake == Handshake.RequestToSend || _handshake == Handshake.RequestToSendXOnXOff))
                     throw new InvalidOperationException(SR.CantSetRtsWithHandshaking);
 
-                if (Interop.Termios.TermiosGetSignal(_handle, Interop.Termios.Signals.SignalRts, value ? 1 : 0) != 0)
+                // SAFETY: To be audited
+                unsafe
                 {
-                    throw GetLastIOError();
+                    if (Interop.Termios.TermiosGetSignal(_handle!, Interop.Termios.Signals.SignalRts, value ? 1 : 0) != 0)
+                    {
+                        throw GetLastIOError();
+                    }
                 }
             }
         }
@@ -273,9 +339,13 @@ namespace System.IO.Ports
 
                 if (value != _handshake)
                 {
-                    if (Interop.Termios.TermiosReset(_handle, _baudRate, _dataBits, _stopBits, _parity, value) != 0)
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        throw new ArgumentException();
+                        if (Interop.Termios.TermiosReset(_handle!, _baudRate, _dataBits, _stopBits, _parity, value) != 0)
+                        {
+                            throw new ArgumentException();
+                        }
                     }
 
                     _handshake = value;
@@ -290,9 +360,13 @@ namespace System.IO.Ports
                 Debug.Assert(!(value < MinDataBits || value > MaxDataBits), "An invalid value was passed to DataBits");
                 if (value != _dataBits)
                 {
-                    if (Interop.Termios.TermiosReset(_handle, _baudRate, value, _stopBits, _parity, _handshake) != 0)
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        throw new ArgumentException();
+                        if (Interop.Termios.TermiosReset(_handle!, _baudRate, value, _stopBits, _parity, _handshake) != 0)
+                        {
+                            throw new ArgumentException();
+                        }
                     }
 
                     _dataBits = value;
@@ -308,9 +382,13 @@ namespace System.IO.Ports
 
                 if (value != _parity)
                 {
-                    if (Interop.Termios.TermiosReset(_handle, _baudRate, _dataBits, _stopBits, value, _handshake) != 0)
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        throw new ArgumentException();
+                        if (Interop.Termios.TermiosReset(_handle!, _baudRate, _dataBits, _stopBits, value, _handshake) != 0)
+                        {
+                            throw new ArgumentException();
+                        }
                     }
 
                     _parity = value;
@@ -325,9 +403,13 @@ namespace System.IO.Ports
                 Debug.Assert(!(value < StopBits.One || value > StopBits.OnePointFive), "An invalid value was passed to StopBits");
                 if (value != _stopBits)
                 {
-                    if (Interop.Termios.TermiosReset(_handle, _baudRate, _dataBits, value, _parity, _handshake) != 0)
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        throw new ArgumentException();
+                        if (Interop.Termios.TermiosReset(_handle!, _baudRate, _dataBits, value, _parity, _handshake) != 0)
+                        {
+                            throw new ArgumentException();
+                        }
                     }
 
                     _stopBits = value;
@@ -335,6 +417,7 @@ namespace System.IO.Ports
             }
         }
 
+#pragma warning disable CA1822
         internal bool DiscardNull
         {
             set
@@ -350,28 +433,46 @@ namespace System.IO.Ports
                 // Ignore.
             }
         }
+#pragma warning restore CA1822
+
+        private bool HasCancelledTasksToProcess
+        {
+            get => Volatile.Read(ref field);
+            set => Volatile.Write(ref field, value);
+        }
 
         internal void DiscardInBuffer()
         {
             if (_handle == null) InternalResources.FileNotOpen();
             // This may or may not work depending on hardware.
-            Interop.Termios.TermiosDiscard(_handle, Interop.Termios.Queue.ReceiveQueue);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.Termios.TermiosDiscard(_handle!, Interop.Termios.Queue.ReceiveQueue);
+            }
         }
 
         internal void DiscardOutBuffer()
         {
             if (_handle == null) InternalResources.FileNotOpen();
             // This may or may not work depending on hardware.
-            Interop.Termios.TermiosDiscard(_handle, Interop.Termios.Queue.SendQueue);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.Termios.TermiosDiscard(_handle!, Interop.Termios.Queue.SendQueue);
+            }
         }
 
+#pragma warning disable IDE0060
         internal void SetBufferSizes(int readBufferSize, int writeBufferSize)
         {
             if (_handle == null) InternalResources.FileNotOpen();
 
             // Ignore for now.
         }
+#pragma warning restore IDE0060
 
+        [MemberNotNullWhen(true, nameof(_handle))]
         internal bool IsOpen => _handle != null;
 
 
@@ -384,12 +485,16 @@ namespace System.IO.Ports
             if (_handle == null) InternalResources.FileNotOpen();
 
             SpinWait sw = default;
-            while (!_writeQueue.IsEmpty)
+            while (!IsWriteQueueEmpty())
             {
                 sw.SpinOnce();
             }
 
-            Interop.Termios.TermiosDrain(_handle);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.Termios.TermiosDrain(_handle!);
+            }
         }
 
         internal int ReadByte(int timeout)
@@ -405,7 +510,7 @@ namespace System.IO.Ports
 
         internal int Read(byte[] array, int offset, int count, int timeout)
         {
-            using (CancellationTokenSource cts = GetCancellationTokenSourceFromTimeout(timeout))
+            using (CancellationTokenSource? cts = GetCancellationTokenSourceFromTimeout(timeout))
             {
                 Task<int> t = ReadAsync(array, offset, count, cts?.Token ?? CancellationToken.None);
 
@@ -431,8 +536,11 @@ namespace System.IO.Ports
                 return Task<int>.FromResult(0); // return immediately if no bytes requested; no need for overhead.
 
             Memory<byte> buffer = new Memory<byte>(array, offset, count);
-            SerialStreamReadRequest result = new SerialStreamReadRequest(cancellationToken, buffer);
-            _readQueue.Enqueue(result);
+            SerialStreamReadRequest result = new SerialStreamReadRequest(this, cancellationToken, buffer);
+            lock (_readQueueLock)
+            {
+                _readQueue.Enqueue(result);
+            }
 
             EnsureIOLoopRunning();
 
@@ -447,8 +555,11 @@ namespace System.IO.Ports
             if (buffer.IsEmpty)
                 return new ValueTask<int>(0);
 
-            SerialStreamReadRequest result = new SerialStreamReadRequest(cancellationToken, buffer);
-            _readQueue.Enqueue(result);
+            SerialStreamReadRequest result = new SerialStreamReadRequest(this, cancellationToken, buffer);
+            lock (_readQueueLock)
+            {
+                _readQueue.Enqueue(result);
+            }
 
             EnsureIOLoopRunning();
 
@@ -464,8 +575,11 @@ namespace System.IO.Ports
                 return Task.CompletedTask; // return immediately if no bytes to write; no need for overhead.
 
             ReadOnlyMemory<byte> buffer = new ReadOnlyMemory<byte>(array, offset, count);
-            SerialStreamWriteRequest result = new SerialStreamWriteRequest(cancellationToken, buffer);
-            _writeQueue.Enqueue(result);
+            SerialStreamWriteRequest result = new SerialStreamWriteRequest(this, cancellationToken, buffer);
+            lock (_writeQueueLock)
+            {
+                _writeQueue.Enqueue(result);
+            }
 
             EnsureIOLoopRunning();
 
@@ -480,8 +594,11 @@ namespace System.IO.Ports
             if (buffer.IsEmpty)
                 return ValueTask.CompletedTask; // return immediately if no bytes to write; no need for overhead.
 
-            SerialStreamWriteRequest result = new SerialStreamWriteRequest(cancellationToken, buffer);
-            _writeQueue.Enqueue(result);
+            SerialStreamWriteRequest result = new SerialStreamWriteRequest(this, cancellationToken, buffer);
+            lock (_writeQueueLock)
+            {
+                _writeQueue.Enqueue(result);
+            }
 
             EnsureIOLoopRunning();
 
@@ -489,9 +606,9 @@ namespace System.IO.Ports
         }
 #endif
 
-        public override IAsyncResult BeginRead(byte[] array, int offset, int numBytes, AsyncCallback userCallback, object stateObject)
+        public override IAsyncResult BeginRead(byte[] array, int offset, int numBytes, AsyncCallback? userCallback, object? stateObject)
         {
-            return TaskToApm.Begin(ReadAsync(array, offset, numBytes), userCallback, stateObject);
+            return TaskToAsyncResult.Begin(ReadAsync(array, offset, numBytes), userCallback, stateObject);
         }
 
         // Will wait `timeout` miliseconds or until reading or writing is possible
@@ -517,9 +634,9 @@ namespace System.IO.Ports
                 eventsToPoll |= Interop.PollEvents.POLLOUT;
             }
 
-            Interop.PollEvents events = Interop.PollEvents.POLLNONE;
+            Interop.PollEvents events;
             Interop.Error ret = Interop.Serial.Poll(
-                _handle,
+                _handle!,
                 eventsToPoll,
                 timeout,
                 out events);
@@ -530,7 +647,7 @@ namespace System.IO.Ports
 
         internal void Write(byte[] array, int offset, int count, int timeout)
         {
-            using (CancellationTokenSource cts = GetCancellationTokenSourceFromTimeout(timeout))
+            using (CancellationTokenSource? cts = GetCancellationTokenSourceFromTimeout(timeout))
             {
                 Task t = WriteAsync(array, offset, count, cts?.Token ?? CancellationToken.None);
 
@@ -545,19 +662,19 @@ namespace System.IO.Ports
             }
         }
 
-        public override IAsyncResult BeginWrite(byte[] array, int offset, int count, AsyncCallback userCallback, object stateObject)
+        public override IAsyncResult BeginWrite(byte[] array, int offset, int count, AsyncCallback? userCallback, object? stateObject)
         {
-            return TaskToApm.Begin(WriteAsync(array, offset, count), userCallback, stateObject);
+            return TaskToAsyncResult.Begin(WriteAsync(array, offset, count), userCallback, stateObject);
         }
 
         public override void EndWrite(IAsyncResult asyncResult)
             => EndReadWrite(asyncResult);
 
-        private int EndReadWrite(IAsyncResult asyncResult)
+        private static int EndReadWrite(IAsyncResult asyncResult)
         {
             try
             {
-                return TaskToApm.End<int>(asyncResult);
+                return TaskToAsyncResult.End<int>(asyncResult);
             }
             catch (OperationCanceledException)
             {
@@ -567,12 +684,9 @@ namespace System.IO.Ports
 
         // this method is used by SerialPort upon SerialStream's creation
         internal SerialStream(string portName, int baudRate, Parity parity, int dataBits, StopBits stopBits, int readTimeout, int writeTimeout, Handshake handshake,
-            bool dtrEnable, bool rtsEnable, bool discardNull, byte parityReplace)
+            bool dtrEnable, bool rtsEnable, bool _1 /*discardNull*/, byte _2 /*parityReplace*/)
         {
-            if (portName == null)
-            {
-                throw new ArgumentNullException(nameof(portName));
-            }
+            ArgumentNullException.ThrowIfNull(portName);
 
             CheckBaudRate(baudRate);
 
@@ -593,16 +707,20 @@ namespace System.IO.Ports
                 _stopBits = stopBits;
                 _dataBits = dataBits;
 
-                if (Interop.Termios.TermiosReset(_handle, _baudRate, _dataBits, _stopBits, _parity, _handshake) != 0)
+                // SAFETY: To be audited
+                unsafe
                 {
-                    throw new ArgumentException();
+                    if (Interop.Termios.TermiosReset(_handle!, _baudRate, _dataBits, _stopBits, _parity, _handshake) != 0)
+                    {
+                        throw new ArgumentException();
+                    }
                 }
 
                 try
                 {
                     DtrEnable = dtrEnable;
                 }
-                catch (IOException) when (dtrEnable == false)
+                catch (IOException) when (!dtrEnable)
                 {
                     // An IOException can be thrown when using a virtual port from eg. socat, which doesn't implement
                     // the required termios command for setting DtrEnable, but it still works without setting the value
@@ -624,7 +742,7 @@ namespace System.IO.Ports
                         _rtsEnable = RtsEnabledNative();
                         RtsEnable = rtsEnable;
                     }
-                    catch (IOException) when (rtsEnable == false)
+                    catch (IOException) when (!rtsEnable)
                     {
                         // An IOException can be thrown when using a virtual port from eg. socat, which doesn't implement
                         // the required termios command for setting RtsEnable, but it still works without setting the value
@@ -665,18 +783,24 @@ namespace System.IO.Ports
 
         private void FinishPendingIORequests(Interop.ErrorInfo? error = null)
         {
-            while (_readQueue.TryDequeue(out SerialStreamIORequest r))
+            lock (_readQueueLock)
             {
-                r.Complete(error.HasValue ?
-                           Interop.GetIOException(error.Value) :
-                           InternalResources.FileNotOpenException());
+                while (_readQueue.TryDequeue(out SerialStreamIORequest? r))
+                {
+                    r!.Complete(error.HasValue ?
+                               Interop.GetIOException(error.Value) :
+                               InternalResources.FileNotOpenException());
+                }
             }
 
-            while (_writeQueue.TryDequeue(out SerialStreamIORequest r))
+            lock (_writeQueueLock)
             {
-                r.Complete(error.HasValue ?
-                           Interop.GetIOException(error.Value) :
-                           InternalResources.FileNotOpenException());
+                while (_writeQueue.TryDequeue(out SerialStreamIORequest? r))
+                {
+                    r!.Complete(error.HasValue ?
+                               Interop.GetIOException(error.Value) :
+                               InternalResources.FileNotOpenException());
+                }
             }
         }
 
@@ -710,9 +834,9 @@ namespace System.IO.Ports
             if (_dataReceived != null)
             {
                 ThreadPool.QueueUserWorkItem(s => {
-                        var thisRef = (SerialStream)s;
-                        thisRef._dataReceived?.Invoke(thisRef, new SerialDataReceivedEventArgs(SerialData.Chars));
-                    }, this);
+                    var thisRef = (SerialStream)s!;
+                    thisRef._dataReceived?.Invoke(thisRef, new SerialDataReceivedEventArgs(SerialData.Chars));
+                }, this);
             }
         }
 
@@ -721,9 +845,9 @@ namespace System.IO.Ports
             if (_pinChanged != null)
             {
                 ThreadPool.QueueUserWorkItem(s => {
-                        var thisRef = (SerialStream)s;
-                        thisRef._pinChanged?.Invoke(thisRef, new SerialPinChangedEventArgs(pinChanged));
-                    }, this);
+                    var thisRef = (SerialStream)s!;
+                    thisRef._pinChanged?.Invoke(thisRef, new SerialPinChangedEventArgs(pinChanged));
+                }, this);
             }
         }
 
@@ -732,29 +856,30 @@ namespace System.IO.Ports
             if (_dataReceived != null)
             {
                 ThreadPool.QueueUserWorkItem(s => {
-                        var thisRef = (SerialStream)s;
-                        SerialDataReceivedEventHandler dataReceived = thisRef._dataReceived;
-                        if (dataReceived != null)
-                        {
-                            dataReceived(thisRef, new SerialDataReceivedEventArgs(SerialData.Eof));
-                        }
-                    }, this);
+                    var thisRef = (SerialStream)s!;
+                    thisRef._dataReceived?.Invoke(thisRef, new SerialDataReceivedEventArgs(SerialData.Eof));
+                }, this);
             }
         }
 
         // should return non-negative integer meaning numbers of bytes read/written (0 for errors)
         private delegate int RequestProcessor(SerialStreamIORequest r);
-        private RequestProcessor _processReadDelegate;
-        private RequestProcessor _processWriteDelegate;
+        private readonly RequestProcessor _processReadDelegate;
+        private readonly RequestProcessor _processWriteDelegate;
 
-        private unsafe int ProcessRead(SerialStreamIORequest r)
+        private int ProcessRead(SerialStreamIORequest r)
         {
             SerialStreamReadRequest readRequest = (SerialStreamReadRequest)r;
             Span<byte> buff = readRequest.Buffer.Span;
             fixed (byte* bufPtr = buff)
             {
                 // assumes dequeue-ing happens on a single thread
-                int numBytes = Interop.Serial.Read(_handle, bufPtr, buff.Length);
+                int numBytes;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    numBytes = Interop.Serial.Read(_handle!, bufPtr, buff.Length);
+                }
 
                 if (numBytes < 0)
                 {
@@ -780,14 +905,19 @@ namespace System.IO.Ports
             return 0;
         }
 
-        private unsafe int ProcessWrite(SerialStreamIORequest r)
+        private int ProcessWrite(SerialStreamIORequest r)
         {
             SerialStreamWriteRequest writeRequest = (SerialStreamWriteRequest)r;
             ReadOnlySpan<byte> buff = writeRequest.Buffer.Span;
             fixed (byte* bufPtr = buff)
             {
                 // assumes dequeue-ing happens on a single thread
-                int numBytes = Interop.Serial.Write(_handle, bufPtr, buff.Length);
+                int numBytes;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    numBytes = Interop.Serial.Write(_handle!, bufPtr, buff.Length);
+                }
 
                 if (numBytes <= 0)
                 {
@@ -797,7 +927,7 @@ namespace System.IO.Ports
                     // numBytes == 0 means that there might be an error
                     if (lastError.Error != Interop.Error.SUCCESS && lastError.Error != Interop.Error.EWOULDBLOCK)
                     {
-                        r.Complete(Interop.GetIOException(lastError));
+                        r!.Complete(Interop.GetIOException(lastError));
                     }
                 }
                 else
@@ -817,30 +947,43 @@ namespace System.IO.Ports
         }
 
         // returns number of bytes read/written
-        private static int DoIORequest(ConcurrentQueue<SerialStreamIORequest> q, RequestProcessor op)
+        private static int DoIORequest(Queue<SerialStreamIORequest> q, object queueLock, RequestProcessor op)
         {
             // assumes dequeue-ing happens on a single thread
-            while (q.TryPeek(out SerialStreamIORequest r))
+            while (TryPeekNextRequest(out SerialStreamIORequest? r))
             {
-                if (r.IsCompleted)
-                {
-                    q.TryDequeue(out _);
-                    // take another item since we haven't processed anything
-                    continue;
-                }
-
-                int ret = op(r);
+                int ret = op(r!);
                 Debug.Assert(ret >= 0);
 
                 if (r.IsCompleted)
                 {
-                    q.TryDequeue(out _);
+                    lock (queueLock)
+                    {
+                        q.TryDequeue(out _);
+                    }
                 }
 
                 return ret;
             }
 
             return 0;
+
+            bool TryPeekNextRequest([NotNullWhen(true)] out SerialStreamIORequest? r)
+            {
+                lock (queueLock)
+                {
+                    while (q.TryPeek(out r))
+                    {
+                        if (!r.IsCompleted)
+                        {
+                            return true;
+                        }
+                        q.TryDequeue(out _);
+                    }
+                }
+                r = null;
+                return false;
+            }
         }
 
         private void IOLoop()
@@ -851,14 +994,26 @@ namespace System.IO.Ports
             bool lastIsIdle = false;
             int ticksWhenIdleStarted = 0;
 
-            Signals lastSignals = _pinChanged != null ? Interop.Termios.TermiosGetAllSignals(_handle) : Signals.Error;
+            Signals lastSignals;
+            // SAFETY: To be audited
+            unsafe
+            {
+                lastSignals = _pinChanged != null ? Interop.Termios.TermiosGetAllSignals(_handle!) : Signals.Error;
+            }
 
             bool IsNoEventRegistered() => _dataReceived == null && _pinChanged == null;
 
             while (IsOpen && !eofReceived && !_ioLoopFinished)
             {
-                bool hasPendingReads = !_readQueue.IsEmpty;
-                bool hasPendingWrites = !_writeQueue.IsEmpty;
+                if (HasCancelledTasksToProcess)
+                {
+                    HasCancelledTasksToProcess = false;
+                    RemoveCompletedTasks(_readQueue, _readQueueLock);
+                    RemoveCompletedTasks(_writeQueue, _writeQueueLock);
+                }
+
+                bool hasPendingReads = !IsReadQueueEmpty();
+                bool hasPendingWrites = !IsWriteQueueEmpty();
 
                 bool hasPendingIO = hasPendingReads || hasPendingWrites;
                 bool isIdle = IsNoEventRegistered() && !hasPendingIO;
@@ -880,7 +1035,7 @@ namespace System.IO.Ports
                             lock (_ioLoopLock)
                             {
                                 // double check we are done under lock
-                                if (IsNoEventRegistered() && _readQueue.IsEmpty && _writeQueue.IsEmpty)
+                                if (IsNoEventRegistered() && IsReadQueueEmpty() && IsWriteQueueEmpty())
                                 {
                                     _ioLoop = null;
                                     break;
@@ -920,13 +1075,13 @@ namespace System.IO.Ports
 
                     if (events.HasFlag(Interop.PollEvents.POLLIN))
                     {
-                        int bytesRead = DoIORequest(_readQueue, _processReadDelegate);
+                        int bytesRead = DoIORequest(_readQueue, _readQueueLock, _processReadDelegate);
                         _totalBytesRead += bytesRead;
                     }
 
                     if (events.HasFlag(Interop.PollEvents.POLLOUT))
                     {
-                        DoIORequest(_writeQueue, _processWriteDelegate);
+                        DoIORequest(_writeQueue, _writeQueueLock, _processWriteDelegate);
                     }
                 }
 
@@ -946,7 +1101,12 @@ namespace System.IO.Ports
                     // This would require spinning new thread and also would potentially trigger events when
                     // user didn't have time to respond.
                     // Diffing seems like a better solution.
-                    Signals current = Interop.Termios.TermiosGetAllSignals(_handle);
+                    Signals current;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        current = Interop.Termios.TermiosGetAllSignals(_handle!);
+                    }
 
                     // There is no really good action we can take when this errors so just ignore
                     // a sinle event.
@@ -955,8 +1115,7 @@ namespace System.IO.Ports
                         Signals changed = current ^ lastSignals;
                         if (changed != Signals.None)
                         {
-                            SerialPinChange pinChanged = SignalsToPinChanges(changed);
-                            RaisePinChanged(pinChanged);
+                            NotifyPinChanges(changed);
                         }
                     }
 
@@ -967,26 +1126,56 @@ namespace System.IO.Ports
             }
         }
 
-        private static SerialPinChange SignalsToPinChanges(Signals signals)
+        private static void RemoveCompletedTasks(Queue<SerialStreamIORequest> queue, object queueLock)
         {
-            SerialPinChange pinChanges = default;
-
-            if (signals.HasFlag(Signals.SignalCts))
-                pinChanges |= SerialPinChange.CtsChanged;
-
-            if (signals.HasFlag(Signals.SignalDsr))
-                pinChanges |= SerialPinChange.DsrChanged;
-
-            if (signals.HasFlag(Signals.SignalDcd))
-                pinChanges |= SerialPinChange.CDChanged;
-
-            if (signals.HasFlag(Signals.SignalRng))
-                pinChanges |= SerialPinChange.Ring;
-
-            return pinChanges;
+            // assumes dequeue-ing happens on a single thread
+            lock (queueLock)
+            {
+                while (queue.TryPeek(out var r) && r.IsCompleted)
+                    queue.TryDequeue(out _);
+            }
         }
 
-        private static CancellationTokenSource GetCancellationTokenSourceFromTimeout(int timeoutMs)
+        private bool IsReadQueueEmpty()
+        {
+            lock (_readQueueLock)
+            {
+                return _readQueue.Count == 0;
+            }
+        }
+
+        private bool IsWriteQueueEmpty()
+        {
+            lock (_writeQueueLock)
+            {
+                return _writeQueue.Count == 0;
+            }
+        }
+
+        private void NotifyPinChanges(Signals signals)
+        {
+            if (signals.HasFlag(Signals.SignalCts))
+            {
+                RaisePinChanged(SerialPinChange.CtsChanged);
+            }
+
+            if (signals.HasFlag(Signals.SignalDsr))
+            {
+                RaisePinChanged(SerialPinChange.DsrChanged);
+            }
+
+            if (signals.HasFlag(Signals.SignalDcd))
+            {
+                RaisePinChanged(SerialPinChange.CDChanged);
+            }
+
+            if (signals.HasFlag(Signals.SignalRng))
+            {
+                RaisePinChanged(SerialPinChange.Ring);
+            }
+        }
+
+        private static CancellationTokenSource? GetCancellationTokenSourceFromTimeout(int timeoutMs)
         {
             return timeoutMs == SerialPort.InfiniteTimeout ?
                 null :
@@ -1001,14 +1190,19 @@ namespace System.IO.Ports
         private abstract class SerialStreamIORequest : TaskCompletionSource<int>
         {
             public bool IsCompleted => Task.IsCompleted;
-            private CancellationToken _cancellationToken;
+            private readonly SerialStream _parent;
             private readonly CancellationTokenRegistration _cancellationTokenRegistration;
 
-            protected SerialStreamIORequest(CancellationToken ct)
+            protected SerialStreamIORequest(SerialStream parent, CancellationToken ct)
                 : base(TaskCreationOptions.RunContinuationsAsynchronously)
             {
-                _cancellationToken = ct;
-                _cancellationTokenRegistration = ct.Register(s => ((TaskCompletionSource<int>)s).TrySetCanceled(), this);
+                _parent = parent;
+                _cancellationTokenRegistration = ct.Register(s =>
+                {
+                    var request = (SerialStreamIORequest)s!;
+                    request.TrySetCanceled();
+                    request._parent.HasCancelledTasksToProcess = true;
+                }, this);
             }
 
             internal void Complete(int numBytes)
@@ -1026,10 +1220,10 @@ namespace System.IO.Ports
 
         private sealed class SerialStreamReadRequest : SerialStreamIORequest
         {
-            public Memory<byte> Buffer { get; private set; }
+            public Memory<byte> Buffer { get; }
 
-            public SerialStreamReadRequest(CancellationToken ct, Memory<byte> buffer)
-                : base(ct)
+            public SerialStreamReadRequest(SerialStream parent, CancellationToken ct, Memory<byte> buffer)
+                : base(parent, ct)
             {
                 Buffer = buffer;
             }
@@ -1039,8 +1233,8 @@ namespace System.IO.Ports
         {
             public ReadOnlyMemory<byte> Buffer { get; private set; }
 
-            public SerialStreamWriteRequest(CancellationToken ct, ReadOnlyMemory<byte> buffer)
-                : base(ct)
+            public SerialStreamWriteRequest(SerialStream parent, CancellationToken ct, ReadOnlyMemory<byte> buffer)
+                : base(parent, ct)
             {
                 Buffer = buffer;
             }

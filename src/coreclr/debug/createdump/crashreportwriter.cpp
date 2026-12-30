@@ -4,7 +4,7 @@
 #include "createdump.h"
 
 // Include the .NET Core version string instead of link because it is "static".
-#include "version.c"
+#include "_version.c"
 
 CrashReportWriter::CrashReportWriter(CrashInfo& crashInfo) :
     m_crashInfo(crashInfo)
@@ -33,7 +33,7 @@ CrashReportWriter::WriteCrashReport(const std::string& dumpFileName)
 {
     std::string crashReportFile(dumpFileName);
     crashReportFile.append(".crashreport.json");
-    printf("Writing crash report to file %s\n", crashReportFile.c_str());
+    printf_status("Writing crash report to file %s\n", crashReportFile.c_str());
     try
     {
         if (!OpenWriter(crashReportFile.c_str())) {
@@ -41,10 +41,11 @@ CrashReportWriter::WriteCrashReport(const std::string& dumpFileName)
         }
         WriteCrashReport();
         CloseWriter();
+        printf_status("Crash report successfully written\n");
     }
     catch (const std::exception& e)
     {
-        fprintf(stderr, "Writing the crash report file FAILED\n");
+        printf_error("Writing the crash report file FAILED\n");
 
         // Delete the partial json file on error
         remove(crashReportFile.c_str());
@@ -84,18 +85,20 @@ CrashReportWriter::WriteCrashReport()
     {
         OpenObject();
         bool crashed = false;
-        if (thread->ManagedExceptionObject() != 0)
+        if (thread->Tid() == m_crashInfo.CrashThread())
         {
             crashed = true;
-            exceptionType = "0x05000000";   // ManagedException
-        }
-        else
-        {
-            if (thread->Tid() == m_crashInfo.CrashThread())
+            if (thread->ManagedExceptionObject() != 0)
             {
-                crashed = true;
+                exceptionType = "0x05000000";   // ManagedException
+            }
+            else
+            {
                 switch (m_crashInfo.Signal())
                 {
+                case 0:
+                    break;
+
                 case SIGILL:
                     exceptionType = "0x50000000";
                     break;
@@ -121,8 +124,11 @@ CrashReportWriter::WriteCrashReport()
                     break;
 
                 case SIGABRT:
-                default:
                     exceptionType = "0x30000000";
+                    break;
+
+                default:
+                    exceptionType = "0x00000000";
                     break;
                 }
             }
@@ -152,13 +158,13 @@ CrashReportWriter::WriteCrashReport()
         for (auto iterator = thread->StackFrames().cbegin(); iterator != thread->StackFrames().cend(); ++iterator)
         {
             if (thread->IsBeginRepeat(iterator))
-            { 
+            {
                 OpenObject();
                 WriteValue32("repeated", thread->NumRepeatedFrames());
                 OpenArray("repeated_frames");
             }
             if (thread->IsEndRepeat(iterator))
-            { 
+            {
                 CloseArray();   // repeated_frames
                 CloseObject();
             }
@@ -169,17 +175,17 @@ CrashReportWriter::WriteCrashReport()
     }
     CloseArray();               // threads
     CloseObject();              // payload
-#ifdef __APPLE__
     OpenObject("parameters");
     if (exceptionType != nullptr)
     {
         WriteValue("ExceptionType", exceptionType);
     }
+#ifdef __APPLE__
     WriteSysctl("kern.osproductversion", "OSVersion");
     WriteSysctl("hw.model", "SystemModel");
     WriteValue("SystemManufacturer", "apple");
-    CloseObject();              // parameters
 #endif // __APPLE__
+    CloseObject();              // parameters
 }
 
 #ifdef __APPLE__
@@ -190,7 +196,7 @@ CrashReportWriter::WriteSysctl(const char* sysctlname, const char* valueName)
     size_t size = 0;
     if (sysctlbyname(sysctlname, nullptr, &size, NULL, 0) >= 0)
     {
-        ArrayHolder<char> buffer = new char[size];
+        AStringHolder buffer(new char[size]);
         if (sysctlbyname(sysctlname, buffer, &size, NULL, 0) >= 0)
         {
             WriteValue(valueName, buffer);
@@ -217,6 +223,7 @@ CrashReportWriter::WriteStackFrame(const StackFrame& frame)
     WriteValue64("stack_pointer", frame.StackPointer());
     WriteValue64("native_address", frame.InstructionPointer());
     WriteValue64("native_offset", frame.NativeOffset());
+    WriteValue64("native_image_offset", (frame.InstructionPointer() - frame.ModuleAddress()));
     if (frame.IsManaged())
     {
         WriteValue32("token", frame.Token());
@@ -225,10 +232,10 @@ CrashReportWriter::WriteStackFrame(const StackFrame& frame)
     IXCLRDataMethodInstance* pMethod = frame.GetMethod();
     if (pMethod != nullptr)
     {
-        ArrayHolder<WCHAR> wszUnicodeName = new WCHAR[MAX_LONGPATH + 1];
+        WStringHolder wszUnicodeName(new WCHAR[MAX_LONGPATH + 1]);
         if (SUCCEEDED(pMethod->GetName(0, MAX_LONGPATH, nullptr, wszUnicodeName)))
         {
-            std::string methodName = FormatString("%S", wszUnicodeName.GetPtr());
+            std::string methodName = ConvertString(wszUnicodeName);
             WriteValue("method_name", methodName.c_str());
         }
     }
@@ -266,7 +273,7 @@ CrashReportWriter::OpenWriter(const char* fileName)
     m_fd = open(fileName, O_WRONLY|O_CREAT|O_TRUNC, S_IWUSR | S_IRUSR);
     if (m_fd == -1)
     {
-        fprintf(stderr, "Could not create json file %s: %d %s\n", fileName, errno, strerror(errno));
+        printf_error("Could not create json file '%s': %s (%d)\n", fileName, strerror(errno), errno);
         return false;
     }
     Write("{\n");
@@ -304,7 +311,7 @@ CrashReportWriter::Indent(std::string& text)
 }
 
 void
-CrashReportWriter::WriteSeperator(std::string& text)
+CrashReportWriter::WriteSeparator(std::string& text)
 {
     if (m_comma)
     {
@@ -318,7 +325,7 @@ void
 CrashReportWriter::OpenValue(const char* key, char marker)
 {
     std::string text;
-    WriteSeperator(text);
+    WriteSeparator(text);
     if (key != nullptr)
     {
         text.append("\"");
@@ -349,10 +356,10 @@ void
 CrashReportWriter::WriteValue(const char* key, const char* value)
 {
     std::string text;
-    WriteSeperator(text);
+    WriteSeparator(text);
     text.append("\"");
     text.append(key);
-    text.append("\" : \"");
+    text.append("\": \"");
     text.append(value);
     text.append("\"");
     m_comma = true;

@@ -4,49 +4,45 @@
 #
 
 scriptroot="$( cd -P "$( dirname "$0" )" && pwd )"
+reporoot="$(cd "$scriptroot"/../..; pwd -P)"
 
 if [[ "$#" -lt 4 ]]; then
   echo "Usage..."
-  echo "gen-buildsys.sh <path to top level CMakeLists.txt> <path to intermediate directory> <Architecture> <compiler> <compiler major version> <compiler minor version> [build flavor] [ninja] [scan-build] [cmakeargs]"
+  echo "gen-buildsys.sh <path to top level CMakeLists.txt> <path to intermediate directory> <Architecture> <Os> <compiler> [ninja] [scan-build] [cmakeargs]"
   echo "Specify the path to the top level CMake file."
   echo "Specify the path that the build system files are generated in."
-  echo "Specify the target architecture."
+  echo "Specify the host architecture (the architecture the built tools should run on)."
   echo "Specify the name of compiler (clang or gcc)."
-  echo "Specify the major version of compiler."
-  echo "Specify the minor version of compiler."
-  echo "Optionally specify the build configuration (flavor.) Defaults to DEBUG."
   echo "Optionally specify 'scan-build' to enable build with clang static analyzer."
   echo "Use the Ninja generator instead of the Unix Makefiles generator."
-  echo "Pass additional arguments to CMake call."
+  echo "Pass additional arguments to CMake, such as -DCMAKE_BUILD_TYPE=Debug."
   exit 1
 fi
 
-build_arch="$3"
-compiler="$4"
-majorVersion="$5"
-minorVersion="$6"
+host_arch="$3"
+target_os="$4"
+compiler="$5"
 
-source "$scriptroot/init-compiler.sh" "$build_arch" "$compiler" "$majorVersion" "$minorVersion"
+if [[ "$compiler" != "default" ]]; then
+    build_arch="$host_arch" compiler="$compiler" . "$scriptroot/../common/native/init-compiler.sh"
 
-CCC_CC="$CC"
-CCC_CXX="$CXX"
+    CCC_CC="$CC"
+    CCC_CXX="$CXX"
+fi
 
 export CCC_CC CCC_CXX
 
-buildtype=DEBUG
+build_arch="$host_arch" target_os="$target_os" . "$scriptroot/init-cmake-toolchain.sh"
+
 code_coverage=OFF
 build_tests=OFF
 scan_build=OFF
 generator="Unix Makefiles"
-__UnprocessedCMakeArgs=""
+__UnprocessedCMakeArgs=()
 
-for i in "${@:7}"; do
+for i in "${@:6}"; do
     upperI="$(echo "$i" | tr "[:lower:]" "[:upper:]")"
     case "$upperI" in
-      # Possible build types are DEBUG, CHECKED, RELEASE, RELWITHDEBINFO.
-      DEBUG | CHECKED | RELEASE | RELWITHDEBINFO)
-      buildtype="$upperI"
-      ;;
       NINJA)
       generator=Ninja
       ;;
@@ -55,33 +51,32 @@ for i in "${@:7}"; do
       scan_build=ON
       ;;
       *)
-      __UnprocessedCMakeArgs="${__UnprocessedCMakeArgs}${__UnprocessedCMakeArgs:+ }$i"
+      __UnprocessedCMakeArgs+=("$i")
     esac
 done
 
 cmake_extra_defines=
 if [[ "$CROSSCOMPILE" == "1" ]]; then
-    platform="$(uname)"
-    # OSX doesn't use rootfs
-    if ! [[ -n "$ROOTFS_DIR" || "$platform" == "Darwin" ]]; then
+    platform="$(uname -s | tr '[:upper:]' '[:lower:]')"
+    # OSX doesn't use rootfs; OpenHarmony uses its NDK toolchain
+    if ! [[ -n "$ROOTFS_DIR" || "$platform" == "darwin" || "$target_os" == "openharmony" ]]; then
         echo "ROOTFS_DIR not set for crosscompile"
         exit 1
     fi
 
-    TARGET_BUILD_ARCH="$build_arch"
+    TARGET_BUILD_ARCH="$host_arch"
     export TARGET_BUILD_ARCH
 
     cmake_extra_defines="$cmake_extra_defines -C $scriptroot/tryrun.cmake"
 
-    if [[ "$platform" == "Darwin" ]]; then
+    if [[ "$platform" == "darwin" ]]; then
         cmake_extra_defines="$cmake_extra_defines -DCMAKE_SYSTEM_NAME=Darwin"
+    elif [[ "$target_os" == "openharmony" ]]; then
+        # OpenHarmony NDK toolchain is injected by build-commons.sh; do not override it.
+        true
     else
         cmake_extra_defines="$cmake_extra_defines -DCMAKE_TOOLCHAIN_FILE=$scriptroot/../common/cross/toolchain.cmake"
     fi
-fi
-
-if [[ "$build_arch" == "armel" ]]; then
-    cmake_extra_defines="$cmake_extra_defines -DARM_SOFTFP=1"
 fi
 
 if ! cmake_command=$(command -v cmake); then
@@ -93,34 +88,69 @@ if [[ "$scan_build" == "ON" && -n "$SCAN_BUILD_COMMAND" ]]; then
     cmake_command="$SCAN_BUILD_COMMAND $cmake_command"
 fi
 
-if [[ "$build_arch" == "wasm" ]]; then
-    cmake_command="emcmake $cmake_command"
+if [[ -n "$CMAKE_CONFIGURE_COMMAND_WRAPPER" ]]; then
+    cmake_command="$CMAKE_CONFIGURE_COMMAND_WRAPPER $cmake_command"
 fi
 
-cmake_args_to_cache="$scan_build\n$SCAN_BUILD_COMMAND\n$generator\n$__UnprocessedCMakeArgs"
-cmake_args_cache_file="$2/cmake_cmd_line.txt"
-if [[ -z "$__ConfigureOnly" ]]; then
-    if [[ -e "$cmake_args_cache_file" ]]; then
-        cmake_args_cache=$(<"$cmake_args_cache_file")
-        if [[ "$cmake_args_cache" == "$cmake_args_to_cache" ]]; then
-            echo "CMake command line is unchanged. Reusing previous cache instead of regenerating."
-            exit 0
-        fi
+cmake_initial_cache_args=()
+if [[ -n "$CMAKE_INITIAL_CACHE" ]]; then
+    cmake_initial_cache_args+=("-C" "$CMAKE_INITIAL_CACHE")
+fi
+
+cmake_toolchain_args=()
+if [[ -n "$CLR_CMAKE_TARGET_OS" ]]; then
+    cmake_toolchain_args+=("-DCLR_CMAKE_TARGET_OS=$CLR_CMAKE_TARGET_OS")
+fi
+if [[ -n "$CLR_CMAKE_TARGET_ARCH" ]]; then
+    cmake_toolchain_args+=("-DCLR_CMAKE_TARGET_ARCH=$CLR_CMAKE_TARGET_ARCH")
+fi
+if [[ -n "$CMAKE_TOOLCHAIN_FILE" ]]; then
+    cmake_toolchain_args+=("-DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE")
+fi
+
+# CMake detects the compiler only on a build directory's first configure. Later configures keep the
+# cached compiler even when the toolchain file, CC/CXX or a cmake wrapper such as emcmake now select a
+# different one, for example a new SDK version in the versioned wasm tool cache. Record those inputs
+# next to the cache and reconfigure from scratch when they change.
+compiler_inputs="CMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE:-}"$'\n'"CC=${CC:-}"$'\n'"CXX=${CXX:-}"
+for arg in $cmake_extra_defines "${__UnprocessedCMakeArgs[@]}" "${cmake_toolchain_args[@]}"; do
+    case "$arg" in
+        -DCMAKE_TOOLCHAIN_FILE=*|-DCMAKE_TOOLCHAIN_FILE:*=*) compiler_inputs+=$'\n'"$arg" ;;
+    esac
+done
+# The compiler's version, which changes when the compiler behind an unchanged path is replaced, e.g. by an
+# Xcode update (/usr/bin/clang is a shim) or a distro package upgrade.
+if [[ -n "${CC:-}" ]]; then
+    compiler_inputs+=$'\n'"$("$CC" --version 2>/dev/null | head -n 1)"
+fi
+# The cmake command, including any wrapper such as emcmake or scan-build, resolved to full paths.
+for tool in $cmake_command; do
+    compiler_inputs+=$'\n'"$(command -v "$tool" || echo "$tool")"
+done
+
+compiler_inputs_file="$2/cmake_compiler_inputs.txt"
+cmake_fresh=()
+if [[ -f "$2/CMakeCache.txt" && "$(cat "$compiler_inputs_file" 2>/dev/null)" != "$compiler_inputs" ]]; then
+    echo "CMake compiler inputs changed since $2 was last configured; reconfiguring from scratch."
+    cmake_fresh=("--fresh")
+    # Also delete the previous compiler's outputs: ninja and make rebuild an object only when its command
+    # line changes, which it doesn't when the compiler at the same path is replaced (e.g. an Xcode update).
+    if [[ -f "$compiler_inputs_file" ]]; then
+        cmake --build "$2" --target clean
     fi
-    echo $cmake_args_to_cache > $cmake_args_cache_file
 fi
 
-# We have to be able to build with CMake 3.6.2, so we can't use the -S or -B options
-pushd "$2"
-
-# Include CMAKE_USER_MAKE_RULES_OVERRIDE as uninitialized since it will hold its value in the CMake cache otherwise can cause issues when branch switching
 $cmake_command \
+  "${cmake_fresh[@]}" \
   --no-warn-unused-cli \
+  "${cmake_initial_cache_args[@]}" \
   -G "$generator" \
-  "-DCMAKE_BUILD_TYPE=$buildtype" \
   "-DCMAKE_INSTALL_PREFIX=$__CMakeBinDir" \
   $cmake_extra_defines \
-  $__UnprocessedCMakeArgs \
-  "$1"
+  "${__UnprocessedCMakeArgs[@]}" \
+  "${cmake_toolchain_args[@]}" \
+  -S "$1" \
+  -B "$2" \
+  && printf '%s\n' "$compiler_inputs" > "$compiler_inputs_file"
 
-popd
+# don't add anything after this line so the cmake exit code gets propagated correctly

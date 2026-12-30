@@ -2,8 +2,8 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
-using System.Security;
 using System.Runtime.InteropServices;
+using System.Security;
 
 namespace Microsoft.Win32.SafeHandles
 {
@@ -16,7 +16,11 @@ namespace Microsoft.Win32.SafeHandles
 
         protected override bool ReleaseHandle()
         {
-            Interop.Crypto.EvpCipherDestroy(handle);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.Crypto.EvpCipherDestroy(handle);
+            }
             SetHandle(IntPtr.Zero);
             return true;
         }

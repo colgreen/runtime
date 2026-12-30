@@ -208,9 +208,7 @@ namespace System.Linq.Expressions.Tests
 
         #endregion
 
-#if FEATURE_COMPILE
-        [Fact]
-        [ActiveIssue("https://github.com/mono/mono/issues/14919", TestRuntimes.Mono)]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsNotLinqExpressionsBuiltWithIsInterpretingOnly))]
         public static void VerifyIL_ShortNegateChecked()
         {
             ParameterExpression param = Expression.Parameter(typeof(short));
@@ -229,7 +227,5 @@ namespace System.Linq.Expressions.Tests
                     IL_0004: ret
                 }");
         }
-#endif
-
     }
 }

@@ -39,12 +39,10 @@
 #include <mono/metadata/environment.h>
 #include "mono/metadata/profiler-private.h"
 #include <mono/metadata/reflection-internals.h>
-#include <mono/metadata/w32event.h>
-#include <mono/metadata/w32process.h>
 #include <mono/metadata/custom-attrs-internals.h>
 #include <mono/metadata/abi-details.h>
 #include <mono/metadata/runtime.h>
-#include <mono/utils/strenc.h>
+#include <mono/metadata/metadata-update.h>
 #include <mono/utils/mono-counters.h>
 #include <mono/utils/mono-error-internals.h>
 #include <mono/utils/mono-memory-model.h>
@@ -52,7 +50,7 @@
 #include <mono/utils/mono-threads.h>
 #include <mono/utils/mono-threads-coop.h>
 #include <mono/utils/mono-logger-internals.h>
-#include "cominterop.h"
+#include <minipal/getexepath.h>
 #include <mono/utils/w32api.h>
 #include <mono/utils/unlocked.h>
 #include "external-only.h"
@@ -88,26 +86,27 @@ mono_string_to_utf8_internal (MonoMemPool *mp, MonoImage *image, MonoString *s, 
 static char *
 mono_string_to_utf8_mp	(MonoMemPool *mp, MonoString *s, MonoError *error);
 
+static MonoArray*
+mono_array_new_specific_internal (MonoVTable *vtable, uintptr_t n, gboolean pinned, MonoError *error);
+
 /* Class lazy loading functions */
 static GENERATE_GET_CLASS_WITH_CACHE (pointer, "System.Reflection", "Pointer")
 static GENERATE_GET_CLASS_WITH_CACHE (unhandled_exception_event_args, "System", "UnhandledExceptionEventArgs")
 static GENERATE_GET_CLASS_WITH_CACHE (first_chance_exception_event_args, "System.Runtime.ExceptionServices", "FirstChanceExceptionEventArgs")
-static GENERATE_GET_CLASS_WITH_CACHE (sta_thread_attribute, "System", "STAThreadAttribute")
+static GENERATE_TRY_GET_CLASS_WITH_CACHE (sta_thread_attribute, "System", "STAThreadAttribute")
 static GENERATE_GET_CLASS_WITH_CACHE (activation_services, "System.Runtime.Remoting.Activation", "ActivationServices")
 static GENERATE_TRY_GET_CLASS_WITH_CACHE (execution_context, "System.Threading", "ExecutionContext")
 
 #define ldstr_lock() mono_coop_mutex_lock (&ldstr_section)
 #define ldstr_unlock() mono_coop_mutex_unlock (&ldstr_section)
 static MonoCoopMutex ldstr_section;
-/* Used by remoting proxies */
-static MonoMethod *create_proxy_for_type_method;
 static MonoGHashTable *ldstr_table;
 
 static GString *
 quote_escape_and_append_string (char *src_str, GString *target_str);
 
 static GString *
-format_cmd_line (int argc, char **argv, gboolean add_host);
+format_cmd_line (int argc, char **argv);
 
 /**
  * mono_runtime_object_init:
@@ -179,21 +178,21 @@ mono_runtime_object_init_checked (MonoObject *this_obj_raw, MonoError *error)
 Note it doesn't say anything about domains - only threads.
 
 2. If the type is initialized you are done.
-2.1. If the type is not yet initialized, try to take an 
-     initialization lock.  
-2.2. If successful, record this thread as responsible for 
+2.1. If the type is not yet initialized, try to take an
+     initialization lock.
+2.2. If successful, record this thread as responsible for
      initializing the type and proceed to step 2.3.
-2.2.1. If not, see whether this thread or any thread 
+2.2.1. If not, see whether this thread or any thread
      waiting for this thread to complete already holds the lock.
-2.2.2. If so, return since blocking would create a deadlock.  This thread 
-     will now see an incompletely initialized state for the type, 
+2.2.2. If so, return since blocking would create a deadlock.  This thread
+     will now see an incompletely initialized state for the type,
      but no deadlock will arise.
 2.2.3  If not, block until the type is initialized then return.
-2.3 Initialize the parent type and then all interfaces implemented 
+2.3 Initialize the parent type and then all interfaces implemented
     by this type.
 2.4 Execute the type initialization code for this type.
-2.5 Mark the type as initialized, release the initialization lock, 
-    awaken any threads waiting for this type to be initialized, 
+2.5 Mark the type as initialized, release the initialization lock,
+    awaken any threads waiting for this type to be initialized,
     and return.
 
 */
@@ -266,7 +265,7 @@ mono_thread_set_main (MonoThread *thread)
 	static gboolean registered = FALSE;
 
 	if (!registered) {
-		void *key = thread->internal_thread ? (void *) MONO_UINT_TO_NATIVE_THREAD_ID (thread->internal_thread->tid) : NULL;
+		void *key = thread->internal_thread ? (gpointer)(gsize) MONO_UINT_TO_NATIVE_THREAD_ID (thread->internal_thread->tid) : NULL;
 		MONO_GC_REGISTER_ROOT_SINGLE (main_thread, MONO_ROOT_SOURCE_THREADING, key, "Thread Main Object");
 		registered = TRUE;
 	}
@@ -321,14 +320,19 @@ get_type_init_exception_for_vtable (MonoVTable *vtable)
 
 	if (!vtable->init_failed)
 		g_error ("Trying to get the init exception for a non-failed vtable of class %s", mono_type_get_full_name (klass));
-	
-	/* 
+
+	mono_mem_manager_init_reflection_hashes (mem_manager);
+
+	/*
 	 * If the initializing thread was rudely aborted, the exception is not stored
 	 * in the hash.
 	 */
 	ex = NULL;
 	mono_mem_manager_lock (mem_manager);
-	ex = (MonoException *)mono_g_hash_table_lookup (mem_manager->type_init_exception_hash, klass);
+	if (mem_manager->collectible)
+		ex = (MonoException *)mono_weak_hash_table_lookup (mem_manager->weak_type_init_exception_hash, klass);
+	else
+		ex = (MonoException *)mono_g_hash_table_lookup (mem_manager->type_init_exception_hash, klass);
 	mono_mem_manager_unlock (mem_manager);
 
 	if (!ex) {
@@ -396,6 +400,7 @@ mono_runtime_run_module_cctor (MonoImage *image, MonoError *error)
 			MonoClass *module_klass;
 			MonoVTable *module_vtable;
 
+			mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_TYPE, "Running module .cctor for '%s'", image->name);
 			module_klass = mono_class_get_checked (image, MONO_TOKEN_TYPE_DEF | 1, error);
 			if (!module_klass) {
 				return FALSE;
@@ -449,20 +454,24 @@ mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)
 	 * on this cond var.
 	 */
 
+	HANDLE_FUNCTION_ENTER ();
+
+retry_top:
+	(void)0; // appease C compiler; label must preceed a statement not a var declaration
+
+	gboolean ret = FALSE;
+
 	mono_type_initialization_lock ();
 	/* double check... */
 	if (vtable->initialized) {
 		mono_type_initialization_unlock ();
-		return TRUE;
+		goto return_true;
 	}
 
 	gboolean do_initialization = FALSE;
 	TypeInitializationLock *lock = NULL;
 	gboolean pending_tae = FALSE;
 
-	gboolean ret = FALSE;
-
-	HANDLE_FUNCTION_ENTER ();
 
 	if (vtable->init_failed) {
 		/* The type initialization already failed once, rethrow the same exception */
@@ -498,6 +507,12 @@ mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)
 		blocked = GUINT_TO_POINTER (MONO_NATIVE_THREAD_ID_TO_UINT (lock->initializing_tid));
 		while ((pending_lock = (TypeInitializationLock*) g_hash_table_lookup (blocked_thread_hash, blocked))) {
 			if (mono_native_thread_id_equals (pending_lock->initializing_tid, tid)) {
+				if (mono_trace_is_traced (G_LOG_LEVEL_DEBUG, MONO_TRACE_TYPE)) {
+					char* type_name = mono_type_full_name (m_class_get_byval_arg (klass));
+					mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_TYPE, "Detected deadlock for class .cctor for %s from '%s'", type_name, m_class_get_image (klass)->name);
+					g_free (type_name);
+				}
+
 				if (!pending_lock->done) {
 					mono_type_initialization_unlock ();
 					goto return_true;
@@ -521,6 +536,11 @@ mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)
 	if (do_initialization) {
 		MonoException *exc = NULL;
 
+		if (mono_trace_is_traced (G_LOG_LEVEL_DEBUG, MONO_TRACE_TYPE)) {
+			char* type_name = mono_type_full_name (m_class_get_byval_arg (klass));
+			mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_TYPE, "Running class .cctor for %s from '%s'", type_name, m_class_get_image (klass)->name);
+			g_free (type_name);
+		}
 		/* We are holding the per-vtable lock, do the actual initialization */
 
 		mono_threads_begin_abort_protected_block ();
@@ -564,8 +584,12 @@ mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)
 			 * Store the exception object so it could be thrown on subsequent
 			 * accesses.
 			 */
+			mono_mem_manager_init_reflection_hashes (mem_manager);
 			mono_mem_manager_lock (mem_manager);
-			mono_g_hash_table_insert_internal (mem_manager->type_init_exception_hash, klass, exc_to_throw);
+			if (mem_manager->collectible)
+				mono_weak_hash_table_insert (mem_manager->weak_type_init_exception_hash, klass, exc_to_throw);
+			else
+				mono_g_hash_table_insert_internal (mem_manager->type_init_exception_hash, klass, exc_to_throw);
 			mono_mem_manager_unlock (mem_manager);
 		}
 
@@ -587,9 +611,49 @@ mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)
 	} else {
 		/* this just blocks until the initializing thread is done */
 		mono_type_init_lock (lock);
-		while (!lock->done)
-			mono_coop_cond_wait (&lock->cond, &lock->mutex);
+		if (!lock->done) {
+			int timeout_ms = 500;
+			int wait_result = mono_coop_cond_timedwait (&lock->cond, &lock->mutex, timeout_ms);
+			if (wait_result == -1 || (wait_result == 0 && !lock->done)) {
+				/* timed out or spurious wakeup - go around again from the beginning.  If we got here
+				 * from the "is_blocked = FALSE" case, above (another thread was
+				 * blocked on the current thread, but on a lock that was already
+				 * done but it didn't get to wake up yet), then it might still be
+				 * the case that the current thread cannot proceed even if the other
+				 * thread got to wake up - there might be a new deadlock.  We need
+				 * to re-evaluate.
+				 *
+				 * This can happen if two threads A and B need to call the cctors
+                                 * for classes X and Y but in opposite orders, and also call a cctor
+                                 * for a third class Z.  (That is thread A wants to init: X, Z, Y;
+                                 * thread B wants to init: Y, Z, X.)  In that case, if B is waiting
+                                 * for A to finish initializing Z, and A (the current thread )
+                                 * already finished Z and wants to init Y. In A, control will come
+                                 * here with "lock" being Y's lock.  But we will time out because B
+                                 * will see that A is responsible for initializing X and will also
+                                 * block.  So A is waiting for B to finish Y and B is waiting for A
+                                 * to finish X.  So the fact that A allowed B to wait for Z to
+                                 * finish didn't actually let us make progress.  Thread A must go
+                                 * around to the top once more and try to init Y - and detect that
+                                 * there is now a deadlock between X and Y.
+				 */
+				mono_type_init_unlock (lock);
+				// clean up blocked thread hash and lock refcount.
+				mono_type_initialization_lock ();
+				g_hash_table_remove (blocked_thread_hash, GUINT_TO_POINTER (tid));
+				gboolean deleted = unref_type_lock (lock);
+				if (deleted)
+					g_hash_table_remove (type_initialization_hash, vtable);
+				mono_type_initialization_unlock ();
+				goto retry_top;
+			} else if (wait_result == 0 && lock->done) {
+				/* Success: we were signaled that the other thread is done.  Proceed */
+			} else {
+				g_assert_not_reached ();
+			}
+		}
 		mono_type_init_unlock (lock);
+		g_assert (lock->done);
 	}
 
 	/* Do cleanup and setting vtable->initialized inside the global lock again */
@@ -657,8 +721,8 @@ gboolean release_type_locks (gpointer key, gpointer value, gpointer user)
 	TypeInitializationLock *lock = (TypeInitializationLock*) value;
 	if (mono_native_thread_id_equals (lock->initializing_tid, MONO_UINT_TO_NATIVE_THREAD_ID (GPOINTER_TO_UINT (user))) && !lock->done) {
 		lock->done = TRUE;
-		/* 
-		 * Have to set this since it cannot be set by the normal code in 
+		/*
+		 * Have to set this since it cannot be set by the normal code in
 		 * mono_runtime_class_init (). In this case, the exception object is not stored,
 		 * and get_type_init_exception_for_class () needs to be aware of this.
 		 */
@@ -683,7 +747,6 @@ mono_release_type_locks (MonoInternalThread *thread)
 	mono_type_initialization_unlock ();
 }
 
-static MonoImtTrampolineBuilder imt_trampoline_builder;
 static gboolean always_build_imt_trampolines;
 
 #if (MONO_IMT_SIZE > 32)
@@ -703,12 +766,6 @@ mono_get_runtime_callbacks (void)
 }
 
 void
-mono_install_imt_trampoline_builder (MonoImtTrampolineBuilder func)
-{
-	imt_trampoline_builder = func;
-}
-
-void
 mono_set_always_build_imt_trampolines (gboolean value)
 {
 	always_build_imt_trampolines = value;
@@ -720,7 +777,7 @@ mono_set_always_build_imt_trampolines (gboolean value)
  * This JIT-compiles the method, and returns the pointer to the native code
  * produced.
  */
-gpointer 
+gpointer
 mono_compile_method (MonoMethod *method)
 {
 	gpointer result;
@@ -757,15 +814,6 @@ mono_compile_method_checked (MonoMethod *method, MonoError *error)
 	return res;
 }
 
-gpointer
-mono_runtime_create_delegate_trampoline (MonoClass *klass)
-{
-	MONO_REQ_GC_NEUTRAL_MODE
-
-	g_assert (callbacks.create_delegate_trampoline);
-	return callbacks.create_delegate_trampoline (klass);
-}
-
 /**
  * mono_runtime_free_method:
  * \param method method to release
@@ -787,7 +835,7 @@ mono_runtime_free_method (MonoMethod *method)
 }
 
 /*
- * The vtables in the root appdomain are assumed to be reachable by other 
+ * The vtables in the root appdomain are assumed to be reachable by other
  * roots, and we don't use typed allocation in the other domains.
  */
 
@@ -814,6 +862,11 @@ compute_class_bitmap (MonoClass *klass, gsize *bitmap, int size, int offset, int
 		max_size = mono_class_data_size (klass) / wordsize;
 	else
 		max_size = m_class_get_instance_size (klass) / wordsize;
+	// `bitmap` can hold all necessary per ref bits even if `max_size > size`, in the scenario where we are passed
+	// a negative `offset`. Avoid reallocation of bitmap in those cases, since recursive calls from below expect
+	// only initialization of the provided `bitmap`.
+	max_size += offset;
+	g_assert (max_size >= 0);
 	if (max_size > size) {
 		g_assert (offset <= 0);
 		bitmap = (gsize *)g_malloc0 ((max_size + BITMAP_EL_SIZE - 1) / BITMAP_EL_SIZE * sizeof (gsize));
@@ -832,6 +885,11 @@ compute_class_bitmap (MonoClass *klass, gsize *bitmap, int size, int offset, int
 		while ((field = mono_class_get_fields_internal (p, &iter))) {
 			MonoType *type;
 
+			/* metadata-update: added fields aren't stored in the object, don't
+			 * contribute to the GC descriptor. */
+			if (m_field_is_from_update (field))
+				continue;
+
 			if (static_fields) {
 				if (!(field->type->attrs & (FIELD_ATTRIBUTE_STATIC | FIELD_ATTRIBUTE_HAS_FIELD_RVA)))
 					continue;
@@ -842,68 +900,90 @@ compute_class_bitmap (MonoClass *klass, gsize *bitmap, int size, int offset, int
 					continue;
 			}
 			/* FIXME: should not happen, flag as type load error */
-			if (field->type->byref)
+			if (m_type_is_byref (field->type))
 				break;
 
-			if (static_fields && field->offset == -1)
-				/* special static */
+			int field_offset = m_field_get_offset (field);
+
+			if (static_fields && (field->offset == -1 || field->offset == -2))
+				/* special/collectible static */
 				continue;
 
-			pos = field->offset / TARGET_SIZEOF_VOID_P;
-			pos += offset;
-
-			type = mono_type_get_underlying_type (field->type);
-			switch (type->type) {
-			case MONO_TYPE_U:
-			case MONO_TYPE_I:
-			case MONO_TYPE_PTR:
-			case MONO_TYPE_FNPTR:
-				break;
-			case MONO_TYPE_STRING:
-			case MONO_TYPE_SZARRAY:
-			case MONO_TYPE_CLASS:
-			case MONO_TYPE_OBJECT:
-			case MONO_TYPE_ARRAY:
-				g_assert ((field->offset % wordsize) == 0);
-
-				g_assert (pos < size || pos <= max_size);
-				bitmap [pos / BITMAP_EL_SIZE] |= ((gsize)1) << (pos % BITMAP_EL_SIZE);
-				*max_set = MAX (*max_set, pos);
-				break;
-			case MONO_TYPE_GENERICINST:
-				if (!mono_type_generic_inst_is_valuetype (type)) {
-					g_assert ((field->offset % wordsize) == 0);
-
-					bitmap [pos / BITMAP_EL_SIZE] |= ((gsize)1) << (pos % BITMAP_EL_SIZE);
-					*max_set = MAX (*max_set, pos);
-					break;
-				} else {
-					/* fall through */
-				}
-			case MONO_TYPE_VALUETYPE: {
-				MonoClass *fclass = mono_class_from_mono_type_internal (field->type);
-				if (m_class_has_references (fclass)) {
-					/* remove the object header */
-					compute_class_bitmap (fclass, bitmap, size, pos - MONO_OBJECT_HEADER_BITS, max_set, FALSE);
-				}
-				break;
+			guint32 field_iter = 1;
+			guint32 field_instance_offset = field_offset;
+			int field_size = 0;
+			// If struct has InlineArray attribute, iterate `length` times to set a bitmap
+			if (m_class_is_inlinearray (p)) {
+				int align;
+				field_iter = mono_class_get_inlinearray_value (p);
+				field_size = mono_type_size (field->type, &align);
 			}
-			case MONO_TYPE_I1:
-			case MONO_TYPE_U1:
-			case MONO_TYPE_I2:
-			case MONO_TYPE_U2:
-			case MONO_TYPE_I4:
-			case MONO_TYPE_U4:
-			case MONO_TYPE_I8:
-			case MONO_TYPE_U8:
-			case MONO_TYPE_R4:
-			case MONO_TYPE_R8:
-			case MONO_TYPE_BOOLEAN:
-			case MONO_TYPE_CHAR:
-				break;
-			default:
-				g_error ("compute_class_bitmap: Invalid type %x for field %s:%s\n", type->type, mono_type_get_full_name (field->parent), field->name);
-				break;
+
+			if (field_iter > 500)
+				g_warning ("Large number of iterations detected when creating a GC bitmap, might affect performance.");
+
+			while (field_iter) {
+				pos = field_instance_offset / TARGET_SIZEOF_VOID_P;
+				pos += offset;
+
+				type = mono_type_get_underlying_type (field->type);
+
+				switch (type->type) {
+				case MONO_TYPE_U:
+				case MONO_TYPE_I:
+				case MONO_TYPE_PTR:
+				case MONO_TYPE_FNPTR:
+					break;
+				case MONO_TYPE_STRING:
+				case MONO_TYPE_SZARRAY:
+				case MONO_TYPE_CLASS:
+				case MONO_TYPE_OBJECT:
+				case MONO_TYPE_ARRAY:
+					g_assert ((m_field_get_offset (field) % wordsize) == 0);
+
+					g_assert (pos < GINT_TO_UINT32(size) || pos <= GINT_TO_UINT32(max_size));
+					bitmap [pos / BITMAP_EL_SIZE] |= ((gsize)1) << (pos % BITMAP_EL_SIZE);
+					*max_set = MAX (GINT_TO_UINT32(*max_set), pos);
+					break;
+				case MONO_TYPE_GENERICINST:
+					if (!mono_type_generic_inst_is_valuetype (type)) {
+						g_assert ((m_field_get_offset (field) % wordsize) == 0);
+
+						bitmap [pos / BITMAP_EL_SIZE] |= ((gsize)1) << (pos % BITMAP_EL_SIZE);
+						*max_set = MAX (GINT_TO_UINT32(*max_set), pos);
+						break;
+					} else {
+						/* fall through */
+					}
+				case MONO_TYPE_TYPEDBYREF:
+				case MONO_TYPE_VALUETYPE: {
+					MonoClass *fclass = mono_class_from_mono_type_internal (field->type);
+					if (m_class_has_references (fclass)) {
+						/* remove the object header */
+						compute_class_bitmap (fclass, bitmap, size, pos - MONO_OBJECT_HEADER_BITS, max_set, FALSE);
+					}
+					break;
+				}
+				case MONO_TYPE_I1:
+				case MONO_TYPE_U1:
+				case MONO_TYPE_I2:
+				case MONO_TYPE_U2:
+				case MONO_TYPE_I4:
+				case MONO_TYPE_U4:
+				case MONO_TYPE_I8:
+				case MONO_TYPE_U8:
+				case MONO_TYPE_R4:
+				case MONO_TYPE_R8:
+				case MONO_TYPE_BOOLEAN:
+				case MONO_TYPE_CHAR:
+					break;
+				default:
+					g_error ("compute_class_bitmap: Invalid type %x for field %s:%s\n", type->type, mono_type_get_full_name (m_field_get_parent (field)), field->name);
+					break;
+				}
+
+				field_instance_offset += field_size;
+				field_iter--;
 			}
 		}
 		if (static_fields)
@@ -926,7 +1006,7 @@ mono_class_compute_bitmap (MonoClass *klass, gsize *bitmap, int size, int offset
 }
 
 #if 0
-/* 
+/*
  * similar to the above, but sets the bits in the bitmap for any non-ref field
  * and ignores static fields
  */
@@ -952,7 +1032,7 @@ compute_class_non_ref_bitmap (MonoClass *klass, gsize *bitmap, int size, int off
 			if (field->type->attrs & (FIELD_ATTRIBUTE_STATIC | FIELD_ATTRIBUTE_HAS_FIELD_RVA))
 				continue;
 			/* FIXME: should not happen, flag as type load error */
-			if (field->type->byref)
+			if (m_type_is_byref (field->type))
 				break;
 
 			pos = field->offset / wordsize;
@@ -1129,6 +1209,7 @@ mono_class_compute_gc_descriptor (MonoClass *klass)
 		*/
 		/*printf ("new descriptor: %p 0x%x for %s.%s\n", class->gc_descr, bitmap [0], class->name_space, class->name);*/
 
+#ifdef ENABLE_WEAK_ATTR
 		if (m_class_has_weak_fields (klass)) {
 			gsize *weak_bitmap = NULL;
 			int weak_bitmap_nbits = 0;
@@ -1165,6 +1246,7 @@ mono_class_compute_gc_descriptor (MonoClass *klass)
 			mono_class_set_weak_bitmap (klass, weak_bitmap_nbits, weak_bitmap);
 			mono_loader_unlock ();
 		}
+#endif
 
 		gc_descr = mono_gc_make_descr_for_object (bitmap, max_set + 1, m_class_get_instance_size (klass));
 	}
@@ -1234,7 +1316,6 @@ field_is_special_static (MonoClass *fklass, MonoClassField *field)
  *   The IMT slot is embedded into AOTed code, so this must return the same value
  * for the same method across all executions. This means:
  * - pointers shouldn't be used as hash values.
- * - mono_metadata_str_hash () should be used for hashing strings.
  */
 guint32
 mono_method_get_imt_slot (MonoMethod *method)
@@ -1268,11 +1349,11 @@ mono_method_get_imt_slot (MonoMethod *method)
 		g_error ("mono_method_get_imt_slot: %s.%s.%s is not an interface MonoMethod",
 				m_class_get_name_space (method->klass), m_class_get_name (method->klass), method->name);
 	}
-	
+
 	/* Initialize hashes */
-	hashes [0] = mono_metadata_str_hash (m_class_get_name (method->klass));
-	hashes [1] = mono_metadata_str_hash (m_class_get_name_space (method->klass));
-	hashes [2] = mono_metadata_str_hash (method->name);
+	hashes [0] = m_class_get_name_hash (method->klass);
+	hashes [1] = g_str_hash (m_class_get_name_space (method->klass));
+	hashes [2] = g_str_hash (method->name);
 	hashes [3] = mono_metadata_type_hash (sig->ret);
 	for (i = 0; i < sig->param_count; i++) {
 		hashes [4 + i] = mono_metadata_type_hash (sig->params [i]);
@@ -1292,7 +1373,7 @@ mono_method_get_imt_slot (MonoMethod *method)
 	}
 
 	/* Handle the last 3 hashes (all the case statements fall through) */
-	switch (hashes_count) { 
+	switch (hashes_count) {
 	case 3 : c += hashes [2];
 	case 2 : b += hashes [1];
 	case 1 : a += hashes [0];
@@ -1300,7 +1381,7 @@ mono_method_get_imt_slot (MonoMethod *method)
 	case 0: /* nothing left to add */
 		break;
 	}
-	
+
 	g_free (hashes_start);
 	/* Report the result */
 	return c % MONO_IMT_SIZE;
@@ -1357,8 +1438,8 @@ print_imt_entry (const char* message, MonoImtBuilderEntry *e, int num) {
 				message,
 				num,
 				method,
-				method->klass->name_space,
-				method->klass->name,
+				m_class_get_name_space (method->klass),
+				m_class_get_name (method->klass),
 				method->name);
 	} else {
 		printf ("  * %s: NULL\n", message);
@@ -1370,7 +1451,7 @@ static int
 compare_imt_builder_entries (const void *p1, const void *p2) {
 	MonoImtBuilderEntry *e1 = *(MonoImtBuilderEntry**) p1;
 	MonoImtBuilderEntry *e2 = *(MonoImtBuilderEntry**) p2;
-	
+
 	return (e1->key < e2->key) ? -1 : ((e1->key > e2->key) ? 1 : 0);
 }
 
@@ -1417,7 +1498,7 @@ imt_sort_slot_entries (MonoImtBuilderEntry *entries) {
 	GPtrArray *result = g_ptr_array_new ();
 	MonoImtBuilderEntry *current_entry;
 	int i;
-	
+
 	for (current_entry = entries, i = 0; current_entry != NULL; current_entry = current_entry->next, i++) {
 		sorted_array [i] = current_entry;
 	}
@@ -1446,10 +1527,9 @@ initialize_imt_slot (MonoVTable *vtable, MonoImtBuilderEntry *imt_builder_entry,
 			/* Collision, build the trampoline */
 			GPtrArray *imt_ir = imt_sort_slot_entries (imt_builder_entry);
 			gpointer result;
-			int i;
-			result = imt_trampoline_builder (vtable,
+			result = mono_get_runtime_callbacks ()->build_imt_trampoline (vtable,
 				(MonoIMTCheckItem**)imt_ir->pdata, imt_ir->len, fail_tramp);
-			for (i = 0; i < imt_ir->len; ++i)
+			for (guint i = 0; i < imt_ir->len; ++i)
 				g_free (g_ptr_array_index (imt_ir, i));
 			g_ptr_array_free (imt_ir, TRUE);
 			return result;
@@ -1471,12 +1551,11 @@ get_generic_virtual_entries (MonoMemoryManager *mem_manager, gpointer *vtable_sl
  *
 */
 static void
-build_imt_slots (MonoClass *klass, MonoVTable *vt, gpointer* imt, GSList *extra_interfaces, int slot_num)
+build_imt_slots (MonoClass *klass, MonoVTable *vt, gpointer* imt, int slot_num)
 {
 	MONO_REQ_GC_NEUTRAL_MODE;
 
 	int i;
-	GSList *list_item;
 	guint32 imt_collisions_bitmap = 0;
 	MonoImtBuilderEntry **imt_builder = (MonoImtBuilderEntry **)g_calloc (MONO_IMT_SIZE, sizeof (MonoImtBuilderEntry*));
 	int method_count = 0;
@@ -1508,24 +1587,38 @@ build_imt_slots (MonoClass *klass, MonoVTable *vt, gpointer* imt, GSList *extra_
 				/*
 				 * The imt slot of the method is the same as for its declaring method,
 				 * see the comment in mono_method_get_imt_slot (), so we can
-				 * avoid inflating methods which will be discarded by 
+				 * avoid inflating methods which will be discarded by
 				 * add_imt_builder_entry anyway.
 				 */
 				method = mono_class_get_method_by_index (mono_class_get_generic_class (iface)->container_class, method_slot_in_interface);
-				if (mono_method_get_imt_slot (method) != slot_num) {
+				if (mono_method_get_is_reabstracted (method))
+					continue;
+				if (m_method_is_static (method)) {
+					if (m_method_is_virtual (method))
+						vt_slot ++;
+					continue;
+				}
+				if (m_method_is_virtual (method) && mono_method_get_imt_slot (method) != slot_num) {
 					vt_slot ++;
 					continue;
 				}
 			}
 			method = mono_class_get_method_by_index (iface, method_slot_in_interface);
+			if (mono_method_get_is_reabstracted (method))
+				continue;
 			if (method->is_generic) {
-				has_generic_virtual = TRUE;
-				vt_slot ++;
+				if (m_method_is_virtual (method)) {
+					has_generic_virtual = TRUE;
+					vt_slot ++;
+				}
 				continue;
 			}
 
-			if (m_method_is_static (method))
+			if (m_method_is_static (method)) {
+				if (m_method_is_virtual (method))
+					vt_slot ++;
 				continue;
+			}
 
 			if (method->flags & METHOD_ATTRIBUTE_VIRTUAL) {
 				add_imt_builder_entry (imt_builder, method, &imt_collisions_bitmap, vt_slot, slot_num);
@@ -1533,25 +1626,8 @@ build_imt_slots (MonoClass *klass, MonoVTable *vt, gpointer* imt, GSList *extra_
 			}
 		}
 	}
-	if (extra_interfaces) {
-		int interface_offset = m_class_get_vtable_size (klass);
-
-		for (list_item = extra_interfaces; list_item != NULL; list_item=list_item->next) {
-			MonoClass* iface = (MonoClass *)list_item->data;
-			int method_slot_in_interface;
-			int mcount = mono_class_get_method_count (iface);
-			for (method_slot_in_interface = 0; method_slot_in_interface < mcount; method_slot_in_interface++) {
-				MonoMethod *method = mono_class_get_method_by_index (iface, method_slot_in_interface);
-
-				if (method->is_generic)
-					has_generic_virtual = TRUE;
-				add_imt_builder_entry (imt_builder, method, &imt_collisions_bitmap, interface_offset + method_slot_in_interface, slot_num);
-			}
-			interface_offset += mcount;
-		}
-	}
 	for (i = 0; i < MONO_IMT_SIZE; ++i) {
-		/* overwrite the imt slot only if we're building all the entries or if 
+		/* overwrite the imt slot only if we're building all the entries or if
 		 * we're building this specific one
 		 */
 		if (slot_num < 0 || i == slot_num) {
@@ -1578,12 +1654,12 @@ build_imt_slots (MonoClass *klass, MonoVTable *vt, gpointer* imt, GSList *extra_
 
 			if (has_generic_virtual || has_variant_iface) {
 				/*
-				 * There might be collisions later when the the trampoline is expanded.
+				 * There might be collisions later when the trampoline is expanded.
 				 */
 				imt_collisions_bitmap |= (1 << i);
 
-				/* 
-				 * The IMT trampoline might be called with an instance of one of the 
+				/*
+				 * The IMT trampoline might be called with an instance of one of the
 				 * generic virtual methods, so has to fallback to the IMT trampoline.
 				 */
 				imt [i] = initialize_imt_slot (vt, imt_builder [i], callbacks.get_imt_trampoline (vt, i));
@@ -1604,12 +1680,12 @@ build_imt_slots (MonoClass *klass, MonoVTable *vt, gpointer* imt, GSList *extra_
 			method_count += methods_in_slot;
 		}
 	}
-	
+
 	UnlockedAdd (&mono_stats.imt_number_of_methods, method_count);
 	if (record_method_count_for_max_collisions) {
 		UnlockedWrite (&mono_stats.imt_method_count_when_max_collisions, method_count);
 	}
-	
+
 	for (i = 0; i < MONO_IMT_SIZE; i++) {
 		MonoImtBuilderEntry* entry = imt_builder [i];
 		while (entry != NULL) {
@@ -1649,7 +1725,7 @@ mono_vtable_build_imt_slot (MonoVTable* vtable, int imt_slot)
 	mono_loader_lock ();
 	/* we change the slot only if it wasn't changed from the generic imt trampoline already */
 	if (!callbacks.imt_entry_inited (vtable, imt_slot))
-		build_imt_slots (vtable->klass, vtable, imt, NULL, imt_slot);
+		build_imt_slots (vtable->klass, vtable, imt, imt_slot);
 	mono_loader_unlock ();
 }
 
@@ -1668,7 +1744,7 @@ typedef struct _GenericVirtualCase {
  *   Return IMT entries for the generic virtual method instances and
  *   variant interface methods for vtable slot
  * VTABLE_SLOT.
- */ 
+ */
 static MonoImtBuilderEntry*
 get_generic_virtual_entries (MonoMemoryManager *mem_manager, gpointer *vtable_slot)
 {
@@ -1680,16 +1756,16 @@ get_generic_virtual_entries (MonoMemoryManager *mem_manager, gpointer *vtable_sl
 	mono_mem_manager_lock (mem_manager);
  	if (!mem_manager->generic_virtual_cases)
  		mem_manager->generic_virtual_cases = g_hash_table_new (mono_aligned_addr_hash, NULL);
- 
+
 	list = (GenericVirtualCase *)g_hash_table_lookup (mem_manager->generic_virtual_cases, vtable_slot);
- 
+
  	entries = NULL;
  	for (; list; list = list->next) {
  		MonoImtBuilderEntry *entry;
- 
+
  		if (list->count < THUNK_THRESHOLD)
  			continue;
- 
+
  		entry = g_new0 (MonoImtBuilderEntry, 1);
  		entry->key = list->method;
  		entry->value.target_code = mono_get_addr_from_ftnptr (list->code);
@@ -1699,9 +1775,9 @@ get_generic_virtual_entries (MonoMemoryManager *mem_manager, gpointer *vtable_sl
  		entry->next = entries;
  		entries = entry;
  	}
- 
+
 	mono_mem_manager_unlock (mem_manager);
- 
+
  	/* FIXME: Leaking memory ? */
  	return entries;
 }
@@ -1775,21 +1851,21 @@ mono_method_add_generic_virtual_invocation (MonoVTable *vtable,
 		gpointer imt_trampoline = NULL;
 
 		if ((gpointer)vtable_slot < (gpointer)vtable) {
-			int displacement = (gpointer*)vtable_slot - (gpointer*)vtable;
-			int imt_slot = MONO_IMT_SIZE + displacement;
+			size_t displacement = (gpointer*)vtable_slot - (gpointer*)vtable;
+			size_t imt_slot = MONO_IMT_SIZE + displacement;
 
 			/* Force the rebuild of the trampoline at the next call */
-			imt_trampoline = callbacks.get_imt_trampoline (vtable, imt_slot);
+			imt_trampoline = callbacks.get_imt_trampoline (vtable, (int)imt_slot);
 			*vtable_slot = imt_trampoline;
 		} else {
-			vtable_trampoline = callbacks.get_vtable_trampoline ? callbacks.get_vtable_trampoline (vtable, (gpointer*)vtable_slot - (gpointer*)vtable->vtable) : NULL;
+			vtable_trampoline = callbacks.get_vtable_trampoline ? callbacks.get_vtable_trampoline (vtable, (int)((gpointer*)vtable_slot - (gpointer*)vtable->vtable)) : NULL;
 
 			entries = get_generic_virtual_entries (mem_manager, vtable_slot);
 
 			sorted = imt_sort_slot_entries (entries);
 
-			*vtable_slot = imt_trampoline_builder (vtable, (MonoIMTCheckItem**)sorted->pdata, sorted->len,
-												   vtable_trampoline);
+			*vtable_slot = mono_get_runtime_callbacks ()->build_imt_trampoline (vtable, (MonoIMTCheckItem**)sorted->pdata, sorted->len,
+																				vtable_trampoline);
 
 			while (entries) {
 				MonoImtBuilderEntry *next = entries->next;
@@ -1797,12 +1873,127 @@ mono_method_add_generic_virtual_invocation (MonoVTable *vtable,
 				entries = next;
 			}
 
-			for (int i = 0; i < sorted->len; ++i)
+			for (guint i = 0; i < sorted->len; ++i)
 				g_free (g_ptr_array_index (sorted, i));
 			g_ptr_array_free (sorted, TRUE);
 
 			if (old_thunk != vtable_trampoline && old_thunk != imt_trampoline)
 				num_freed ++;
+		}
+	}
+
+	mono_loader_unlock ();
+}
+
+/*
+ * Allocate a slot in the LoaderAllocator.m_slots array.
+ * LOCKING: Assumes the loader lock is held.
+ */
+static int
+allocate_loader_alloc_slot (MonoManagedLoaderAllocator *loader_alloc)
+{
+	ERROR_DECL (error);
+	int res;
+
+	if (!loader_alloc->m_slots || loader_alloc->m_nslots == mono_array_length_internal (loader_alloc->m_slots)) {
+		MonoClass *ac = mono_class_create_array (mono_get_object_class (), 1);
+		MonoVTable *vtable = mono_class_vtable_checked (ac, error);
+		mono_error_assert_ok (error);
+
+		/* Allocate pinned */
+		MonoArray *slots = mono_array_new_specific_internal (vtable, 64, TRUE, error);
+
+		if (loader_alloc->m_slots) {
+			/* Store the old array into the new one */
+			mono_array_setref_fast (slots, 0, loader_alloc->m_slots);
+			loader_alloc->m_nslots = 1;
+		}
+		MONO_OBJECT_SETREF_INTERNAL (loader_alloc, m_slots, slots);
+	}
+
+	res = loader_alloc->m_nslots;
+	loader_alloc->m_nslots ++;
+
+	return res;
+}
+
+static void
+set_collectible_static_addr (MonoMemoryManager *mem_manager, MonoClassField *field, gpointer addr)
+{
+	/* Treat this as a special static field */
+	mono_mem_manager_lock (mem_manager);
+	if (!mem_manager->special_static_fields)
+		mem_manager->special_static_fields = g_hash_table_new (NULL, NULL);
+	g_hash_table_insert (mem_manager->special_static_fields, field, addr);
+	mono_mem_manager_unlock (mem_manager);
+	/* This marks the field as collectible static */
+	// FIXME: Won't work if assemblies are shared between alcs
+	field->offset = -2;
+}
+
+static void
+allocate_collectible_static_fields (MonoVTable *vt, MonoMemoryManager *mem_manager)
+{
+	MonoClass *klass = vt->klass;
+	MonoClassField *field;
+	MonoManagedLoaderAllocator *loader_alloc;
+	ERROR_DECL (error);
+
+	/*
+	 * References in static fields of a collectible alc shouldn't keep the ALC alive.
+	 * This is implemented by storing reference type statics in object arrays in LoaderAllocator.
+	 * Non-reference statics are stored normally.
+	 */
+
+	/* loader_alloc is pinned */
+	loader_alloc = (MonoManagedLoaderAllocator*)mono_gchandle_get_target_internal (vt->loader_alloc);
+	g_assert (loader_alloc);
+
+	mono_loader_lock ();
+
+	gpointer iter = NULL;
+	while ((field = mono_class_get_fields_internal (klass, &iter))) {
+		MonoType *type;
+
+		if (!(field->type->attrs & (FIELD_ATTRIBUTE_STATIC | FIELD_ATTRIBUTE_HAS_FIELD_RVA)))
+			continue;
+		if (field->type->attrs & FIELD_ATTRIBUTE_LITERAL)
+			continue;
+
+		if (field->offset == -1)
+			/* FIXME: special static */
+			g_assert_not_reached ();
+
+		type = mono_type_get_underlying_type (field->type);
+		if (mono_type_is_reference (type)) {
+			int slot = allocate_loader_alloc_slot (loader_alloc);
+			/* The array is pinned so this internal pointer is ok */
+			// FIXME: Stores into this would need gc barriers
+			gpointer addr = mono_array_addr_internal (loader_alloc->m_slots, void*, slot);
+
+			set_collectible_static_addr (mem_manager, field, addr);
+		} else if (mono_type_is_primitive (type)) {
+		} else {
+			MonoClass *fclass = mono_class_from_mono_type_internal (field->type);
+			if (m_class_has_references (fclass) && field->offset != -2) {
+				/*
+				 * Allocate a boxed object and use the unboxed address as the
+				 * address of the static var.
+				 */
+				/* Set this early to prevent recursion */
+				field->offset = -2;
+				MonoObject *boxed = mono_object_new_pinned (fclass, error);
+				mono_error_assert_ok (error);
+
+				int slot = allocate_loader_alloc_slot (loader_alloc);
+				mono_array_setref_fast (loader_alloc->m_slots, slot, boxed);
+
+				/* The object is pinned so this internal pointer is ok */
+				// FIXME: Stores into this would need gc barriers
+				gpointer addr = mono_object_unbox_internal (boxed);
+
+				set_collectible_static_addr (mem_manager, field, addr);
+			}
 		}
 	}
 
@@ -1815,7 +2006,7 @@ static MonoVTable *mono_class_create_runtime_vtable (MonoClass *klass, MonoError
  * mono_class_vtable:
  * \param domain the application domain
  * \param class the class to initialize
- * VTables are domain specific because we create domain specific code, and 
+ * VTables are domain specific because we create domain specific code, and
  * they contain the domain specific static class data.
  * On failure, NULL is returned, and \c class->exception_type is set.
  */
@@ -1835,7 +2026,7 @@ mono_class_vtable (MonoDomain *domain, MonoClass *klass)
  * mono_class_vtable_checked:
  * \param class the class to initialize
  * \param error set on failure.
- * VTables are domain specific because we create domain specific code, and 
+ * VTables are domain specific because we create domain specific code, and
  * they contain the domain specific static class data.
  */
 MonoVTable *
@@ -1893,6 +2084,7 @@ alloc_vtable (MonoClass *klass, size_t vtable_size, size_t imt_table_bytes)
 	 * address bits.  The IMT has an odd number of entries, however, so on 32 bits the
 	 * alignment will be off.  In that case we allocate 4 more bytes and skip over them.
 	 */
+MONO_DISABLE_WARNING(4127) /* conditional expression is constant */
 	if (sizeof (gpointer) == 4 && (imt_table_bytes & 7)) {
 		g_assert ((imt_table_bytes & 7) == 4);
 		vtable_size += 4;
@@ -1900,8 +2092,9 @@ alloc_vtable (MonoClass *klass, size_t vtable_size, size_t imt_table_bytes)
 	} else {
 		alloc_offset = 0;
 	}
+MONO_RESTORE_WARNING
 
-	return (gpointer*) ((char*)m_class_alloc0 (klass, vtable_size) + alloc_offset);
+	return (gpointer*) ((char*)m_class_alloc0 (klass, (guint)vtable_size) + alloc_offset);
 }
 
 static MonoVTable *
@@ -1950,7 +2143,7 @@ mono_class_create_runtime_vtable (MonoClass *klass, MonoError *error)
 		/*mono_class_init_internal can leave the vtable layout to be lazily done and we can't afford this here*/
 		if (!mono_class_has_failure (element_class) && !m_class_get_vtable_size (element_class))
 			mono_class_setup_vtable (element_class);
-		
+
 		if (mono_class_has_failure (element_class)) {
 			/*Can happen if element_class only got bad after mono_class_setup_vtable*/
 			if (!mono_class_has_failure (klass))
@@ -1961,8 +2154,8 @@ mono_class_create_runtime_vtable (MonoClass *klass, MonoError *error)
 		}
 	}
 
-	/* 
-	 * For some classes, mono_class_init_internal () already computed klass->vtable_size, and 
+	/*
+	 * For some classes, mono_class_init_internal () already computed klass->vtable_size, and
 	 * that is all that is needed because of the vtable trampolines.
 	 */
 	if (!m_class_get_vtable_size (klass))
@@ -1992,12 +2185,12 @@ mono_class_create_runtime_vtable (MonoClass *klass, MonoError *error)
 		if (use_interpreter)
 			imt_table_bytes *= 2;
 		UnlockedIncrement (&mono_stats.imt_number_of_tables);
-		UnlockedAdd (&mono_stats.imt_tables_size, imt_table_bytes);
+		UnlockedAdd (&mono_stats.imt_tables_size, (gint32)imt_table_bytes);
 	} else {
 		imt_table_bytes = 0;
 	}
 
-	vtable_size = imt_table_bytes + MONO_SIZEOF_VTABLE + vtable_slots * sizeof (gpointer);
+	vtable_size = (guint32)(imt_table_bytes + MONO_SIZEOF_VTABLE + vtable_slots * sizeof (gpointer));
 
 	UnlockedIncrement (&mono_stats.used_class_count);
 	UnlockedAdd (&mono_stats.class_vtable_size, vtable_size);
@@ -2009,12 +2202,15 @@ mono_class_create_runtime_vtable (MonoClass *klass, MonoError *error)
 		interface_offsets = (gpointer*)((char*)interface_offsets + imt_table_bytes / 2);
 	g_assert (!((gsize)vt & 7));
 
+	mem_manager = m_class_get_mem_manager (klass);
+
 	vt->klass = klass;
 	vt->rank = m_class_get_rank (klass);
 	vt->domain = domain;
+	vt->loader_alloc = mono_mem_manager_get_loader_alloc (mem_manager);
 	if ((vt->rank > 0) || klass == mono_get_string_class ())
 		vt->flags |= MONO_VT_FLAG_ARRAY_OR_STRING;
-	
+
 	if (m_class_has_references (klass))
 		vt->flags |= MONO_VT_FLAG_HAS_REFERENCES;
 
@@ -2032,8 +2228,10 @@ mono_class_create_runtime_vtable (MonoClass *klass, MonoError *error)
 	vt->gc_bits = gc_bits;
 
 	if (class_size) {
-		/* we store the static field pointer at the end of the vtable: vt->vtable [class->vtable_size] */
+		if (vt->loader_alloc && m_class_has_static_refs (klass))
+			allocate_collectible_static_fields (vt, mem_manager);
 		if (m_class_has_static_refs (klass)) {
+			/* we store the static field pointer at the end of the vtable: vt->vtable [class->vtable_size] */
 			MonoGCDescriptor statics_gc_descr;
 			int max_set = 0;
 			gsize default_bitmap [4] = {0};
@@ -2053,10 +2251,11 @@ mono_class_create_runtime_vtable (MonoClass *klass, MonoError *error)
 		UnlockedAdd (&mono_stats.class_static_data_size, class_size);
 	}
 
-	mem_manager = m_class_get_mem_manager (klass);
-
 	iter = NULL;
 	while ((field = mono_class_get_fields_internal (klass, &iter))) {
+		/* metadata-update: added fields are stored external to the object, and don't contribute to the bitmap */
+		if (m_field_is_from_update (field))
+			continue;
 		if (!(field->type->attrs & FIELD_ATTRIBUTE_STATIC))
 			continue;
 		if (mono_field_is_deleted (field))
@@ -2094,7 +2293,7 @@ mono_class_create_runtime_vtable (MonoClass *klass, MonoError *error)
 				mono_mem_manager_unlock (mem_manager);
 				if (bitmap != default_bitmap)
 					g_free (bitmap);
-				/* 
+				/*
 				 * This marks the field as special static to speed up the
 				 * checks in mono_field_static_get/set_value ().
 				 */
@@ -2119,12 +2318,12 @@ mono_class_create_runtime_vtable (MonoClass *klass, MonoError *error)
 				*t = *(char *)data;
 			}
 			continue;
-		}		
+		}
 	}
 
 	vt->max_interface_id = m_class_get_max_interface_id (klass);
 	vt->interface_bitmap = m_class_get_interface_bitmap (klass);
-	
+
 	//printf ("Initializing VT for class %s (interface_offsets_count = %d)\n",
 	//		class->name, klass->interface_offsets_count);
 
@@ -2163,7 +2362,7 @@ mono_class_create_runtime_vtable (MonoClass *klass, MonoError *error)
 	 * re-acquire them and check if another thread has created the vtable in the meantime.
 	 */
 	/* Special case System.MonoType to avoid infinite recursion */
-	if (klass != mono_defaults.runtimetype_class) {
+	if (!mono_runtime_get_no_exec () && klass != mono_defaults.runtimetype_class) {
 		MonoReflectionTypeHandle vt_type = mono_type_get_object_handle (m_class_get_byval_arg (klass), error);
 		vt->type = MONO_HANDLE_RAW (vt_type);
 		if (!is_ok (error)) {
@@ -2191,7 +2390,7 @@ mono_class_create_runtime_vtable (MonoClass *klass, MonoError *error)
 	mono_memory_barrier ();
 	mono_class_set_runtime_vtable (klass, vt);
 
-	if (klass == mono_defaults.runtimetype_class) {
+	if (!mono_runtime_get_no_exec () && klass == mono_defaults.runtimetype_class) {
 		MonoReflectionTypeHandle vt_type = mono_type_get_object_handle (m_class_get_byval_arg (klass), error);
 		vt->type = MONO_HANDLE_RAW (vt_type);
 		if (!is_ok (error)) {
@@ -2237,7 +2436,7 @@ mono_class_field_is_special_static (MonoClassField *field)
 	if (mono_field_is_deleted (field))
 		return FALSE;
 	if (!(field->type->attrs & FIELD_ATTRIBUTE_LITERAL)) {
-		if (field_is_special_static (field->parent, field) != SPECIAL_STATIC_NONE)
+		if (field_is_special_static (m_field_get_parent (field), field) != SPECIAL_STATIC_NONE)
 			return TRUE;
 	}
 	return FALSE;
@@ -2259,7 +2458,7 @@ mono_class_field_get_special_static_type (MonoClassField *field)
 	if (mono_field_is_deleted (field))
 		return SPECIAL_STATIC_NONE;
 	if (!(field->type->attrs & FIELD_ATTRIBUTE_LITERAL))
-		return field_is_special_static (field->parent, field);
+		return field_is_special_static (m_field_get_parent (field), field);
 	return SPECIAL_STATIC_NONE;
 }
 
@@ -2277,7 +2476,7 @@ mono_class_has_special_static_fields (MonoClass *klass)
 
 	iter = NULL;
 	while ((field = mono_class_get_fields_internal (klass, &iter))) {
-		g_assert (field->parent == klass);
+		g_assert (m_field_get_parent (field) == klass);
 		if (mono_class_field_is_special_static (field))
 			return TRUE;
 	}
@@ -2342,7 +2541,7 @@ mono_class_get_virtual_method (MonoClass *klass, MonoMethod *method, MonoError *
 		/* method->slot might not be set for instances of generic methods */
 		if (method->is_inflated) {
 			g_assert (((MonoMethodInflated*)method)->declaring->slot != -1);
-			method->slot = ((MonoMethodInflated*)method)->declaring->slot; 
+			method->slot = ((MonoMethodInflated*)method)->declaring->slot;
 		} else {
 			g_assert_not_reached ();
 		}
@@ -2359,13 +2558,11 @@ mono_class_get_virtual_method (MonoClass *klass, MonoMethod *method, MonoError *
 		} else {
 			res = vtable [method->slot];
 		}
-    }
-
-	{
-		if (method->is_inflated) {
-			/* Have to inflate the result */
-			res = mono_class_inflate_generic_method_checked (res, &((MonoMethodInflated*)method)->context, error);
-		}
+	}
+	// res can be null if klass is abstract and doesn't implement method
+	if (res && method->is_inflated) {
+		/* Have to inflate the result */
+		res = mono_class_inflate_generic_method_checked (res, &((MonoMethodInflated*)method)->context, error);
 	}
 
 	return res;
@@ -2381,7 +2578,7 @@ do_runtime_invoke (MonoMethod *method, void *obj, void **params, MonoObject **ex
 	g_assert (callbacks.runtime_invoke);
 
 	error_init (error);
-	
+
 	MONO_PROFILER_RAISE (method_begin_invoke, (method));
 
 	result = callbacks.runtime_invoke (method, obj, params, exc, error);
@@ -2408,7 +2605,7 @@ do_runtime_invoke (MonoMethod *method, void *obj, void **params, MonoObject **ex
  * The params array contains the arguments to the method with the
  * same convention: \c MonoObject* pointers for object instances and
  * pointers to the value type otherwise.
- * 
+ *
  * From unmanaged code you'll usually use the
  * \c mono_runtime_invoke variant.
  *
@@ -2417,12 +2614,12 @@ do_runtime_invoke (MonoMethod *method, void *obj, void **params, MonoObject **ex
  * expose a function to lookup the derived class implementation
  * of a virtual method (there are examples of this in the code,
  * though).
- * 
+ *
  * You can pass NULL as the \p exc argument if you don't want to
  * catch exceptions, otherwise, \c *exc will be set to the exception
  * thrown, if any.  if an exception is thrown, you can't use the
  * \c MonoObject* result from the function.
- * 
+ *
  * If the method returns a value type, it is boxed in an object
  * reference.
  */
@@ -2432,16 +2629,64 @@ mono_runtime_invoke (MonoMethod *method, void *obj, void **params, MonoObject **
 	MonoObject *res;
 	MONO_ENTER_GC_UNSAFE;
 	ERROR_DECL (error);
+	gboolean has_byref_nullables = FALSE;
+	void **params_copy = NULL;
+	void **params_arg;
+
+	MonoMethodSignature *sig = mono_method_signature_internal (method);
+	for (int i = 0; i < sig->param_count; i++) {
+		MonoType *t = sig->params [i];
+		if (t->type == MONO_TYPE_GENERICINST && m_type_data_get_generic_class_unchecked (t)->container_class == mono_defaults.generic_nullable_class) {
+			MonoClass *klass = mono_class_from_mono_type_internal (t);
+			MonoObject *boxed_vt = (MonoObject*)params [i];
+			gpointer nullable_vt = g_alloca (mono_class_value_size (klass, NULL));
+
+			gpointer unboxed_vt;
+			if (boxed_vt)
+				unboxed_vt = mono_object_unbox_internal (boxed_vt);
+			else
+				unboxed_vt = NULL;
+
+			mono_nullable_init_unboxed (nullable_vt, unboxed_vt, klass);
+			if (!params_copy) {
+				params_copy = g_alloca (sig->param_count * sizeof (void*));
+				memcpy (params_copy, params, sig->param_count * sizeof (void*));
+			}
+			params_copy [i] = nullable_vt;
+			if (m_type_is_byref (t))
+				has_byref_nullables = TRUE;
+		}
+	}
+
+	if (params_copy != NULL)
+		params_arg = params_copy;
+	else
+		params_arg = params;
+
 	if (exc) {
-		res = mono_runtime_try_invoke (method, obj, params, exc, error);
+		res = mono_runtime_try_invoke (method, obj, params_arg, exc, error);
 		if (*exc == NULL && !is_ok(error)) {
 			*exc = (MonoObject*) mono_error_convert_to_exception (error);
 		} else
 			mono_error_cleanup (error);
 	} else {
-		res = mono_runtime_invoke_checked (method, obj, params, error);
+		res = mono_runtime_invoke_checked (method, obj, params_arg, error);
 		mono_error_raise_exception_deprecated (error); /* OK to throw, external only without a good alternative */
 	}
+
+	if (has_byref_nullables) {
+		// The params_args will contain the ref to the modified nullable. We need
+		// to return it as boxed vt or NULL
+		for (int i = 0; i < sig->param_count; i++) {
+			MonoType *t = sig->params [i];
+			if (t->type == MONO_TYPE_GENERICINST && m_type_is_byref (t) && m_type_data_get_generic_class_unchecked (t)->container_class == mono_defaults.generic_nullable_class) {
+				MonoClass *klass = mono_class_from_mono_type_internal (t);
+				gpointer nullable_vt = params_arg [i];
+				params [i] = mono_nullable_box (nullable_vt, klass, error);
+			}
+		}
+	}
+
 	MONO_EXIT_GC_UNSAFE;
 	return res;
 }
@@ -2471,12 +2716,12 @@ mono_runtime_invoke (MonoMethod *method, void *obj, void **params, MonoObject **
  * expose a function to lookup the derived class implementation
  * of a virtual method (there are examples of this in the code,
  * though).
- * 
+ *
  * For this function, you must not pass NULL as the \p exc argument if
  * you don't want to catch exceptions, use
  * mono_runtime_invoke_checked().  If an exception is thrown, you
  * can't use the \c MonoObject* result from the function.
- * 
+ *
  * If this method cannot be invoked, \p error will be set and \p exc and
  * the return value must not be used.
  *
@@ -2523,8 +2768,8 @@ mono_runtime_try_invoke_handle (MonoMethod *method, MonoObjectHandle obj, void *
  *
  * The \p params array contains the arguments to the method with the
  * same convention: \c MonoObject* pointers for object instances and
- * pointers to the value type otherwise. 
- * 
+ * pointers to the value type otherwise.
+ *
  * From unmanaged code you'll usually use the
  * mono_runtime_invoke() variant.
  *
@@ -2533,10 +2778,10 @@ mono_runtime_try_invoke_handle (MonoMethod *method, MonoObjectHandle obj, void *
  * expose a function to lookup the derived class implementation
  * of a virtual method (there are examples of this in the code,
  * though).
- * 
+ *
  * If an exception is thrown, you can't use the \c MonoObject* result
  * from the function.
- * 
+ *
  * If this method cannot be invoked, \p error will be set.  If the
  * method throws an exception (and we're in coop mode) the exception
  * will be set in \p error.
@@ -2648,7 +2893,7 @@ mono_copy_value (MonoType *type, void *dest, void *value, int deref_pointer)
 	MONO_REQ_GC_UNSAFE_MODE;
 
 	int t;
-	if (type->byref) {
+	if (m_type_is_byref (type)) {
 		/* object fields cannot be byref, so we don't need a
 		   wbarrier here */
 		gpointer *p = (gpointer*)dest;
@@ -2717,8 +2962,8 @@ handle_enum:
 	}
 	case MONO_TYPE_VALUETYPE:
 		/* note that 't' and 'type->type' can be different */
-		if (type->type == MONO_TYPE_VALUETYPE && m_class_is_enumtype (type->data.klass)) {
-			t = mono_class_enum_basetype_internal (type->data.klass)->type;
+		if (type->type == MONO_TYPE_VALUETYPE && m_class_is_enumtype (m_type_data_get_klass (type))) {
+			t = mono_class_enum_basetype_internal (m_type_data_get_klass (type))->type;
 			goto handle_enum;
 		} else {
 			MonoClass *klass = mono_class_from_mono_type_internal (type);
@@ -2730,7 +2975,7 @@ handle_enum:
 		}
 		return;
 	case MONO_TYPE_GENERICINST:
-		t = m_class_get_byval_arg (type->data.generic_class->container_class)->type;
+		t = m_class_get_byval_arg (m_type_data_get_generic_class (type)->container_class)->type;
 		goto handle_enum;
 	default:
 		g_error ("got type %x", type->type);
@@ -2745,8 +2990,15 @@ mono_field_set_value_internal (MonoObject *obj, MonoClassField *field, void *val
 	if ((field->type->attrs & FIELD_ATTRIBUTE_STATIC))
 		return;
 
-	dest = (char*)obj + field->offset;
-	mono_copy_value (field->type, dest, value, value && field->type->type == MONO_TYPE_PTR);
+	if (G_UNLIKELY (m_field_is_from_update (field))) {
+		ERROR_DECL (error);
+		uint32_t token = mono_metadata_make_token (MONO_TABLE_FIELD, mono_metadata_update_get_field_idx (field));
+		dest = mono_metadata_update_added_field_ldflda (obj, field->type, token, error);
+		mono_error_assert_ok (error);
+	} else
+		dest = (char*)obj + m_field_get_offset (field);
+
+	mono_copy_value (field->type, dest, value, value && (field->type->type == MONO_TYPE_PTR || field->type->type == MONO_TYPE_FNPTR));
 }
 
 /**
@@ -2759,7 +3011,7 @@ mono_field_set_value_internal (MonoObject *obj, MonoClassField *field, void *val
  * to the value passed in \p value.   This method should only be used for instance
  * fields.   For static fields, use \c mono_field_static_set_value.
  *
- * The value must be in the native format of the field type. 
+ * The value must be in the native format of the field type.
  */
 void
 mono_field_set_value (MonoObject *obj, MonoClassField *field, void *value)
@@ -2779,13 +3031,13 @@ mono_field_static_set_value_internal (MonoVTable *vt, MonoClassField *field, voi
 		return;
 
 	dest = mono_static_field_get_addr (vt, field);
-	mono_copy_value (field->type, dest, value, value && field->type->type == MONO_TYPE_PTR);
+	mono_copy_value (field->type, dest, value, value && (field->type->type == MONO_TYPE_PTR || field->type->type == MONO_TYPE_FNPTR));
 }
 
 gpointer
 mono_special_static_field_get_offset (MonoClassField *field, MonoError *error)
 {
-	MonoMemoryManager *mem_manager = m_class_get_mem_manager (field->parent);
+	MonoMemoryManager *mem_manager = m_class_get_mem_manager (m_field_get_parent (field));
 	gpointer addr = NULL;
 
 	mono_mem_manager_lock (mem_manager);
@@ -2801,7 +3053,7 @@ mono_special_static_field_get_offset (MonoClassField *field, MonoError *error)
  * \param value The value to be set
  * Sets the value of the static field described by \p field
  * to the value passed in \p value.
- * The value must be in the native format of the field type. 
+ * The value must be in the native format of the field type.
  */
 void
 mono_field_static_set_value (MonoVTable *vt, MonoClassField *field, void *value)
@@ -2833,8 +3085,23 @@ mono_field_get_addr (MonoObject *obj, MonoVTable *vt, MonoClassField *field)
 
 	if (field->type->attrs & FIELD_ATTRIBUTE_STATIC)
 		return mono_static_field_get_addr (vt, field);
-	else
-		return (guint8*)obj + field->offset;
+	else {
+		if (G_LIKELY (!m_field_is_from_update (field)))
+                        return (guint8*)obj + m_field_get_offset (field);
+                else {
+                        ERROR_DECL (error);
+                        uint32_t token = mono_metadata_make_token (MONO_TABLE_FIELD, mono_metadata_update_get_field_idx (field));
+                        gpointer addr = mono_metadata_update_added_field_ldflda (obj, field->type, token, error);
+                        mono_error_assert_ok (error);
+                        return addr;
+                }
+	}
+}
+
+static gboolean
+is_collectible_ref_static (MonoClassField *field)
+{
+	return field->offset == -2;
 }
 
 guint8*
@@ -2846,13 +3113,21 @@ mono_static_field_get_addr (MonoVTable *vt, MonoClassField *field)
 
 	g_assert (field->type->attrs & FIELD_ATTRIBUTE_STATIC);
 	if (field->offset == -1) {
+		if (G_UNLIKELY (m_field_is_from_update (field))) {
+			return mono_metadata_update_get_static_field_addr (field);
+		}
 		/* Special static */
 		ERROR_DECL (error);
 		gpointer addr = mono_special_static_field_get_offset (field, error);
 		mono_error_assert_ok (error);
 		src = (guint8 *)mono_get_special_static_data (GPOINTER_TO_UINT (addr));
+	} else if (is_collectible_ref_static (field)) {
+		ERROR_DECL (error);
+		gpointer addr = mono_special_static_field_get_offset (field, error);
+		mono_error_assert_ok (error);
+		src = (guint8*)addr;
 	} else {
-		src = (guint8*)mono_vtable_get_static_field_data (vt) + field->offset;
+		src = (guint8*)mono_vtable_get_static_field_data (vt) + m_field_get_offset (field);
 	}
 
 	return src;
@@ -2895,7 +3170,14 @@ mono_field_get_value_internal (MonoObject *obj, MonoClassField *field, void *val
 
 	g_return_if_fail (!(field->type->attrs & FIELD_ATTRIBUTE_STATIC));
 
-	src = (char*)obj + field->offset;
+	if (G_UNLIKELY (m_field_is_from_update (field))) {
+		ERROR_DECL (error);
+		uint32_t token = mono_metadata_make_token (MONO_TABLE_FIELD, mono_metadata_update_get_field_idx (field));
+		src = mono_metadata_update_added_field_ldflda (obj, field->type, token, error);
+		mono_error_assert_ok (error);
+	} else {
+		src = (char*)obj + m_field_get_offset (field);
+	}
 	mono_copy_value (field->type, value, src, TRUE);
 }
 
@@ -2961,6 +3243,7 @@ mono_field_get_value_object_checked (MonoClassField *field, MonoObject *obj, Mon
 	gboolean is_ref = FALSE;
 	gboolean is_literal = FALSE;
 	gboolean is_ptr = FALSE;
+	gboolean is_fnptr = FALSE;
 
 	MonoStringHandle string_handle = MONO_HANDLE_NEW (MonoString, NULL);
 
@@ -2991,13 +3274,16 @@ mono_field_get_value_object_checked (MonoClassField *field, MonoObject *obj, Mon
 	case MONO_TYPE_I8:
 	case MONO_TYPE_R8:
 	case MONO_TYPE_VALUETYPE:
-		is_ref = type->byref;
+		is_ref = m_type_is_byref (type);
 		break;
 	case MONO_TYPE_GENERICINST:
 		is_ref = !mono_type_generic_inst_is_valuetype (type);
 		break;
 	case MONO_TYPE_PTR:
 		is_ptr = TRUE;
+		break;
+	case MONO_TYPE_FNPTR:
+		is_fnptr = TRUE;
 		break;
 	default:
 		g_error ("type 0x%x not handled in "
@@ -3012,7 +3298,7 @@ mono_field_get_value_object_checked (MonoClassField *field, MonoObject *obj, Mon
 		is_static = TRUE;
 
 		if (!is_literal) {
-			vtable = mono_class_vtable_checked (field->parent, error);
+			vtable = mono_class_vtable_checked (m_field_get_parent (field), error);
 			goto_if_nok (error, return_null);
 
 			if (!vtable->initialized) {
@@ -3023,7 +3309,7 @@ mono_field_get_value_object_checked (MonoClassField *field, MonoObject *obj, Mon
 	} else {
 		g_assert (obj);
 	}
-	
+
 	if (is_ref) {
 		if (is_literal) {
 			get_default_field_value (field, &o, string_handle, error);
@@ -3069,6 +3355,12 @@ mono_field_get_value_object_checked (MonoClassField *field, MonoObject *obj, Mon
 		goto_if_nok (error, return_null);
 
 		goto exit;
+	}
+
+	if (G_UNLIKELY (is_fnptr)) {
+		// CoreCLR behavior: returns an IntPtr value if we're getting a function pointer field.
+		// Does not return a System.Reflection.Pointer value in this case
+		type = mono_get_int_type ();
 	}
 
 	/* boxed value type */
@@ -3180,7 +3472,7 @@ get_default_field_value (MonoClassField *field, void *value, MonoStringHandleOut
 	const char* data;
 
 	error_init (error);
-	
+
 	data = mono_class_get_field_default_value (field, &def_type);
 	(void)mono_get_constant_value_from_blob (def_type, data, value, string_handle, error);
 }
@@ -3195,7 +3487,7 @@ mono_field_static_get_value_for_thread (MonoInternalThread *thread, MonoVTable *
 	error_init (error);
 
 	g_return_if_fail (field->type->attrs & FIELD_ATTRIBUTE_STATIC);
-	
+
 	if (field->type->attrs & FIELD_ATTRIBUTE_LITERAL) {
 		get_default_field_value (field, value, string_handle, error);
 		return;
@@ -3229,9 +3521,13 @@ mono_field_static_get_value (MonoVTable *vt, MonoClassField *field, void *value)
 {
 	MONO_REQ_GC_NEUTRAL_MODE;
 
+	HANDLE_FUNCTION_ENTER ();
+
 	ERROR_DECL (error);
 	mono_field_static_get_value_checked (vt, field, value, MONO_HANDLE_NEW (MonoString, NULL), error);
 	mono_error_cleanup (error);
+
+	HANDLE_FUNCTION_RETURN ();
 }
 
 /**
@@ -3265,7 +3561,7 @@ mono_field_static_get_value_checked (MonoVTable *vt, MonoClassField *field, void
  * mono_property_set_value:
  * \param prop MonoProperty to set
  * \param obj instance object on which to act
- * \param params parameters to pass to the propery
+ * \param params parameters to pass to the property
  * \param exc optional exception
  * Invokes the property's set method with the given arguments on the
  * object instance obj (or NULL for static properties).
@@ -3294,7 +3590,7 @@ mono_property_set_value (MonoProperty *prop, void *obj, void **params, MonoObjec
  * mono_property_set_value_handle:
  * \param prop \c MonoProperty to set
  * \param obj instance object on which to act
- * \param params parameters to pass to the propery
+ * \param params parameters to pass to the property
  * \param error set on error
  * Invokes the property's set method with the given arguments on the
  * object instance \p obj (or NULL for static properties).
@@ -3319,11 +3615,11 @@ mono_property_set_value_handle (MonoProperty *prop, MonoObjectHandle obj, void *
  * mono_property_get_value:
  * \param prop \c MonoProperty to fetch
  * \param obj instance object on which to act
- * \param params parameters to pass to the propery
+ * \param params parameters to pass to the property
  * \param exc optional exception
  * Invokes the property's \c get method with the given arguments on the
  * object instance \p obj (or NULL for static properties).
- * 
+ *
  * You can pass NULL as the \p exc argument if you don't want to
  * catch exceptions, otherwise, \c *exc will be set to the exception
  * thrown, if any.  if an exception is thrown, you can't use the
@@ -3352,11 +3648,11 @@ mono_property_get_value (MonoProperty *prop, void *obj, void **params, MonoObjec
  * mono_property_get_value_checked:
  * \param prop \c MonoProperty to fetch
  * \param obj instance object on which to act
- * \param params parameters to pass to the propery
+ * \param params parameters to pass to the property
  * \param error set on error
  * Invokes the property's \c get method with the given arguments on the
  * object instance obj (or NULL for static properties).
- * 
+ *
  * If an exception is thrown, you can't use the
  * \c MonoObject* result from the function.  The exception will be propagated via \p error.
  *
@@ -3492,7 +3788,7 @@ mono_nullable_init_from_handle (guint8 *buf, MonoObjectHandle value, MonoClass *
  * Since Nullables have variable structure, we can not define a C
  * structure for them.
  *
- * This function expects all objects to be pinned or for 
+ * This function expects all objects to be pinned or for
  * MONO_ENTER_NO_SAFEPOINTS to be used in a caller.
  */
 void
@@ -3708,24 +4004,25 @@ mono_get_delegate_end_invoke_checked (MonoClass *klass, MonoError *error)
 MonoObject*
 mono_runtime_delegate_invoke (MonoObject *delegate, void **params, MonoObject **exc)
 {
-	MONO_REQ_GC_UNSAFE_MODE;
-
 	ERROR_DECL (error);
+	MonoObject* result = NULL;
+	MONO_ENTER_GC_UNSAFE;
 	if (exc) {
-		MonoObject *result = mono_runtime_delegate_try_invoke (delegate, params, exc, error);
+		result = mono_runtime_delegate_try_invoke (delegate, params, exc, error);
 		if (*exc) {
 			mono_error_cleanup (error);
-			return NULL;
+			result = NULL;
 		} else {
 			if (!is_ok (error))
 				*exc = (MonoObject*)mono_error_convert_to_exception (error);
-			return result;
 		}
 	} else {
-		MonoObject *result = mono_runtime_delegate_invoke_checked (delegate, params, error);
+		result = mono_runtime_delegate_invoke_checked (delegate, params, error);
 		mono_error_raise_exception_deprecated (error); /* OK to throw, external only without a good alternative */
-		return result;
+
 	}
+	MONO_EXIT_GC_UNSAFE;
+	return result;
 }
 
 /**
@@ -3870,6 +4167,31 @@ free_main_args (void)
 	main_args = NULL;
 }
 
+ /**
+ * utf8_from_external:
+ * \param in pointer to the string buffer.
+ * Tries to turn a NULL-terminated string into UTF8.
+ *
+ * First, see if it's valid UTF-8, in which case there's nothing more
+ * to be done. If the conversion doesn't succeed, return NULL.
+ *
+ * Callers must free the returned string if not NULL.
+ */
+static gchar *
+utf8_from_external (const gchar *in)
+{
+	if (in == NULL) {
+		return NULL;
+	}
+
+	if (g_utf8_validate (in, -1, NULL)) {
+		return g_strdup (in);
+	}
+
+	return NULL;
+}
+
+
 /**
  * mono_runtime_set_main_args:
  * \param argc number of arguments from the command line
@@ -3886,20 +4208,20 @@ mono_runtime_set_main_args (int argc, char* argv[])
 
 	free_main_args ();
 	main_args = g_new0 (char*, argc);
-	num_main_args = argc;
 
 	for (i = 0; i < argc; ++i) {
 		gchar *utf8_arg;
 
-		utf8_arg = mono_utf8_from_external (argv[i]);
+		utf8_arg = utf8_from_external (argv[i]);
 		if (utf8_arg == NULL) {
 			g_print ("\nCannot determine the text encoding for argument %d (%s).\n", i, argv [i]);
-			g_print ("Please add the correct encoding to MONO_EXTERNAL_ENCODINGS and try again.\n");
 			exit (-1);
 		}
 
 		main_args [i] = utf8_arg;
 	}
+
+	num_main_args = argc;
 
 	MONO_EXTERNAL_ONLY (int, 0);
 }
@@ -3908,7 +4230,7 @@ mono_runtime_set_main_args (int argc, char* argv[])
  * Prepare an array of arguments in order to execute a standard Main()
  * method (argc/argv contains the executable name). This method also
  * sets the command line argument value needed by System.Environment.
- * 
+ *
  */
 static MonoArray*
 prepare_run_main (MonoMethod *method, int argc, char *argv[])
@@ -3922,11 +4244,10 @@ prepare_run_main (MonoMethod *method, int argc, char *argv[])
 	MonoMethodSignature *sig;
 
 	g_assert (method != NULL);
-	
+
 	mono_thread_set_main (mono_thread_current ());
 
 	main_args = g_new0 (char*, argc);
-	num_main_args = argc;
 
 	if (!g_path_is_absolute (argv [0])) {
 		gchar *basename = g_path_get_basename (argv [0]);
@@ -3934,7 +4255,9 @@ prepare_run_main (MonoMethod *method, int argc, char *argv[])
 						    basename,
 						    (const char*)NULL);
 
-		utf8_fullpath = mono_utf8_from_external (fullpath);
+		g_assert (fullpath);
+
+		utf8_fullpath = utf8_from_external (fullpath);
 		if(utf8_fullpath == NULL) {
 			/* Printing the arg text will cause glib to
 			 * whinge about "Invalid UTF-8", but at least
@@ -3942,17 +4265,15 @@ prepare_run_main (MonoMethod *method, int argc, char *argv[])
 			 * string.
 			 */
 			g_print ("\nCannot determine the text encoding for the assembly location: %s\n", fullpath);
-			g_print ("Please add the correct encoding to MONO_EXTERNAL_ENCODINGS and try again.\n");
 			exit (-1);
 		}
 
 		g_free (fullpath);
 		g_free (basename);
 	} else {
-		utf8_fullpath = mono_utf8_from_external (argv[0]);
+		utf8_fullpath = utf8_from_external (argv[0]);
 		if(utf8_fullpath == NULL) {
 			g_print ("\nCannot determine the text encoding for the assembly location: %s\n", argv[0]);
-			g_print ("Please add the correct encoding to MONO_EXTERNAL_ENCODINGS and try again.\n");
 			exit (-1);
 		}
 	}
@@ -3962,16 +4283,18 @@ prepare_run_main (MonoMethod *method, int argc, char *argv[])
 	for (i = 1; i < argc; ++i) {
 		gchar *utf8_arg;
 
-		utf8_arg=mono_utf8_from_external (argv[i]);
+		utf8_arg=utf8_from_external (argv[i]);
 		if(utf8_arg==NULL) {
 			/* Ditto the comment about Invalid UTF-8 here */
 			g_print ("\nCannot determine the text encoding for argument %d (%s).\n", i, argv[i]);
-			g_print ("Please add the correct encoding to MONO_EXTERNAL_ENCODINGS and try again.\n");
 			exit (-1);
 		}
 
 		main_args [i] = utf8_arg;
 	}
+
+	num_main_args = argc;
+
 	argc--;
 	argv++;
 
@@ -3989,7 +4312,7 @@ prepare_run_main (MonoMethod *method, int argc, char *argv[])
 			 * we've checked all these args for the
 			 * main_args array.
 			 */
-			gchar *str = mono_utf8_from_external (argv [i]);
+			gchar *str = utf8_from_external (argv [i]);
 			MonoString *arg = mono_string_new_checked (str, error);
 			mono_error_assert_ok (error);
 			mono_array_setref_internal (args, i, arg);
@@ -3999,7 +4322,7 @@ prepare_run_main (MonoMethod *method, int argc, char *argv[])
 		args = (MonoArray*)mono_array_new_checked (mono_defaults.string_class, 0, error);
 		mono_error_assert_ok (error);
 	}
-	
+
 	mono_assembly_set_main (m_class_get_image (method->klass)->assembly);
 
 	return args;
@@ -4219,7 +4542,7 @@ mono_first_chance_exception_checked (MonoObjectHandle exc, MonoError *error)
 
 		static gboolean inited;
 		if (!inited) {
-			field = mono_class_get_field_from_name_full (mono_defaults.appcontext_class, "FirstChanceException", NULL);
+			field = mono_class_get_field_from_name_full (mono_defaults.appcontext_class, "s_firstChanceException", NULL);
 			inited = TRUE;
 		}
 
@@ -4265,7 +4588,7 @@ mono_unhandled_exception_checked (MonoObjectHandle exc, MonoError *error)
 	MonoDomain *current_domain = mono_domain_get ();
 	MonoClass *klass = mono_handle_class (exc);
 	/*
-	 * AppDomainUnloadedException don't behave like unhandled exceptions unless thrown from 
+	 * AppDomainUnloadedException don't behave like unhandled exceptions unless thrown from
 	 * a thread started in unmanaged world.
 	 * https://msdn.microsoft.com/en-us/library/system.appdomainunloadedexception(v=vs.110).aspx#Anchor_6
 	 */
@@ -4277,7 +4600,7 @@ mono_unhandled_exception_checked (MonoObjectHandle exc, MonoError *error)
 
 		static gboolean inited;
 		if (!inited) {
-			field = mono_class_get_field_from_name_full (mono_defaults.appcontext_class, "UnhandledException", NULL);
+			field = mono_class_get_field_from_name_full (mono_defaults.appcontext_class, "s_unhandledException", NULL);
 			inited = TRUE;
 		}
 
@@ -4350,6 +4673,7 @@ prepare_thread_to_exec_main (MonoMethod *method)
 	MONO_REQ_GC_UNSAFE_MODE;
 	MonoInternalThread* thread = mono_thread_internal_current ();
 	MonoCustomAttrInfo* cinfo;
+	MonoClass *sta_thread_attribute_class = mono_class_try_get_sta_thread_attribute_class ();
 	gboolean has_stathread_attribute;
 
 	if (!mono_runtime_get_entry_assembly ())
@@ -4359,7 +4683,7 @@ prepare_thread_to_exec_main (MonoMethod *method)
 	cinfo = mono_custom_attrs_from_method_checked (method, cattr_error);
 	mono_error_cleanup (cattr_error); /* FIXME warn here? */
 	if (cinfo) {
-		has_stathread_attribute = mono_custom_attrs_has_attr (cinfo, mono_class_get_sta_thread_attribute_class ());
+		has_stathread_attribute = sta_thread_attribute_class && mono_custom_attrs_has_attr (cinfo, sta_thread_attribute_class);
 		if (!cinfo->cached)
 			mono_custom_attrs_free (cinfo);
 	} else {
@@ -4510,114 +4834,192 @@ mono_runtime_try_exec_main (MonoMethod *method, MonoArray *args, MonoObject **ex
 	return do_try_exec_main (method, args, exc);
 }
 
-/** invoke_array_extract_argument:
- * @params: array of arguments to the method.
- * @i: the index of the argument to extract.
- * @t: ith type from the method signature.
- * @has_byref_nullables: outarg - TRUE if method expects a byref nullable argument
- * @error: set on error.
- *
- * Given an array of method arguments, return the ith one using the corresponding type
- * to perform necessary unboxing.  If method expects a ref nullable argument, writes TRUE to @has_byref_nullables.
- *
- * On failure sets @error and returns NULL.
- */
+static MonoObject*
+mono_boxed_intptr_to_pointer (MonoObject *boxed_intptr, MonoType *ret_type, MonoError *error)
+{
+	MonoClass *pointer_class;
+	void *box_args [2];
+	MonoObject *box_exc;
+
+	/*
+	 * The runtime-invoke wrapper returns a boxed IntPtr, need to
+	 * convert it to a Pointer object.
+	 */
+	pointer_class = mono_class_get_pointer_class ();
+
+	MONO_STATIC_POINTER_INIT (MonoMethod, box_method)
+		box_method = mono_class_get_method_from_name_checked (pointer_class, "Box", -1, 0, error);
+		mono_error_assert_ok (error);
+	MONO_STATIC_POINTER_INIT_END (MonoMethod, box_method)
+
+	if (boxed_intptr) {
+		g_assert (boxed_intptr->vtable->klass == mono_defaults.int_class);
+		box_args [0] = ((MonoIntPtr*)boxed_intptr)->m_value;
+	} else {
+		box_args [0] = NULL;
+	}
+	if (m_type_is_byref (ret_type)) {
+		// byref is already unboxed by the invoke code
+		MonoType *tmpret = mono_metadata_type_dup (NULL, ret_type);
+		tmpret->byref__ = FALSE;
+		MonoReflectionTypeHandle type_h = mono_type_get_object_handle (tmpret, error);
+		box_args [1] = MONO_HANDLE_RAW (type_h);
+		mono_metadata_free_type (tmpret);
+	} else {
+		MonoReflectionTypeHandle type_h = mono_type_get_object_handle (ret_type, error);
+		box_args [1] = MONO_HANDLE_RAW (type_h);
+	}
+	return_val_if_nok (error, NULL);
+
+	MonoObject *res = mono_runtime_try_invoke (box_method, NULL, box_args, &box_exc, error);
+	g_assert (box_exc == NULL);
+	mono_error_assert_ok (error);
+
+	return res;
+}
+
 static gpointer
-invoke_array_extract_argument (MonoArray *params, int i, MonoType *t, MonoObject **pa_obj, gboolean* has_byref_nullables, MonoError *error)
+extract_this_ptr (MonoMethod *method, gpointer this_ptr, MonoObject **res, MonoError *error)
+{
+	gpointer new_this_ptr = this_ptr;
+	if (!strcmp (method->name, ".ctor") && method->klass != mono_defaults.string_class) {
+		MonoObject *newobj;
+		if (!this_ptr) {
+			newobj = mono_object_new_checked (method->klass, error);
+			MONO_HANDLE_PIN (newobj);
+			return_val_if_nok (error, NULL);
+			if (m_class_is_valuetype (method->klass))
+				new_this_ptr = mono_object_unbox_internal (newobj);
+			else
+				new_this_ptr = newobj;
+			*res = newobj;
+		} else if (m_class_is_valuetype (method->klass)) {
+			newobj = mono_value_box_checked (method->klass, this_ptr, error);
+			MONO_HANDLE_PIN (newobj);
+			return_val_if_nok (error, NULL);
+			*res = newobj;
+		} else {
+			*res = (MonoObject*)this_ptr;
+		}
+
+	} else {
+		if (mono_class_is_nullable (method->klass)) {
+			if (method->flags & METHOD_ATTRIBUTE_STATIC) {
+				new_this_ptr = NULL;
+			} else {
+				/* Convert the unboxed vtype into a Nullable structure */
+				MonoObject *newobj = mono_object_new_checked (method->klass, error);
+				MONO_HANDLE_PIN (newobj);
+
+				mono_nullable_init_unboxed ((guint8 *)mono_object_unbox_internal (newobj), this_ptr, method->klass);
+				new_this_ptr = mono_object_unbox_internal (newobj);
+			}
+		}
+		*res = NULL;
+	}
+	return new_this_ptr;
+}
+
+static gpointer
+invoke_array_extract_argument (MonoArray *array, int i, MonoType *t, gboolean* has_byref_nullables, MonoError *error)
 {
 	MonoType *t_orig = t;
 	gpointer result = NULL;
-	*pa_obj = NULL;
 	error_init (error);
-		again:
-			switch (t->type) {
-			case MONO_TYPE_U1:
-			case MONO_TYPE_I1:
-			case MONO_TYPE_BOOLEAN:
-			case MONO_TYPE_U2:
-			case MONO_TYPE_I2:
-			case MONO_TYPE_CHAR:
-			case MONO_TYPE_U:
-			case MONO_TYPE_I:
-			case MONO_TYPE_U4:
-			case MONO_TYPE_I4:
-			case MONO_TYPE_U8:
-			case MONO_TYPE_I8:
-			case MONO_TYPE_R4:
-			case MONO_TYPE_R8:
-			case MONO_TYPE_VALUETYPE:
-				if (t->type == MONO_TYPE_VALUETYPE && mono_class_is_nullable (mono_class_from_mono_type_internal (t_orig))) {
-					/* The runtime invoke wrapper needs the original boxed vtype, it does handle byref values as well. */
-					*pa_obj = mono_array_get_internal (params, MonoObject*, i);
-					result = *pa_obj;
-					if (t->byref)
-						*has_byref_nullables = TRUE;
-				} else {
-					/* MS seems to create the objects if a null is passed in */
-					gboolean was_null = FALSE;
-					if (!mono_array_get_internal (params, MonoObject*, i)) {
-						MonoObject *o = mono_object_new_checked (mono_class_from_mono_type_internal (t_orig), error);
-						return_val_if_nok (error, NULL);
-						mono_array_setref_internal (params, i, o); 
-						was_null = TRUE;
-					}
-
-					if (t->byref) {
-						/*
-						 * We can't pass the unboxed vtype byref to the callee, since
-						 * that would mean the callee would be able to modify boxed
-						 * primitive types. So we (and MS) make a copy of the boxed
-						 * object, pass that to the callee, and replace the original
-						 * boxed object in the arg array with the copy.
-						 */
-						MonoObject *orig = mono_array_get_internal (params, MonoObject*, i);
-						MonoObject *copy = mono_value_box_checked (orig->vtable->klass, mono_object_unbox_internal (orig), error);
-						return_val_if_nok (error, NULL);
-						mono_array_setref_internal (params, i, copy);
-					}
-					*pa_obj = mono_array_get_internal (params, MonoObject*, i);
-					result = mono_object_unbox_internal (*pa_obj);
-					if (!t->byref && was_null)
-						mono_array_setref_internal (params, i, NULL);
+again:
+	switch (t->type) {
+		case MONO_TYPE_U1:
+		case MONO_TYPE_I1:
+		case MONO_TYPE_BOOLEAN:
+		case MONO_TYPE_U2:
+		case MONO_TYPE_I2:
+		case MONO_TYPE_CHAR:
+		case MONO_TYPE_U:
+		case MONO_TYPE_I:
+		case MONO_TYPE_U4:
+		case MONO_TYPE_I4:
+		case MONO_TYPE_U8:
+		case MONO_TYPE_I8:
+		case MONO_TYPE_R4:
+		case MONO_TYPE_R8:
+		case MONO_TYPE_VALUETYPE:
+			if (t->type == MONO_TYPE_VALUETYPE && mono_class_is_nullable (mono_class_from_mono_type_internal (t_orig))) {
+				// Convert from boxed_vt to pointer to nullable data
+				MonoClass *klass = mono_class_from_mono_type_internal (t_orig);
+				MonoObject *boxed_vt = mono_array_get_internal (array, MonoObject*, i);
+				MONO_HANDLE_PIN (boxed_vt);
+				gpointer unboxed_vt = mono_object_unbox_internal (boxed_vt);
+				MonoObject *nullable = mono_object_new_checked (klass, error);
+				MONO_HANDLE_PIN (nullable);
+				result = mono_object_unbox_internal (nullable);
+				mono_nullable_init_unboxed (result, unboxed_vt, klass);
+				if (m_type_is_byref (t))
+					*has_byref_nullables = TRUE;
+			} else {
+				/* MS seems to create the objects if a null is passed in */
+				gboolean was_null = FALSE;
+				if (!mono_array_get_internal (array, MonoObject*, i)) {
+					MonoObject *o = mono_object_new_checked (mono_class_from_mono_type_internal (t_orig), error);
+					return_val_if_nok (error, NULL);
+					mono_array_setref_internal (array, i, o);
+					was_null = TRUE;
 				}
-				break;
-			case MONO_TYPE_STRING:
-			case MONO_TYPE_OBJECT:
-			case MONO_TYPE_CLASS:
-			case MONO_TYPE_ARRAY:
-			case MONO_TYPE_SZARRAY:
-				if (t->byref) {
-					result = mono_array_addr_internal (params, MonoObject*, i);
-					// FIXME: I need to check this code path
-				} else {
-					*pa_obj = mono_array_get_internal (params, MonoObject*, i);
-					result = *pa_obj;
+				if (m_type_is_byref (t)) {
+					/*
+					 * We can't pass the unboxed vtype byref to the callee, since
+					 * that would mean the callee would be able to modify boxed
+					 * primitive types. So we (and MS) make a copy of the boxed
+					 * object, pass that to the callee, and replace the original
+					 * boxed object in the arg array with the copy.
+					 */
+					MonoObject *orig = mono_array_get_internal (array, MonoObject*, i);
+					MonoObject *copy = mono_value_box_checked (orig->vtable->klass, mono_object_unbox_internal (orig), error);
+					return_val_if_nok (error, NULL);
+					mono_array_setref_internal (array, i, copy);
 				}
-				break;
-			case MONO_TYPE_GENERICINST:
-				if (t->byref)
-					t = m_class_get_this_arg (t->data.generic_class->container_class);
-				else
-					t = m_class_get_byval_arg (t->data.generic_class->container_class);
-				goto again;
-			case MONO_TYPE_PTR: {
-				MonoObject *arg;
-
-				/* The argument should be an IntPtr */
-				arg = mono_array_get_internal (params, MonoObject*, i);
-				if (arg == NULL) {
-					result = NULL;
-				} else {
-					g_assert (arg->vtable->klass == mono_defaults.int_class);
-					result = ((MonoIntPtr*)arg)->m_value;
-				}
-				break;
+				result = mono_array_get_internal (array, MonoObject*, i);
+				MONO_HANDLE_PIN (result);
+				result = mono_object_unbox_internal (result);
+				if (!m_type_is_byref (t) && was_null)
+					mono_array_set_internal (array, MonoObject*, i, NULL);
 			}
-			default:
-				g_error ("type 0x%x not handled in mono_runtime_invoke_array", t_orig->type);
+			break;
+		case MONO_TYPE_STRING:
+		case MONO_TYPE_OBJECT:
+		case MONO_TYPE_CLASS:
+		case MONO_TYPE_ARRAY:
+		case MONO_TYPE_SZARRAY:
+			if (m_type_is_byref (t)) {
+				result = mono_array_addr_internal (array, MonoObject*, i);
+			} else {
+				result = mono_array_get_internal (array, MonoObject*, i);
+				MONO_HANDLE_PIN (result);
 			}
+			break;
+		case MONO_TYPE_GENERICINST:
+			if (m_type_is_byref (t))
+				t = m_class_get_this_arg (m_type_data_get_generic_class_unchecked (t)->container_class);
+			else
+				t = m_class_get_byval_arg (m_type_data_get_generic_class_unchecked (t)->container_class);
+			goto again;
+		case MONO_TYPE_PTR: {
+			MonoObject *arg;
+			/* The argument should be an IntPtr */
+			arg = mono_array_get_internal (array, MonoObject*, i);
+			if (arg == NULL) {
+				result = NULL;
+			} else {
+				g_assert (arg->vtable->klass == mono_defaults.int_class || arg->vtable->klass == mono_defaults.uint_class);
+				result = ((MonoIntPtr*)arg)->m_value;
+			}
+			break;
+		}
+		default:
+			g_error ("type 0x%x not handled in mono_runtime_invoke_array", t_orig->type);
+	}
 	return result;
 }
+
 /**
  * mono_runtime_invoke_array:
  * \param method method to invoke
@@ -4636,7 +5038,7 @@ invoke_array_extract_argument (MonoArray *params, int i, MonoType *t, MonoObject
  * variant takes a C# \c object[] as the params argument (\c MonoArray*):
  * in this case the value types are boxed inside the
  * respective reference representation.
- * 
+ *
  * From unmanaged code you'll usually use the
  * mono_runtime_invoke_checked() variant.
  *
@@ -4645,12 +5047,12 @@ invoke_array_extract_argument (MonoArray *params, int i, MonoType *t, MonoObject
  * expose a function to lookup the derived class implementation
  * of a virtual method (there are examples of this in the code,
  * though).
- * 
+ *
  * You can pass NULL as the \p exc argument if you don't want to
  * catch exceptions, otherwise, \c *exc will be set to the exception
  * thrown, if any.  if an exception is thrown, you can't use the
  * \c MonoObject* result from the function.
- * 
+ *
  * If the method returns a value type, it is boxed in an object
  * reference.
  */
@@ -4661,256 +5063,181 @@ mono_runtime_invoke_array (MonoMethod *method, void *obj, MonoArray *params,
 	MonoObject *res;
 	MONO_ENTER_GC_UNSAFE;
 	ERROR_DECL (error);
+	gpointer *pa = NULL;
+	MonoMethodSignature *sig = mono_method_signature_internal (method);
+	gboolean has_byref_nullables = FALSE;
+	int param_count = sig->param_count;
+
+	// This method has similar behavior as mono_runtime_try_invoke_byrefs. The only
+	// difference is that one receives an managed array of objects, passed over by
+	// the embedder, while the other one receives an array of byrefs, initialized by
+	// our reflection code. So the only difference lies in transforming these arguments
+	// to what is required by the runtime invoke wrapper.
+
+	if (param_count) {
+		pa = g_newa (gpointer, param_count);
+		for (int i = 0; i < sig->param_count; i++) {
+			MonoType *t = sig->params [i];
+			pa [i] = invoke_array_extract_argument (params, i, t, &has_byref_nullables, error);
+			goto_if_nok (error, return_error);
+		}
+	}
+	if (!strcmp (method->name, ".ctor") && mono_class_is_nullable (method->klass)) {
+		/* Need to create a boxed vtype instead */
+		g_assert (!obj);
+		res = mono_value_box_checked (m_class_get_cast_class (method->klass), pa [0], error);
+		goto return_res;
+	}
+
+	MonoObject *invoke_res;
+	obj = extract_this_ptr (method, obj, &res, error);
+	goto_if_nok (error, return_error);
+
 	if (exc) {
-		res = mono_runtime_try_invoke_array (method, obj, params, exc, error);
+		invoke_res = mono_runtime_try_invoke (method, obj, pa, exc, error);
 		if (*exc) {
 			res = NULL;
 			mono_error_cleanup (error);
-		} else if (!is_ok (error)) {
-			*exc = (MonoObject*)mono_error_convert_to_exception (error);
+			goto return_res;
+		} else {
+			goto_if_nok (error, return_error);
 		}
 	} else {
-		res = mono_runtime_try_invoke_array (method, obj, params, NULL, error);
+		invoke_res = mono_runtime_invoke_checked (method, obj, pa, error);
 		mono_error_raise_exception_deprecated (error); /* OK to throw, external only without a good alternative */
 	}
+
+	if (!res)
+                res = invoke_res;
+	if (sig->ret->type == MONO_TYPE_PTR) {
+		res = mono_boxed_intptr_to_pointer (res, sig->ret, error);
+		goto_if_nok (error, return_error);
+	}
+
+	if (has_byref_nullables) {
+		// The params_args will contain the ref to the modified nullable. We need
+		// to return it as boxed vt or NULL
+		for (int i = 0; i < param_count; i++) {
+			MonoType *t = sig->params [i];
+			if (t->type == MONO_TYPE_GENERICINST && m_type_is_byref (t) && m_type_data_get_generic_class_unchecked (t)->container_class == mono_defaults.generic_nullable_class) {
+				MonoClass *klass = mono_class_from_mono_type_internal (t);
+				MonoObject *boxed_vt = mono_nullable_box (pa [i], klass, error);
+				goto_if_nok (error, return_error);
+				mono_array_setref_internal (params, i, boxed_vt);
+			}
+		}
+	}
+
+	goto return_res;
+return_error:
+	res = NULL;
+	if (exc)
+		*exc = (MonoObject*)mono_error_convert_to_exception (error);
+return_res:
 	MONO_EXIT_GC_UNSAFE;
 	return res;
 }
 
-/**
- * mono_runtime_invoke_array_checked:
- * \param method method to invoke
- * \param obj object instance
- * \param params arguments to the method
- * \param error set on failure.
- * Invokes the method represented by \p method on the object \p obj.
- *
- * \p obj is the \c this pointer, it should be NULL for static
- * methods, a \c MonoObject* for object instances and a pointer to
- * the value type for value types.
- *
- * The \p params array contains the arguments to the method with the
- * same convention: \c MonoObject* pointers for object instances and
- * pointers to the value type otherwise. The \c _invoke_array
- * variant takes a C# \c object[] as the \p params argument (\c MonoArray*):
- * in this case the value types are boxed inside the
- * respective reference representation.
- *
- * From unmanaged code you'll usually use the
- * mono_runtime_invoke_checked() variant.
- *
- * Note that this function doesn't handle virtual methods for
- * you, it will exec the exact method you pass: we still need to
- * expose a function to lookup the derived class implementation
- * of a virtual method (there are examples of this in the code,
- * though).
- *
- * On failure or exception, \p error will be set. In that case, you
- * can't use the \c MonoObject* result from the function.
- *
- * If the method returns a value type, it is boxed in an object
- * reference.
- */
-MonoObject*
-mono_runtime_invoke_array_checked (MonoMethod *method, void *obj, MonoArray *params,
-				   MonoError *error)
+static gpointer
+invoke_byrefs_extract_argument (gpointer *params_byref, int i, MonoType *t)
 {
-	error_init (error);
-	return mono_runtime_try_invoke_array (method, obj, params, NULL, error);
+	gpointer result = NULL;
+again:
+	switch (t->type) {
+		case MONO_TYPE_U1:
+		case MONO_TYPE_I1:
+		case MONO_TYPE_BOOLEAN:
+		case MONO_TYPE_U2:
+		case MONO_TYPE_I2:
+		case MONO_TYPE_CHAR:
+		case MONO_TYPE_U:
+		case MONO_TYPE_I:
+		case MONO_TYPE_U4:
+		case MONO_TYPE_I4:
+		case MONO_TYPE_U8:
+		case MONO_TYPE_I8:
+		case MONO_TYPE_R4:
+		case MONO_TYPE_R8:
+		case MONO_TYPE_VALUETYPE:
+			result = params_byref [i];
+			break;
+		case MONO_TYPE_STRING:
+		case MONO_TYPE_OBJECT:
+		case MONO_TYPE_CLASS:
+		case MONO_TYPE_ARRAY:
+		case MONO_TYPE_SZARRAY:
+			if (m_type_is_byref (t))
+				result = params_byref [i];
+			else
+				result = *(MonoObject**)params_byref [i];
+			break;
+		case MONO_TYPE_GENERICINST:
+			if (m_type_is_byref (t))
+				t = m_class_get_this_arg (m_type_data_get_generic_class_unchecked (t)->container_class);
+			else
+				t = m_class_get_byval_arg (m_type_data_get_generic_class_unchecked (t)->container_class);
+			goto again;
+		case MONO_TYPE_PTR:
+		case MONO_TYPE_FNPTR:
+			result = *(gpointer*)params_byref [i];
+			break;
+		default:
+			g_error ("type 0x%x not handled in ves_icall_InternalInvoke", t->type);
+	}
+
+	return result;
 }
 
-/**
- * mono_runtime_try_invoke_array:
- * \param method method to invoke
- * \param obj object instance
- * \param params arguments to the method
- * \param exc exception information.
- * \param error set on failure.
- * Invokes the method represented by \p method on the object \p obj.
- *
- * \p obj is the \c this pointer, it should be NULL for static
- * methods, a \c MonoObject* for object instances and a pointer to
- * the value type for value types.
- *
- * The \p params array contains the arguments to the method with the
- * same convention: \c MonoObject* pointers for object instances and
- * pointers to the value type otherwise. The \c _invoke_array
- * variant takes a C# \c object[] as the params argument (\c MonoArray*):
- * in this case the value types are boxed inside the
- * respective reference representation.
- *
- * From unmanaged code you'll usually use the
- * mono_runtime_invoke_checked() variant.
- *
- * Note that this function doesn't handle virtual methods for
- * you, it will exec the exact method you pass: we still need to
- * expose a function to lookup the derived class implementation
- * of a virtual method (there are examples of this in the code,
- * though).
- *
- * You can pass NULL as the \p exc argument if you don't want to catch
- * exceptions, otherwise, \c *exc will be set to the exception thrown, if
- * any.  On other failures, \p error will be set. If an exception is
- * thrown or there's an error, you can't use the \c MonoObject* result
- * from the function.
- *
- * If the method returns a value type, it is boxed in an object
- * reference.
- */
 MonoObject*
-mono_runtime_try_invoke_array (MonoMethod *method, void *obj, MonoArray *params,
-			       MonoObject **exc, MonoError *error)
+mono_runtime_try_invoke_byrefs (MonoMethod *method, void *obj, gpointer *params_byref,
+                               MonoObject **exc, MonoError *error)
 {
-	MONO_REQ_GC_UNSAFE_MODE;
-	HANDLE_FUNCTION_ENTER ();
-
-	error_init (error);
-
 	MonoMethodSignature *sig = mono_method_signature_internal (method);
+	int params_length = sig->param_count;
 	gpointer *pa = NULL;
-	MonoObject *res = NULL;
-	int i;
-	gboolean has_byref_nullables = FALSE;
+	MonoObject *res;
 
-	if (NULL != params) {
-		pa = g_newa (gpointer, mono_array_length_internal (params));
-		for (i = 0; i < mono_array_length_internal (params); i++) {
+	if (params_length > 0) {
+		pa = g_newa (gpointer, params_length);
+		for (int i = 0; i < params_length; i++) {
 			MonoType *t = sig->params [i];
-			MonoObject *pa_obj;
-			pa [i] = invoke_array_extract_argument (params, i, t, &pa_obj, &has_byref_nullables, error);
-			if (pa_obj)
-				MONO_HANDLE_PIN (pa_obj);
+			pa [i] = invoke_byrefs_extract_argument (params_byref, i, t);
 			goto_if_nok (error, exit_null);
 		}
 	}
+	if (!strcmp (method->name, ".ctor") && mono_class_is_nullable (method->klass)) {
+		/* Need to create a boxed vtype instead */
+		g_assert (!obj);
+		res = mono_value_box_checked (m_class_get_cast_class (method->klass), pa [0], error);
+		goto exit;
+	}
 
-	if (!strcmp (method->name, ".ctor") && method->klass != mono_defaults.string_class) {
-		void *o = obj;
+	obj = extract_this_ptr (method, obj, &res, error);
+	goto_if_nok (error, exit_null);
 
-		if (mono_class_is_nullable (method->klass)) {
-			/* Need to create a boxed vtype instead */
-			g_assert (!obj);
+	MonoObject *invoke_res;
+	if (exc)
+		invoke_res = mono_runtime_try_invoke (method, obj, pa, exc, error);
+	else
+		invoke_res = mono_runtime_invoke_checked (method, obj, pa, error);
+	goto_if_nok (error, exit_null);
 
-			if (!params) {
-				goto_if_nok (error, exit_null);
-			} else {
-				res = mono_value_box_checked (m_class_get_cast_class (method->klass), pa [0], error);
-				goto exit;
-			}
-		}
-
-		if (!obj) {
-			MonoObjectHandle obj_h = mono_object_new_handle (method->klass, error);
-			goto_if_nok (error, exit_null);
-			obj = MONO_HANDLE_RAW (obj_h);
-			g_assert (obj); /*maybe we should raise a TLE instead?*/
-			if (m_class_is_valuetype (method->klass))
-				o = (MonoObject *)mono_object_unbox_internal ((MonoObject *)obj);
-			else
-				o = obj;
-		} else if (m_class_is_valuetype (method->klass)) {
-			MonoObjectHandle obj_h = mono_value_box_handle (method->klass, obj, error);
-			goto_if_nok (error, exit_null);
-			obj = MONO_HANDLE_RAW (obj_h);
-		}
-
-		if (exc) {
-			mono_runtime_try_invoke (method, o, pa, exc, error);
-		} else {
-			mono_runtime_invoke_checked (method, o, pa, error);
-		}
-
-		res = (MonoObject*)obj;
-	} else {
-		if (mono_class_is_nullable (method->klass)) {
-			if (method->flags & METHOD_ATTRIBUTE_STATIC) {
-				obj = NULL;
-			} else {
-				/* Convert the unboxed vtype into a Nullable structure */
-				MonoObjectHandle nullable_h = mono_object_new_handle (method->klass, error);
-				goto_if_nok (error, exit_null);
-				MonoObject* nullable = MONO_HANDLE_RAW (nullable_h);
-
-				MonoObjectHandle boxed_h = mono_value_box_handle (m_class_get_cast_class (method->klass), obj, error);
-				goto_if_nok (error, exit_null);
-				mono_nullable_init ((guint8 *)mono_object_unbox_internal (nullable), MONO_HANDLE_RAW (boxed_h), method->klass);
-				obj = mono_object_unbox_internal (nullable);
-			}
-		}
-
-		/* obj must be already unboxed if needed */
-		if (exc) {
-			res = mono_runtime_try_invoke (method, obj, pa, exc, error);
-		} else {
-			res = mono_runtime_invoke_checked (method, obj, pa, error);
-		}
+	if (!res) {
+		res = invoke_res;
 		MONO_HANDLE_PIN (res);
-		goto_if_nok (error, exit_null);
 
 		if (sig->ret->type == MONO_TYPE_PTR) {
-			MonoClass *pointer_class;
-			void *box_args [2];
-			MonoObject *box_exc;
-
-			/* 
-			 * The runtime-invoke wrapper returns a boxed IntPtr, need to 
-			 * convert it to a Pointer object.
-			 */
-			pointer_class = mono_class_get_pointer_class ();
-
-			MONO_STATIC_POINTER_INIT (MonoMethod, box_method)
-				box_method = mono_class_get_method_from_name_checked (pointer_class, "Box", -1, 0, error);
-				mono_error_assert_ok (error);
-			MONO_STATIC_POINTER_INIT_END (MonoMethod, box_method)
-
-			if (res) {
-				g_assert (res->vtable->klass == mono_defaults.int_class);
-				box_args [0] = ((MonoIntPtr*)res)->m_value;
-			} else {
-				box_args [0] = NULL;
-			}
-			if (sig->ret->byref) {
-				// byref is already unboxed by the invoke code
-				MonoType *tmpret = mono_metadata_type_dup (NULL, sig->ret);
-				tmpret->byref = FALSE;
-				MonoReflectionTypeHandle type_h = mono_type_get_object_handle (tmpret, error);
-				box_args [1] = MONO_HANDLE_RAW (type_h);
-				mono_metadata_free_type (tmpret);
-			} else {
-				MonoReflectionTypeHandle type_h = mono_type_get_object_handle (sig->ret, error);
-				box_args [1] = MONO_HANDLE_RAW (type_h);
-			}
+			res = mono_boxed_intptr_to_pointer (res, sig->ret, error);
 			goto_if_nok (error, exit_null);
-
-			res = mono_runtime_try_invoke (box_method, NULL, box_args, &box_exc, error);
-			g_assert (box_exc == NULL);
-			mono_error_assert_ok (error);
-		}
-
-		if (has_byref_nullables) {
-			/* 
-			 * The runtime invoke wrapper already converted byref nullables back,
-			 * and stored them in pa, we just need to copy them back to the
-			 * managed array.
-			 */
-			for (i = 0; i < mono_array_length_internal (params); i++) {
-				MonoType *t = sig->params [i];
-
-				if (t->byref && t->type == MONO_TYPE_GENERICINST && mono_class_is_nullable (mono_class_from_mono_type_internal (t)))
-					mono_array_setref_internal (params, i, pa [i]);
-			}
 		}
 	}
+
 	goto exit;
 exit_null:
 	res = NULL;
 exit:
-	HANDLE_FUNCTION_RETURN_VAL (res);
+	return res;
 }
-
-// FIXME these will move to header soon
-static MonoObjectHandle
-mono_object_new_by_vtable (MonoVTable *vtable, MonoError *error);
 
 /**
  * object_new_common_tail:
@@ -4932,8 +5259,10 @@ object_new_common_tail (MonoObject *o, MonoClass *klass, MonoError *error)
 	if (G_UNLIKELY (m_class_has_finalize (klass)))
 		mono_object_register_finalizer (o);
 
+#ifdef ENABLE_WEAK_ATTR
 	if (G_UNLIKELY (m_class_has_weak_fields (klass)))
 		mono_gc_register_obj_with_weak_fields (o);
+#endif
 
 	return o;
 }
@@ -4957,8 +5286,10 @@ object_new_handle_common_tail (MonoObjectHandle o, MonoClass *klass, MonoError *
 	if (G_UNLIKELY (m_class_has_finalize (klass)))
 		mono_object_register_finalizer_handle (o);
 
+#ifdef ENABLE_WEAK_ATTR
 	if (G_UNLIKELY (m_class_has_weak_fields (klass)))
 		mono_gc_register_object_with_weak_fields (o);
+#endif
 
 	return o;
 }
@@ -4967,10 +5298,10 @@ object_new_handle_common_tail (MonoObjectHandle o, MonoClass *klass, MonoError *
  * mono_object_new:
  * \param klass the class of the object that we want to create
  * \returns a newly created object whose definition is
- * looked up using \p klass.   This will not invoke any constructors, 
+ * looked up using \p klass.   This will not invoke any constructors,
  * so the consumer of this routine has to invoke any constructors on
  * its own to initialize the object.
- * 
+ *
  * It returns NULL on failure.
  */
 MonoObject *
@@ -5040,11 +5371,16 @@ mono_object_new_handle (MonoClass *klass, MonoError *error)
 {
 	MONO_REQ_GC_UNSAFE_MODE;
 
+	if (MONO_CLASS_IS_IMPORT(klass)) {
+		mono_error_set_not_supported (error, "Built-in COM interop is not supported on Mono.");
+		return MONO_HANDLE_NEW (MonoObject, NULL);
+	}
+
 	MonoVTable* const vtable = mono_class_vtable_checked (klass, error);
 
 	return_val_if_nok (error, MONO_HANDLE_NEW (MonoObject, NULL));
 
-	return mono_object_new_by_vtable (vtable, error);
+	return mono_object_new_alloc_by_vtable (vtable, error);
 }
 
 /**
@@ -5105,89 +5441,14 @@ mono_object_new_specific_checked (MonoVTable *vtable, MonoError *error)
 {
 	MONO_REQ_GC_UNSAFE_MODE;
 
-	MonoObject *o;
-
 	error_init (error);
 
-	/* check for is_com_object for COM Interop */
-	if (mono_class_is_com_object (vtable->klass)) {
-		gpointer pa [1];
-		MonoMethod *im = create_proxy_for_type_method;
-
-		if (im == NULL) {
-			MonoClass *klass = mono_class_get_activation_services_class ();
-
-			if (!m_class_is_inited (klass))
-				mono_class_init_internal (klass);
-
-			im = mono_class_get_method_from_name_checked (klass, "CreateProxyForType", 1, 0, error);
-			return_val_if_nok (error, NULL);
-			if (!im) {
-				mono_error_set_not_supported (error, "Linked away.");
-				return NULL;
-			}
-			create_proxy_for_type_method = im;
-		}
-	
-		pa [0] = mono_type_get_object_checked (m_class_get_byval_arg (vtable->klass), error);
-		if (!is_ok (error))
-			return NULL;
-
-		o = mono_runtime_invoke_checked (im, NULL, pa, error);
-		if (!is_ok (error))
-			return NULL;
-
-		if (o != NULL)
-			return o;
+	if (MONO_CLASS_IS_IMPORT(vtable->klass)) {
+		mono_error_set_not_supported (error, "Built-in COM interop is not supported on Mono.");
+		return NULL;
 	}
 
 	return mono_object_new_alloc_specific_checked (vtable, error);
-}
-
-static MonoObjectHandle
-mono_object_new_by_vtable (MonoVTable *vtable, MonoError *error)
-{
-	// This function handles remoting and COM.
-	// mono_object_new_alloc_by_vtable does not.
-
-	MONO_REQ_GC_UNSAFE_MODE;
-
-	MonoObjectHandle o = MONO_HANDLE_NEW (MonoObject, NULL);
-
-	error_init (error);
-
-	/* check for is_com_object for COM Interop */
-	if (mono_class_is_com_object (vtable->klass)) {
-		MonoMethod *im = create_proxy_for_type_method;
-
-		if (im == NULL) {
-			MonoClass *klass = mono_class_get_activation_services_class ();
-
-			if (!m_class_is_inited (klass))
-				mono_class_init_internal (klass);
-
-			im = mono_class_get_method_from_name_checked (klass, "CreateProxyForType", 1, 0, error);
-			return_val_if_nok (error, mono_new_null ());
-			if (!im) {
-				mono_error_set_not_supported (error, "Linked away.");
-				return MONO_HANDLE_NEW (MonoObject, NULL);
-			}
-			create_proxy_for_type_method = im;
-		}
-
-		// FIXMEcoop
-		gpointer pa[ ] = { mono_type_get_object_checked (m_class_get_byval_arg (vtable->klass), error) };
-		return_val_if_nok (error, MONO_HANDLE_NEW (MonoObject, NULL));
-
-		// FIXMEcoop
-		o = MONO_HANDLE_NEW (MonoObject, mono_runtime_invoke_checked (im, NULL, pa, error));
-		return_val_if_nok (error, MONO_HANDLE_NEW (MonoObject, NULL));
-
-		if (!MONO_HANDLE_IS_NULL (o))
-			return o;
-	}
-
-	return mono_object_new_alloc_by_vtable (vtable, error);
 }
 
 MonoObject *
@@ -5204,14 +5465,14 @@ ves_icall_object_new_specific (MonoVTable *vtable)
  * mono_object_new_alloc_specific:
  * \param vtable virtual table for the object.
  * This function allocates a new \c MonoObject with the type derived
- * from the \p vtable information.   If the class of this object has a 
+ * from the \p vtable information.   If the class of this object has a
  * finalizer, then the object will be tracked for finalization.
  *
  * This method might raise an exception on errors.  Use the
  * \c mono_object_new_fast_checked method if you want to manually raise
  * the exception.
  *
- * \returns the allocated object.   
+ * \returns the allocated object.
  */
 MonoObject *
 mono_object_new_alloc_specific (MonoVTable *vtable)
@@ -5229,7 +5490,7 @@ mono_object_new_alloc_specific (MonoVTable *vtable)
  * \param error holds the error return value.
  *
  * This function allocates a new \c MonoObject with the type derived
- * from the \p vtable information. If the class of this object has a 
+ * from the \p vtable information. If the class of this object has a
  * finalizer, then the object will be tracked for finalization.
  *
  * If there is not enough memory, the \p error parameter will be set
@@ -5274,7 +5535,7 @@ mono_object_new_alloc_by_vtable (MonoVTable *vtable, MonoError *error)
  * \c mono_object_new_fast_checked method if you want to manually raise
  * the exception.
  *
- * \returns the allocated object.   
+ * \returns the allocated object.
  */
 MonoObject*
 mono_object_new_fast (MonoVTable *vtable)
@@ -5345,7 +5606,7 @@ mono_object_new_from_token  (MonoDomain *domain, MonoImage *image, guint32 token
 
 	klass = mono_class_get_checked (image, token, error);
 	mono_error_assert_ok (error);
-	
+
 	MonoObjectHandle result = mono_object_new_handle (klass, error);
 
 	mono_error_cleanup (error);
@@ -5462,7 +5723,7 @@ mono_array_clone_in_domain (MonoArrayHandle array_handle, MonoError *error)
 
 	/* Pin source array here - if bounds is non-NULL, it's a pointer into the object data */
 	MonoGCHandle src_handle = mono_gchandle_from_handle (MONO_HANDLE_CAST (MonoObject, array_handle), TRUE);
-	
+
 	MonoArrayBounds *array_bounds = MONO_HANDLE_GETVAL (array_handle, bounds);
 	MonoArrayHandle o;
 	if (array_bounds == NULL) {
@@ -5532,15 +5793,6 @@ mono_array_clone_checked (MonoArray *array_raw, MonoError *error)
 }
 
 /* helper macros to check for overflow when calculating the size of arrays */
-#ifdef MONO_BIG_ARRAYS
-#define MYGUINT64_MAX 0x0000FFFFFFFFFFFFUL
-#define MYGUINT_MAX MYGUINT64_MAX
-#define CHECK_ADD_OVERFLOW_UN(a,b) \
-	    (G_UNLIKELY ((guint64)(MYGUINT64_MAX) - (guint64)(b) < (guint64)(a)))
-#define CHECK_MUL_OVERFLOW_UN(a,b) \
-	    (G_UNLIKELY (((guint64)(a) > 0) && ((guint64)(b) > 0) &&	\
-					 ((guint64)(b) > ((MYGUINT64_MAX) / (guint64)(a)))))
-#else
 #define MYGUINT32_MAX 4294967295U
 #define MYGUINT_MAX MYGUINT32_MAX
 #define CHECK_ADD_OVERFLOW_UN(a,b) \
@@ -5548,7 +5800,6 @@ mono_array_clone_checked (MonoArray *array_raw, MonoError *error)
 #define CHECK_MUL_OVERFLOW_UN(a,b) \
 	    (G_UNLIKELY (((guint32)(a) > 0) && ((guint32)(b) > 0) &&			\
 					 ((guint32)(b) > ((MYGUINT32_MAX) / (guint32)(a)))))
-#endif
 
 gboolean
 mono_array_calc_byte_len (MonoClass *klass, uintptr_t len, uintptr_t *res)
@@ -5651,7 +5902,7 @@ mono_array_new_full_checked (MonoClass *array_class, uintptr_t *lengths, intptr_
 		}
 		byte_len += bounds_size;
 	}
-	/* 
+	/*
 	 * Following three lines almost taken from mono_object_new ():
 	 * they need to be kept in sync.
 	 */
@@ -5674,9 +5925,9 @@ mono_array_new_full_checked (MonoClass *array_class, uintptr_t *lengths, intptr_
 
 	if (bounds_size) {
 		for (i = 0; i < array_class_rank; ++i) {
-			bounds [i].length = lengths [i];
+			bounds [i].length = (mono_array_size_t)lengths [i];
 			if (lower_bounds)
-				bounds [i].lower_bound = lower_bounds [i];
+				bounds [i].lower_bound = (mono_array_lower_bound_t)lower_bounds [i];
 		}
 	}
 
@@ -5698,7 +5949,7 @@ mono_array_new_jagged_helper (MonoClass *klass, int n, uintptr_t *lengths, int i
 		// are also arrays and we allocate each one of them.
 		MonoClass *element_class = m_class_get_element_class (klass);
 		g_assert (m_class_get_rank (element_class) == 1);
-		for (int i = 0; i < lengths [index]; i++) {
+		for (uintptr_t i = 0; i < lengths [index]; i++) {
 			MonoArray *o = mono_array_new_jagged_helper (element_class, n, lengths, index + 1, error);
 			goto_if_nok (error, exit);
 			mono_array_setref_fast (ret, i, o);
@@ -5950,9 +6201,9 @@ mono_string_new_utf16_checked (const gunichar2 *text, gint32 len, MonoError *err
 	MONO_REQ_GC_UNSAFE_MODE;
 
 	MonoString *s;
-	
+
 	error_init (error);
-	
+
 	s = mono_string_new_size_checked (len, error);
 	if (s != NULL)
 		memcpy (mono_string_chars_internal (s), text, len * 2);
@@ -5988,20 +6239,20 @@ mono_string_new_utf32_checked (const mono_unichar4 *text, gint32 len, MonoError 
 
 	MonoString *s;
 	mono_unichar2 *utf16_output = NULL;
-	
+
 	error_init (error);
 	utf16_output = g_ucs4_to_utf16 (text, len, NULL, NULL, NULL);
-	
-	gint32 utf16_len = g_utf16_len (utf16_output);
-	
-	s = mono_string_new_size_checked (utf16_len, error);
+
+	size_t utf16_len = g_utf16_len (utf16_output);
+
+	s = mono_string_new_size_checked ((gint32)utf16_len, error);
 	goto_if_nok (error, exit);
 
 	memcpy (mono_string_chars_internal (s), utf16_output, utf16_len * 2);
 
 exit:
 	g_free (utf16_output);
-	
+
 	return s;
 }
 
@@ -6041,9 +6292,15 @@ mono_string_new_size (MonoDomain *domain, gint32 len)
 MonoStringHandle
 mono_string_new_size_handle (gint32 len, MonoError *error)
 {
+	return MONO_HANDLE_NEW (MonoString, mono_string_new_size_checked (len, error));
+}
+
+MonoString*
+mono_string_new_size_checked (gint32 len, MonoError *error)
+{
 	MONO_REQ_GC_UNSAFE_MODE;
 
-	MonoStringHandle s;
+	MonoString *s;
 	MonoVTable *vtable;
 	size_t size;
 
@@ -6052,28 +6309,21 @@ mono_string_new_size_handle (gint32 len, MonoError *error)
 	/* check for overflow */
 	if (len < 0 || len > ((SIZE_MAX - G_STRUCT_OFFSET (MonoString, chars) - 8) / 2)) {
 		mono_error_set_out_of_memory (error, "Could not allocate %i bytes", -1);
-		return NULL_HANDLE_STRING;
+		return NULL;
 	}
 
 	size = (G_STRUCT_OFFSET (MonoString, chars) + (((size_t)len + 1) * 2));
 	g_assert (size > 0);
 
 	vtable = mono_class_vtable_checked (mono_defaults.string_class, error);
-	return_val_if_nok (error, NULL_HANDLE_STRING);
+	return_val_if_nok (error, NULL);
 
-	s = mono_gc_alloc_handle_string (vtable, size, len);
+	s = mono_gc_alloc_string (vtable, size, len);
 
-	if (G_UNLIKELY (MONO_HANDLE_IS_NULL (s)))
+	if (G_UNLIKELY (!s))
 		mono_error_set_out_of_memory (error, "Could not allocate %" G_GSIZE_FORMAT " bytes", size);
 
 	return s;
-}
-
-MonoString *
-mono_string_new_size_checked (gint32 length, MonoError *error)
-{
-	HANDLE_FUNCTION_ENTER ();
-	HANDLE_FUNCTION_RETURN_OBJ (mono_string_new_size_handle (length, error));
 }
 
 /**
@@ -6117,7 +6367,7 @@ mono_string_new_utf8_len (const char *text, guint length, MonoError *error)
 	gunichar2 *ut = NULL;
 	glong items_written;
 
-	ut = eg_utf8_to_utf16_with_nuls (text, length, NULL, &items_written, &eg_error);
+	ut = g_utf8_to_utf16 (text, length, NULL, &items_written, &eg_error);
 
 	if (eg_error) {
 		o = NULL_HANDLE_STRING;
@@ -6151,7 +6401,7 @@ mono_string_new_internal (const char *text)
 	MonoString *res = NULL;
 	res = mono_string_new_checked (text, error);
 	if (!is_ok (error)) {
-		/* Mono API compatability: assert on Out of Memory errors,
+		/* Mono API compatibility: assert on Out of Memory errors,
 		 * return NULL otherwise (most likely an invalid UTF-8 byte
 		 * sequence). */
 		if (mono_error_get_error_code (error) == MONO_ERROR_OUT_OF_MEMORY)
@@ -6191,48 +6441,20 @@ mono_string_new_checked (const char *text, MonoError *error)
 	MonoString *o = NULL;
 	gunichar2 *ut;
 	glong items_written;
-	int len;
 
 	error_init (error);
-	
-	len = strlen (text);
-	
-	ut = g_utf8_to_utf16 (text, len, NULL, &items_written, &eg_error);
-	
+
+	ut = g_utf8_to_utf16 (text, (glong)strlen (text), NULL, &items_written, &eg_error);
+
 	if (!eg_error)
 		o = mono_string_new_utf16_checked (ut, items_written, error);
 	else {
 		mono_error_set_execution_engine (error, "String conversion error: %s", eg_error->message);
 		g_error_free (eg_error);
 	}
-	
+
 	g_free (ut);
 
-/*FIXME g_utf8_get_char, g_utf8_next_char and g_utf8_validate are not part of eglib.*/
-#if 0
-	gunichar2 *str;
-	const gchar *end;
-	int len;
-	MonoString *o = NULL;
-
-	if (!g_utf8_validate (text, -1, &end)) {
-		mono_error_set_argument (error, "text", "Not a valid utf8 string");
-		goto leave;
-	}
-
-	len = g_utf8_strlen (text, -1);
-	o = mono_string_new_size_checked (len, error);
-	if (!o)
-		goto leave;
-	str = mono_string_chars_internal (o);
-
-	while (text < end) {
-		*str++ = g_utf8_get_char (text);
-		text = g_utf8_next_char (text);
-	}
-
-leave:
-#endif
 	return o;
 }
 
@@ -6256,7 +6478,7 @@ mono_string_new_wtf8_len_checked (const char *text, guint length, MonoError *err
 	gunichar2 *ut = NULL;
 	glong items_written;
 
-	ut = eg_wtf8_to_utf16 (text, length, NULL, &items_written, &eg_error);
+	ut = g_wtf8_to_utf16 (text, length, NULL, &items_written, &eg_error);
 
 	if (!eg_error)
 		o = mono_string_new_utf16_checked (ut, items_written, error);
@@ -6320,7 +6542,7 @@ mono_value_box_handle (MonoClass *klass, gpointer value, MonoError *error)
 
 	error_init (error);
 
-	g_assert (m_class_is_valuetype (klass));
+	g_assert (m_class_is_valuetype (klass) || mono_class_is_pointer (klass));
 	g_assert (value != NULL);
 	if (G_UNLIKELY (m_class_is_byreflike (klass))) {
 		char *full_name = mono_type_get_full_name (klass);
@@ -6438,7 +6660,7 @@ mono_value_copy_array_handle (MonoArrayHandle dest, int dest_idx, gconstpointer 
  * \param dest_idx index in the \p dest array
  * \param src source pointer
  * \param count number of items
- * Copy \p count valuetype items from \p src to the array \p dest at index \p dest_idx. 
+ * Copy \p count valuetype items from \p src to the array \p dest at index \p dest_idx.
  * This function must be used when \p klass contains references fields.
  * Overlap is handled.
  */
@@ -6512,7 +6734,7 @@ mono_object_get_size_internal (MonoObject* o)
 			size &= ~3;
 			size += sizeof (MonoArrayBounds) * o->vtable->rank;
 		}
-		return size;
+		return (guint)size;
 	} else {
 		return mono_class_instance_size (klass);
 	}
@@ -6567,7 +6789,7 @@ mono_object_isinst (MonoObject *obj_raw, MonoClass *klass)
 /**
  * mono_object_isinst_checked:
  * \param obj an object
- * \param klass a pointer to a class 
+ * \param klass a pointer to a class
  * \param error set on error
  * \returns \p obj if \p obj is derived from \p klass or NULL if it isn't.
  * On failure returns NULL and sets \p error.
@@ -6587,7 +6809,7 @@ mono_object_isinst_checked (MonoObject *obj_raw, MonoClass *klass, MonoError *er
 /**
  * mono_object_handle_isinst:
  * \param obj an object
- * \param klass a pointer to a class 
+ * \param klass a pointer to a class
  * \param error set on error
  * \returns \p obj if \p obj is derived from \p klass or NULL if it isn't.
  * On failure returns NULL and sets \p error.
@@ -6596,7 +6818,9 @@ MonoObjectHandle
 mono_object_handle_isinst (MonoObjectHandle obj, MonoClass *klass, MonoError *error)
 {
 	error_init (error);
-	
+
+	g_assert (klass);
+
 	if (!m_class_is_inited (klass))
 		mono_class_init_internal (klass);
 
@@ -6646,18 +6870,11 @@ leave:
 }
 
 gboolean
-mono_object_handle_isinst_mbyref_raw (MonoObjectHandle obj, MonoClass *klass, MonoError *error)
+mono_object_isinst_vtable_mbyref (MonoVTable *vt, MonoClass *klass, MonoError *error)
 {
-	error_init (error);
-
 	gboolean result = FALSE;
+	MonoClass *oklass = vt->klass;
 
-	if (MONO_HANDLE_IS_NULL (obj))
-		goto leave;
-
-	MonoVTable *vt;
-	vt = MONO_HANDLE_GETVAL (obj, vtable);
-	
 	if (mono_class_is_interface (klass)) {
 		if (MONO_VTABLE_IMPLEMENTS_INTERFACE (vt, m_class_get_interface_id (klass))) {
 			result = TRUE;
@@ -6666,19 +6883,18 @@ mono_object_handle_isinst_mbyref_raw (MonoObjectHandle obj, MonoClass *klass, Mo
 
 		/* casting an array one of the invariant interfaces that must act as such */
 		if (m_class_is_array_special_interface (klass)) {
-			if (mono_class_is_assignable_from_internal (klass, vt->klass)) {
+			if (mono_class_is_assignable_from_internal (klass, oklass)) {
 				result = TRUE;
 				goto leave;
 			}
 		}
 
 		/*If the above check fails we are in the slow path of possibly raising an exception. So it's ok to it this way.*/
-		else if (mono_class_has_variant_generic_params (klass) && mono_class_is_assignable_from_internal (klass, mono_handle_class (obj))) {
+		else if (mono_class_has_variant_generic_params (klass) && mono_class_is_assignable_from_internal (klass, oklass)) {
 			result = TRUE;
 			goto leave;
 		}
 	} else {
-		MonoClass *oklass = vt->klass;
 		mono_class_setup_supertypes (klass);
 		if (mono_class_has_parent_fast (oklass, klass)) {
 			result = TRUE;
@@ -6687,6 +6903,17 @@ mono_object_handle_isinst_mbyref_raw (MonoObjectHandle obj, MonoClass *klass, Mo
 	}
 leave:
 	return result;
+}
+
+gboolean
+mono_object_handle_isinst_mbyref_raw (MonoObjectHandle obj, MonoClass *klass, MonoError *error)
+{
+	error_init (error);
+
+	if (MONO_HANDLE_IS_NULL (obj))
+		return FALSE;
+	else
+		return mono_object_isinst_vtable_mbyref (MONO_HANDLE_GETVAL (obj, vtable), klass, error);
 }
 
 /**
@@ -6738,7 +6965,7 @@ mono_string_get_pinned (MonoStringHandle str, MonoError *error)
 
 	MONO_EXIT_NO_SAFEPOINTS;
 
-	MONO_HANDLE_SETVAL (news, length, int, length);
+	MONO_HANDLE_SETVAL (news, length, int, (int)length);
 	return news;
 }
 
@@ -6785,9 +7012,9 @@ mono_string_is_interned_lookup (MonoStringHandle str, gboolean insert, MonoError
 #ifdef HOST_WASM
 /**
  * mono_string_instance_is_interned:
- * Searches the interned string table for the provided string instance.
+ * Checks to see if the string instance has its interned flag set.
  * \param str String to probe
- * \returns TRUE if the string is interned, FALSE otherwise.
+ * \returns TRUE if the string instance is interned, FALSE otherwise.
  */
 int
 mono_string_instance_is_interned (MonoString *str)
@@ -6927,7 +7154,7 @@ mono_ldstr_metadata_sig (const char* sig, MonoStringHandleOut string_handle, Mon
 
 	// FIXMEcoop excess handle, use mono_string_new_utf16_checked and string_handle parameter
 
-	MonoStringHandle o = mono_string_new_utf16_handle ((gunichar2*)sig, len, error);
+	MonoStringHandle o = mono_string_new_utf16_handle ((gunichar2*)sig, (gint32)len, error);
 	return_if_nok (error);
 
 #if G_BYTE_ORDER != G_LITTLE_ENDIAN
@@ -6962,14 +7189,14 @@ mono_ldstr_utf8 (MonoImage *image, guint32 idx, MonoError *error)
 	len2 = mono_metadata_decode_blob_size (str, &str);
 	len2 >>= 1;
 
-	as = g_utf16_to_utf8 ((gunichar2*)str, len2, NULL, &written, &gerror);
+	as = g_utf16_to_utf8 ((gunichar2*)str, (glong)len2, NULL, &written, &gerror);
 	if (gerror) {
 		mono_error_set_argument (error, "string", gerror->message);
 		g_error_free (gerror);
 		return NULL;
 	}
 	/* g_utf16_to_utf8 may not be able to complete the conversion (e.g. NULL values were found, #335488) */
-	if (len2 > written) {
+	if (len2 > GLONG_TO_ULONG(written)) {
 		/* allocate the total length and copy the part of the string that has been converted */
 		char *as2 = (char *)g_malloc0 (len2);
 		memcpy (as2, as, written);
@@ -6994,7 +7221,7 @@ mono_string_to_utf8 (MonoString *s)
 	MONO_ENTER_GC_UNSAFE;
 	ERROR_DECL (error);
 	result = mono_string_to_utf8_checked_internal (s, error);
-	
+
 	if (!is_ok (error)) {
 		mono_error_cleanup (error);
 		result = NULL;
@@ -7024,7 +7251,7 @@ mono_utf16_to_utf8len (const gunichar2 *s, gsize slength, gsize *utf8_length, Mo
 	if (!slength)
 		return g_strdup ("");
 
-	as = g_utf16_to_utf8 (s, slength, NULL, &written, &gerror);
+	as = g_utf16_to_utf8 (s, (glong)slength, NULL, &written, &gerror);
 	*utf8_length = written;
 	if (gerror) {
 		mono_error_set_argument (error, "string", gerror->message);
@@ -7032,7 +7259,7 @@ mono_utf16_to_utf8len (const gunichar2 *s, gsize slength, gsize *utf8_length, Mo
 		return NULL;
 	}
 	/* g_utf16_to_utf8 may not be able to complete the conversion (e.g. NULL values were found, #335488) */
-	if (slength > written) {
+	if (slength > GLONG_TO_ULONG(written)) {
 		/* allocate the total length and copy the part of the string that has been converted */
 		char *as2 = (char *)g_malloc0 (slength);
 		memcpy (as2, as, written);
@@ -7185,11 +7412,11 @@ mono_unichar4*
 mono_string_to_utf32_internal_impl (MonoStringHandle s, MonoError *error)
 {
 	MONO_REQ_GC_UNSAFE_MODE;
-	
+
 	// FIXME This optimization ok to miss before wrapper? Or null is rare?
 	if (MONO_HANDLE_RAW (s) == NULL)
 		return NULL;
-		
+
 	return g_utf16_to_ucs4 (MONO_HANDLE_RAW (s)->chars, mono_string_handle_length (s), NULL, NULL, NULL);
 }
 
@@ -7234,7 +7461,7 @@ mono_string_from_utf16_checked (const gunichar2 *data, MonoError *error)
 	error_init (error);
 	if (!data)
 		return NULL;
-	return mono_string_new_utf16_checked (data, g_utf16_len (data), error);
+	return mono_string_new_utf16_checked (data, (gint32)g_utf16_len (data), error);
 }
 
 /**
@@ -7293,7 +7520,7 @@ mono_string_to_utf8_internal (MonoMemPool *mp, MonoImage *image, MonoString *s, 
 
 	char *r;
 	char *mp_s;
-	int len;
+	size_t len;
 
 	r = mono_string_to_utf8_checked_internal (s, error);
 	if (!is_ok (error))
@@ -7304,9 +7531,9 @@ mono_string_to_utf8_internal (MonoMemPool *mp, MonoImage *image, MonoString *s, 
 
 	len = strlen (r) + 1;
 	if (mp)
-		mp_s = (char *)mono_mempool_alloc (mp, len);
+		mp_s = (char *)mono_mempool_alloc (mp, (unsigned int)len);
 	else
-		mp_s = (char *)mono_image_alloc (image, len);
+		mp_s = (char *)mono_image_alloc (image, (guint)len);
 
 	memcpy (mp_s, r, len);
 
@@ -7381,7 +7608,7 @@ mono_raise_exception (MonoException *ex)
  * DEPRECATED. DO NOT ADD NEW CALLERS FOR THIS FUNCTION.
  */
 void
-mono_raise_exception_deprecated (MonoException *ex) 
+mono_raise_exception_deprecated (MonoException *ex)
 {
 	MONO_REQ_GC_UNSAFE_MODE;
 
@@ -7559,7 +7786,7 @@ mono_print_unhandled_exception_internal (MonoObject *exc)
 		message = g_strdup ("StackOverflowException"); //if we OVF, we can't expect to have stack space to JIT Exception::ToString.
 		free_message = TRUE;
 	} else {
-		
+
 		if (((MonoException*)exc)->native_trace_ips) {
 			message = get_native_backtrace ((MonoException*)exc);
 			free_message = TRUE;
@@ -7573,7 +7800,7 @@ mono_print_unhandled_exception_internal (MonoObject *exc)
 			if (other_exc) {
 				char *original_backtrace = mono_exception_get_managed_backtrace ((MonoException*)exc);
 				char *nested_backtrace = mono_exception_get_managed_backtrace ((MonoException*)other_exc);
-				
+
 				message = g_strdup_printf ("Nested exception detected.\nOriginal Exception: %s\nNested exception:%s\n",
 					original_backtrace, nested_backtrace);
 
@@ -7593,11 +7820,11 @@ mono_print_unhandled_exception_internal (MonoObject *exc)
 	}
 
 	/*
-	 * g_printerr ("\nUnhandled Exception: %s.%s: %s\n", exc->vtable->klass->name_space, 
+	 * g_printerr ("\nUnhandled Exception: %s.%s: %s\n", exc->vtable->klass->name_space,
 	 *	   exc->vtable->klass->name, message);
 	 */
 	g_printerr ("\nUnhandled Exception:\n%s\n", message);
-	
+
 	if (free_message)
 		g_free (message);
 }
@@ -7659,7 +7886,7 @@ gpointer
 mono_get_addr_from_ftnptr (gpointer descr)
 {
 	return callbacks.get_addr_from_ftnptr (descr);
-}	
+}
 
 /**
  * mono_string_chars:
@@ -7794,7 +8021,9 @@ mono_class_value_size (MonoClass *klass, guint32 *align)
 gpointer
 mono_vtype_get_field_addr (gpointer vtype, MonoClassField *field)
 {
-	return ((char*)vtype) + field->offset - MONO_ABI_SIZEOF (MonoObject);
+        /* metadata-update: no added fields in valuetypes */
+	g_assert (!m_field_is_from_update (field));
+	return ((char*)vtype) + m_field_get_offset (field) - MONO_ABI_SIZEOF (MonoObject);
 }
 
 static GString *
@@ -7838,24 +8067,14 @@ quote_escape_and_append_string (char *src_str, GString *target_str)
 }
 
 static GString *
-format_cmd_line (int argc, char **argv, gboolean add_host)
+format_cmd_line (int argc, char **argv)
 {
+	// managed cmdline -> native host + managed argv (which includes the entrypoint assembly)
 	size_t total_size = 0;
 	char *host_path = NULL;
 	GString *cmd_line = NULL;
 
-	if (add_host) {
-#if !defined(HOST_WIN32) && defined(HAVE_UNISTD_H)
-		host_path = mono_w32process_get_path (getpid ());
-#elif defined(HOST_WIN32)
-		gunichar2 *host_path_ucs2 = NULL;
-		guint32 host_path_ucs2_len = 0;
-		if (mono_get_module_filename (NULL, &host_path_ucs2, &host_path_ucs2_len)) {
-			host_path = g_utf16_to_utf8 (host_path_ucs2, -1, NULL, NULL, NULL);
-			g_free (host_path_ucs2);
-		}
-#endif
-	}
+	host_path = minipal_getexepath ();
 
 	if (host_path)
 		// quote + string + quote
@@ -7892,25 +8111,73 @@ format_cmd_line (int argc, char **argv, gboolean add_host)
 		}
 	}
 
-	g_free (host_path);
+	// minipal_getexepath doesn't use Mono APIs to allocate strings so we can't use g_free
+	free (host_path);
 
 	return cmd_line;
-}
-
-char *
-mono_runtime_get_cmd_line (int argc, char **argv)
-{
-	MONO_REQ_GC_NEUTRAL_MODE;
-	GString *cmd_line = format_cmd_line (num_main_args, main_args, FALSE);
-	return cmd_line ? g_string_free (cmd_line, FALSE) : NULL;
 }
 
 char *
 mono_runtime_get_managed_cmd_line (void)
 {
 	MONO_REQ_GC_NEUTRAL_MODE;
-	GString *cmd_line = format_cmd_line (num_main_args, main_args, TRUE);
+
+	if (num_main_args == 0)
+		return NULL;
+
+	GString *cmd_line = format_cmd_line (num_main_args, main_args);
 	return cmd_line ? g_string_free (cmd_line, FALSE) : NULL;
+}
+
+void
+mono_runtime_run_startup_hooks (void)
+{
+	if (mono_runtime_get_no_exec ())
+		return;
+
+	MonoClass *klass = mono_class_try_load_from_name (mono_defaults.corlib, "System", "StartupHookProvider");
+	if (!klass)
+		return; // Linked away
+	ERROR_DECL (error);
+	MonoMethod *method = mono_class_get_method_from_name_checked (klass, "ProcessStartupHooks", -1, 0, error);
+	mono_error_cleanup (error);
+	if (!method)
+		return;
+
+	gchar *startup_hooks_env = g_getenv ("DOTNET_STARTUP_HOOKS");
+	MonoString *startup_hooks_arg;
+	if (startup_hooks_env) {
+		startup_hooks_arg = mono_string_new_checked (startup_hooks_env, error);
+		g_free (startup_hooks_env);
+		if (!is_ok (error)) {
+			g_warning ("Failed to process $DOTNET_STARTUP_HOOKS environment variable");
+			mono_error_cleanup (error);
+			return;
+		}
+	} else {
+		startup_hooks_arg = mono_string_empty_internal (mono_domain_get ());
+	}
+
+	gpointer args [1];
+	args[0] = startup_hooks_arg;
+
+	mono_runtime_invoke_checked (method, NULL, args, error);
+	// runtime hooks design doc says not to catch exceptions from the hooks
+	mono_error_raise_exception_deprecated (error);
+}
+
+gpointer
+mono_get_span_data_from_field (MonoClassField *field_handle, MonoType *field_type, MonoType *target_type, gint32 *count)
+{
+	int swizzle = 1;
+	int align;
+#if G_BYTE_ORDER != G_LITTLE_ENDIAN
+	swizzle = mono_type_size (target_type, &align);
+#endif
+
+	int dummy;
+	*count = mono_type_size (field_type, &dummy)/mono_type_size (target_type, &align);
+	return (gpointer)mono_field_get_rva (field_handle, swizzle);
 }
 
 #if NEVER_DEFINED

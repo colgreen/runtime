@@ -1,12 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-// ==++==
-//
-
-//
-// ==--==
-
 #include "unixasmmacros.inc"
 #include "asmconstants.h"
 
@@ -23,8 +17,8 @@
 // WARNING!!  to occur when the stack is unwalkable
 //
 
-        // GSCookie + alignment padding
-OFFSET_OF_FRAME=(4 + SIZEOF__GSCookie)
+        // alignment padding
+OFFSET_OF_FRAME=0
 
         .macro GenerateRedirectedStubWithFrame STUB, TARGET
 
@@ -74,54 +68,26 @@ OFFSET_OF_FRAME=(4 + SIZEOF__GSCookie)
         .endm
 
 // ------------------------------------------------------------------
+//
+// Helpers for ThreadAbort exceptions
+//
 
-        // This helper enables us to call into a funclet after applying the non-volatiles
-        NESTED_ENTRY CallEHFunclet, _TEXT, NoHandler
-
-        PROLOG_PUSH  "{r4-r11, lr}"
-        PROLOG_STACK_SAVE_OFFSET  r7, #12
-        alloc_stack  4
-
-        // On entry:
-        //
-        // R0 = throwable
-        // R1 = PC to invoke
-        // R2 = address of R4 register in CONTEXT record// used to restore the non-volatile registers of CrawlFrame
-        // R3 = address of the location where the SP of funclet's caller (i.e. this helper) should be saved.
-        //
-        // Save the SP of this function
-        str sp, [r3]
-        // apply the non-volatiles corresponding to the CrawlFrame
-        ldm r2!, {r4-r6}
-        add r2, r2, #4
-        ldm r2!, {r8-r11}
-        // Invoke the funclet
-        blx r1
-
-        free_stack   4
-        EPILOG_POP   "{r4-r11, pc}"
-
-        NESTED_END CallEHFunclet, _TEXT
-
-        // This helper enables us to call into a filter funclet by passing it the CallerSP to lookup the
-        // frame pointer for accessing the locals in the parent method.
-        NESTED_ENTRY CallEHFilterFunclet, _TEXT, NoHandler
-
+        NESTED_ENTRY RedirectForThreadAbort2, _TEXT, NoHandler
         PROLOG_PUSH  "{r7, lr}"
-        PROLOG_STACK_SAVE r7
+
+        // stack must be 8 byte aligned
+        CHECK_STACK_ALIGNMENT
 
         // On entry:
         //
-        // R0 = throwable
-        // R1 = SP of the caller of the method/funclet containing the filter
-        // R2 = PC to invoke
-        // R3 = address of the location where the SP of funclet's caller (i.e. this helper) should be saved.
+        // r0 = address of FaultingExceptionFrame
         //
-        // Save the SP of this function
-        str sp, [r3]
-        // Invoke the filter funclet
-        blx r2
+        // Invoke the helper to setup the FaultingExceptionFrame and raise the exception
+        bl              C_FUNC(ThrowControlForThread)
 
-        EPILOG_POP   "{r7, pc}"
+        // ThrowControlForThread doesn't return.
+        EMIT_BREAKPOINT
 
-        NESTED_END CallEHFilterFunclet, _TEXT
+        NESTED_END RedirectForThreadAbort2, _TEXT
+
+GenerateRedirectedStubWithFrame RedirectForThreadAbort, RedirectForThreadAbort2

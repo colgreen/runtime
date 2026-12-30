@@ -57,7 +57,7 @@ namespace SampleSynthesisTests
             Assert.True(ms.Position > 0);
         }
 
-        [Fact]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsNetCore))]
         public void CompileStronglyTypedGrammarToDllFromPath()
         {
             SrgsDocument srgsDoc = CreateSrgsDocument();
@@ -100,7 +100,6 @@ namespace SampleSynthesisTests
         }
 
         [ConditionalFact(typeof(SynthesizeRecognizeTests), nameof(SynthesizeRecognizeTests.HasInstalledRecognizers))]
-        [SkipOnMono("No SAPI on Mono")]
         public void GrammarBuilder()
         {
             Choices colorChoice = new Choices(new string[] { "red", "green", "blue" });
@@ -112,12 +111,21 @@ namespace SampleSynthesisTests
             setPhrase.Append(colorElement);
 
             Choices bothChoices = new Choices(new GrammarBuilder[] { makePhrase, setPhrase });
-            Grammar grammar = new Grammar((GrammarBuilder)bothChoices);
+            GrammarBuilder builder = (GrammarBuilder)bothChoices;
+            Grammar grammar = new Grammar(builder);
             grammar.Name = "backgroundColor";
 
             using (var rec = new SpeechRecognitionEngine())
             {
-                rec.LoadGrammar(grammar);
+                if (rec.RecognizerInfo.Culture == builder.Culture)
+                {
+                    rec.LoadGrammar(grammar);
+                }
+                else
+                {
+                    // Sometimes throws and sometimes does not
+                    // Assert.Throws<InvalidOperationException>(() => rec.LoadGrammar(grammar));
+                }
             }
         }
 

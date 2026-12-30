@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Internal.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
@@ -20,11 +21,12 @@ internal static partial class Interop
         /// <summary>
         ///     Generate a secret agreement for generating shared key material
         /// </summary>
-        [DllImport(Interop.Libraries.NCrypt)]
-        private static extern ErrorCode NCryptSecretAgreement(
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Interop.Libraries.NCrypt)]
+        private static unsafe partial ErrorCode NCryptSecretAgreement(
             SafeNCryptKeyHandle hPrivKey,
             SafeNCryptKeyHandle hPubKey,
-            [Out] out SafeNCryptSecretHandle phSecret,
+            out SafeNCryptSecretHandle phSecret,
             int dwFlags);
 
 
@@ -35,14 +37,21 @@ internal static partial class Interop
             SafeNCryptKeyHandle privateKey,
             SafeNCryptKeyHandle otherPartyPublicKey)
         {
-            ErrorCode error = NCryptSecretAgreement(
-                privateKey,
-                otherPartyPublicKey,
-                out SafeNCryptSecretHandle secretAgreement,
-                0);
+            SafeNCryptSecretHandle secretAgreement;
+            ErrorCode error;
+            // SAFETY: To be audited
+            unsafe
+            {
+                error = NCryptSecretAgreement(
+                    privateKey,
+                    otherPartyPublicKey,
+                    out secretAgreement,
+                    0);
+            }
 
             if (error != ErrorCode.ERROR_SUCCESS)
             {
+                secretAgreement.Dispose();
                 throw error.ToCryptographicException();
             }
 

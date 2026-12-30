@@ -16,6 +16,23 @@ namespace System.Formats.Asn1.Tests.Writer
             Assert.Equal(expectedHex, encoded.ByteArrayToHex());
             Assert.Equal(expectedSize, encoded.Length);
 
+#if NET
+            string hexEncoded = writer.Encode(Convert.ToHexString);
+            Assert.Equal(expectedHex, hexEncoded);
+
+            object state = new();
+            hexEncoded = writer.Encode(state, (object callbackState, ReadOnlySpan<byte> encoded) => {
+                Assert.Same(state, callbackState);
+                return Convert.ToHexString(encoded);
+            });
+            Assert.Equal(expectedHex, hexEncoded);
+
+            writer.Encode(state, (object callbackState, ReadOnlySpan<byte> encoded) => {
+                Assert.Same(state, callbackState);
+                Assert.Equal(expectedHex, Convert.ToHexString(encoded));
+            });
+#endif
+
             // Now verify TryEncode's boundary conditions.
             byte[] encoded2 = new byte[encoded.Length + 3];
             encoded2[0] = 255;
@@ -58,13 +75,17 @@ namespace System.Formats.Asn1.Tests.Writer
             Assert.False(writer.EncodedValueEquals(encoded2.AsSpan(0, encoded.Length)));
         }
 
-        internal static unsafe string Stringify(Asn1Tag tag)
+        internal static string Stringify(Asn1Tag tag)
         {
             byte* stackspace = stackalloc byte[10];
-            Span<byte> dest = new Span<byte>(stackspace, 10);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Span<byte> dest = new Span<byte>(stackspace, 10);
 
-            Assert.True(tag.TryEncode(dest, out int size));
-            return dest.Slice(0, size).ByteArrayToHex();
+                Assert.True(tag.TryEncode(dest, out int size));
+                return dest.Slice(0, size).ByteArrayToHex();
+            }
         }
     }
 }

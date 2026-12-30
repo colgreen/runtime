@@ -11,16 +11,13 @@ namespace System.Net.Http.Headers
 {
     public class TransferCodingHeaderValue : ICloneable
     {
-        // Use ObjectCollection<T> since we may have multiple parameters with the same name.
-        private ObjectCollection<NameValueHeaderValue>? _parameters;
+        // Use UnvalidatedObjectCollection<T> since we may have multiple parameters with the same name.
+        private UnvalidatedObjectCollection<NameValueHeaderValue>? _parameters;
         private string _value = null!; // empty constructor only used internally and value set with non null
 
-        public string Value
-        {
-            get { return _value; }
-        }
+        public string Value => _value;
 
-        public ICollection<NameValueHeaderValue> Parameters => _parameters ??= new ObjectCollection<NameValueHeaderValue>();
+        public ICollection<NameValueHeaderValue> Parameters => _parameters ??= new UnvalidatedObjectCollection<NameValueHeaderValue>();
 
         internal TransferCodingHeaderValue()
         {
@@ -36,11 +33,11 @@ namespace System.Net.Http.Headers
 
         public TransferCodingHeaderValue(string value)
         {
-            HeaderUtilities.CheckValidToken(value, nameof(value));
+            HeaderUtilities.CheckValidToken(value);
             _value = value;
         }
 
-        public static TransferCodingHeaderValue Parse(string? input)
+        public static TransferCodingHeaderValue Parse(string input)
         {
             int index = 0;
             return (TransferCodingHeaderValue)TransferCodingHeaderParser.SingleValueParser.ParseValue(
@@ -83,7 +80,7 @@ namespace System.Net.Http.Headers
 
             string value = input.Substring(startIndex, valueLength);
             int current = startIndex + valueLength;
-            current = current + HttpRuleParser.GetWhitespaceLength(input, current);
+            current += HttpRuleParser.GetWhitespaceLength(input, current);
             TransferCodingHeaderValue transferCodingHeader;
 
             // If we're not done and we have a parameter delimiter, then we have a list of parameters.
@@ -94,7 +91,7 @@ namespace System.Net.Http.Headers
 
                 current++; // skip delimiter.
                 int parameterLength = NameValueHeaderValue.GetNameValueListLength(input, current, ';',
-                    (ObjectCollection<NameValueHeaderValue>)transferCodingHeader.Parameters);
+                    (UnvalidatedObjectCollection<NameValueHeaderValue>)transferCodingHeader.Parameters);
 
                 if (parameterLength == 0)
                 {
@@ -114,6 +111,11 @@ namespace System.Net.Http.Headers
 
         public override string ToString()
         {
+            if (_parameters is null || _parameters.Count == 0)
+            {
+                return _value;
+            }
+
             StringBuilder sb = StringBuilderCache.Acquire();
             sb.Append(_value);
             NameValueHeaderValue.ToString(_parameters, ';', true, sb);

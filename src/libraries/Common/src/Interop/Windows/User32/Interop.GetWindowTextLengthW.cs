@@ -8,7 +8,8 @@ internal static partial class Interop
 {
     internal static partial class User32
     {
-        [DllImport(Libraries.User32, SetLastError = true, ExactSpelling = true)]
-        public static extern int GetWindowTextLengthW(IntPtr hWnd);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.User32, SetLastError = true)]
+        public static unsafe partial int GetWindowTextLengthW(IntPtr hWnd);
     }
 }

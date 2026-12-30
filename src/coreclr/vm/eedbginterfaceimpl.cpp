@@ -1,11 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-
 /*
- *
- * COM+99 EE to Debugger Interface Implementation
- *
+ * EE to Debugger Interface Implementation
  */
 
 #include "common.h"
@@ -45,13 +42,12 @@ Thread* EEDbgInterfaceImpl::GetThread(void)
 // Since this may be called from a Debugger Interop Hijack, the EEThread may be bogus.
 // Thus we can't use contracts. If we do fix that, then the contract below would be nice...
 #if 0
-    CONTRACT(Thread *)
+    CONTRACTL
     {
         NOTHROW;
         GC_NOTRIGGER;
-        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
     }
-    CONTRACT_END;
+    CONTRACTL_END;
 #endif
 
     return ::GetThreadNULLOk();
@@ -79,16 +75,15 @@ StackWalkAction EEDbgInterfaceImpl::StackWalkFramesEx(Thread* pThread,
 
 Frame *EEDbgInterfaceImpl::GetFrame(CrawlFrame *pCF)
 {
-    CONTRACT(Frame *)
+    CONTRACTL
     {
         NOTHROW;
         GC_NOTRIGGER;
         PRECONDITION(CheckPointer(pCF));
-        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
     }
-    CONTRACT_END;
+    CONTRACTL_END;
 
-    RETURN pCF->GetFrame();
+    return pCF->GetFrame();
 }
 
 bool EEDbgInterfaceImpl::InitRegDisplay(Thread* pThread,
@@ -173,68 +168,8 @@ void* EEDbgInterfaceImpl::GetObjectFromHandle(OBJECTHANDLE handle)
     }
     CONTRACTL_END;
 
-    void *v;
-
-    *((OBJECTREF *)&v) = *(OBJECTREF *)handle;
-
-    return v;
+    return OBJECTREFToObject(ObjectFromHandle(handle));
 }
-
-OBJECTHANDLE EEDbgInterfaceImpl::GetHandleFromObject(void *obj,
-                                              bool fStrongNewRef,
-                                              AppDomain *pAppDomain)
-{
-    CONTRACTL
-    {
-        THROWS;  // From CreateHandle
-        GC_NOTRIGGER;
-        PRECONDITION(CheckPointer(pAppDomain));
-    }
-    CONTRACTL_END;
-
-    OBJECTHANDLE oh;
-
-    if (fStrongNewRef)
-    {
-        oh = pAppDomain->CreateStrongHandle(ObjectToOBJECTREF((Object *)obj));
-
-        LOG((LF_CORDB, LL_INFO1000, "EEI::GHFO: Given objectref 0x%x,"
-            "created strong handle 0x%x!\n", obj, oh));
-    }
-    else
-    {
-        oh = pAppDomain->CreateLongWeakHandle( ObjectToOBJECTREF((Object *)obj));
-
-        LOG((LF_CORDB, LL_INFO1000, "EEI::GHFO: Given objectref 0x%x,"
-            "created long weak handle 0x%x!\n", obj, oh));
-    }
-
-    return oh;
-}
-
-void EEDbgInterfaceImpl::DbgDestroyHandle(OBJECTHANDLE oh,
-                                          bool fStrongNewRef)
-{
-    CONTRACTL
-    {
-        NOTHROW;
-        GC_NOTRIGGER;
-    }
-    CONTRACTL_END;
-
-    LOG((LF_CORDB, LL_INFO1000, "EEI::GHFO: Destroyed given handle 0x%x,"
-        "fStrong: 0x%x!\n", oh, fStrongNewRef));
-
-    if (fStrongNewRef)
-    {
-        DestroyStrongHandle(oh);
-    }
-    else
-    {
-        DestroyLongWeakHandle(oh);
-    }
-}
-
 
 OBJECTHANDLE EEDbgInterfaceImpl::GetThreadException(Thread *pThread)
 {
@@ -246,7 +181,7 @@ OBJECTHANDLE EEDbgInterfaceImpl::GetThreadException(Thread *pThread)
     }
     CONTRACTL_END;
 
-    OBJECTHANDLE oh = pThread->GetThrowableAsHandle();
+    OBJECTHANDLE oh = pThread->GetThrowableAsPseudoHandle();
 
     if (oh != NULL)
     {
@@ -268,21 +203,7 @@ bool EEDbgInterfaceImpl::IsThreadExceptionNull(Thread *pThread)
     }
     CONTRACTL_END;
 
-    //
-    // We're assuming that the handle on the
-    // thread is a strong handle and we're goona check it for
-    // NULL. We're also assuming something about the
-    // implementation of the handle here, too.
-    //
-    OBJECTHANDLE h = pThread->GetThrowableAsHandle();
-    if (h == NULL)
-    {
-        return true;
-    }
-
-    void *pThrowable = *((void**)h);
-
-    return (pThrowable == NULL);
+    return pThread->IsThrowableNull();
 }
 
 void EEDbgInterfaceImpl::ClearThreadException(Thread *pThread)
@@ -305,7 +226,7 @@ bool EEDbgInterfaceImpl::StartSuspendForDebug(AppDomain *pAppDomain,
     }
     CONTRACTL_END;
 
-    LOG((LF_CORDB,LL_INFO1000, "EEDbgII:SSFD: start suspend on AD:0x%x\n",
+    LOG((LF_CORDB,LL_INFO1000, "EEDbgII:SSFD: start suspend on AD:%p\n",
         pAppDomain));
 
     bool result = Thread::SysStartSuspendForDebug(pAppDomain);
@@ -380,16 +301,15 @@ void EEDbgInterfaceImpl::SetThreadFilterContext(Thread *thread,
 
 CONTEXT *EEDbgInterfaceImpl::GetThreadFilterContext(Thread *thread)
 {
-    CONTRACT(CONTEXT *)
+    CONTRACTL
     {
         NOTHROW;
         GC_NOTRIGGER;
         PRECONDITION(CheckPointer(thread));
-        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
     }
-    CONTRACT_END;
+    CONTRACTL_END;
 
-    RETURN thread->GetFilterContext();
+    return thread->GetFilterContext();
 }
 
 #ifdef FEATURE_INTEROP_DEBUGGING
@@ -412,26 +332,31 @@ BOOL EEDbgInterfaceImpl::IsManagedNativeCode(const BYTE *address)
     return ExecutionManager::IsManagedCode((PCODE)address);
 }
 
+BOOL EEDbgInterfaceImpl::IsIPInModule(PTR_VOID pModuleBaseAddress, PCODE ip)
+{
+    WRAPPER_NO_CONTRACT;
+    return ::IsIPInModule(pModuleBaseAddress, ip);
+}
+
 PCODE EEDbgInterfaceImpl::GetNativeCodeStartAddress(PCODE address)
 {
     WRAPPER_NO_CONTRACT;
-    _ASSERTE(address != NULL);
+    _ASSERTE(address != (PCODE)NULL);
 
     return ExecutionManager::GetCodeStartAddress(address);
 }
 
 MethodDesc *EEDbgInterfaceImpl::GetNativeCodeMethodDesc(const PCODE address)
 {
-    CONTRACT(MethodDesc *)
+    CONTRACTL
     {
         NOTHROW;
         GC_NOTRIGGER;
         PRECONDITION(address != NULL);
-        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
     }
-    CONTRACT_END;
+    CONTRACTL_END;
 
-    RETURN ExecutionManager::GetCodeMethodDesc(address);
+    return ExecutionManager::GetCodeMethodDesc(address);
 }
 
 #ifndef USE_GC_INFO_DECODER
@@ -501,7 +426,7 @@ void EEDbgInterfaceImpl::DetermineIfOffsetsInFilterOrHandler(const BYTE *functio
 
         // Check each EH clause against each offset of interest.
         // Note that this could be time consuming for very long methods ( O(n^2) ).
-        // We could make this linear if we could guarentee that the two lists are sorted.
+        // We could make this linear if we could guarantee that the two lists are sorted.
         for (ULONG j=0; j < offsetToHandlerInfoLength; j++)
         {
             SIZE_T offs = pOffsetToHandlerInfo[j].offset;
@@ -546,11 +471,11 @@ void EEDbgInterfaceImpl::GetMethodRegionInfo(const PCODE    pStart,
     }
     CONTRACTL_END;
 
-    IJitManager::MethodRegionInfo methodRegionInfo = {NULL, 0, NULL, 0};
+    IJitManager::MethodRegionInfo methodRegionInfo = {(TADDR)NULL, 0, (TADDR)NULL, 0};
 
     EECodeInfo codeInfo(pStart);
 
-    if (codeInfo.IsValid() != NULL)
+    if (codeInfo.IsValid() != (TADDR)NULL)
     {
         codeInfo.GetMethodRegionInfo(&methodRegionInfo);
     }
@@ -560,7 +485,6 @@ void EEDbgInterfaceImpl::GetMethodRegionInfo(const PCODE    pStart,
     *coldSize = methodRegionInfo.coldSize;
 }
 
-#if defined(FEATURE_EH_FUNCLETS)
 DWORD EEDbgInterfaceImpl::GetFuncletStartOffsets(const BYTE *pStart, DWORD* pStartOffsets, DWORD dwLength)
 {
     CONTRACTL
@@ -592,11 +516,10 @@ StackFrame EEDbgInterfaceImpl::FindParentStackFrame(CrawlFrame* pCF)
     return StackFrame();
 
 #else  // !DACCESS_COMPILE
-    return ExceptionTracker::FindParentStackFrameForStackWalk(pCF);
+    return ExInfo::FindParentStackFrameForStackWalk(pCF);
 
 #endif // !DACCESS_COMPILE
 }
-#endif // FEATURE_EH_FUNCLETS
 
 #ifndef DACCESS_COMPILE
 size_t EEDbgInterfaceImpl::GetFunctionSize(MethodDesc *pFD)
@@ -609,9 +532,9 @@ size_t EEDbgInterfaceImpl::GetFunctionSize(MethodDesc *pFD)
     }
     CONTRACTL_END;
 
-    PCODE methodStart = pFD->GetNativeCode();
+    PCODE methodStart = pFD->GetCodeForInterpreterOrJitted();
 
-    if (methodStart == NULL)
+    if (methodStart == (PCODE)NULL)
         return 0;
 
     EECodeInfo codeInfo(methodStart);
@@ -630,8 +553,7 @@ PCODE EEDbgInterfaceImpl::GetFunctionAddress(MethodDesc *pFD)
         SUPPORTS_DAC;
     }
     CONTRACTL_END;
-
-    return pFD->GetNativeCode();
+    return pFD->GetCodeForInterpreterOrJitted();
 }
 
 #ifndef DACCESS_COMPILE
@@ -653,7 +575,7 @@ void EEDbgInterfaceImpl::EnablePreemptiveGC(void)
     CONTRACTL
     {
         NOTHROW;
-        DISABLED(GC_TRIGGERS); // Disabled because disabled in RareEnablePreemptiveGC()
+        GC_NOTRIGGER;
     }
     CONTRACTL_END;
 
@@ -689,41 +611,6 @@ DWORD EEDbgInterfaceImpl::MethodDescIsStatic(MethodDesc *pFD)
 
 Module *EEDbgInterfaceImpl::MethodDescGetModule(MethodDesc *pFD)
 {
-    CONTRACT(Module *)
-    {
-        NOTHROW;
-        GC_NOTRIGGER;
-        PRECONDITION(CheckPointer(pFD));
-        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
-    }
-    CONTRACT_END;
-
-    RETURN pFD->GetModule();
-}
-
-#ifndef DACCESS_COMPILE
-
-COR_ILMETHOD* EEDbgInterfaceImpl::MethodDescGetILHeader(MethodDesc *pFD)
-{
-    CONTRACT(COR_ILMETHOD *)
-    {
-        THROWS;
-        GC_NOTRIGGER;
-        PRECONDITION(CheckPointer(pFD));
-        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
-    }
-    CONTRACT_END;
-
-    if (pFD->IsIL())
-    {
-        RETURN pFD->GetILHeader();
-    }
-
-    RETURN NULL;
-}
-
-ULONG EEDbgInterfaceImpl::MethodDescGetRVA(MethodDesc *pFD)
-{
     CONTRACTL
     {
         NOTHROW;
@@ -732,20 +619,21 @@ ULONG EEDbgInterfaceImpl::MethodDescGetRVA(MethodDesc *pFD)
     }
     CONTRACTL_END;
 
-    return pFD->GetRVA();
+    return pFD->GetModule();
 }
+
+#ifndef DACCESS_COMPILE
 
 MethodDesc *EEDbgInterfaceImpl::FindLoadedMethodRefOrDef(Module* pModule,
                                                           mdToken memberRef)
 {
-    CONTRACT(MethodDesc *)
+    CONTRACTL
     {
         NOTHROW;
         GC_NOTRIGGER;
         PRECONDITION(CheckPointer(pModule));
-        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
     }
-    CONTRACT_END;
+    CONTRACTL_END;
 
     // Must have a MemberRef or a MethodDef
     mdToken tkType = TypeFromToken(memberRef);
@@ -753,110 +641,24 @@ MethodDesc *EEDbgInterfaceImpl::FindLoadedMethodRefOrDef(Module* pModule,
 
     if (tkType == mdtMemberRef)
     {
-        RETURN pModule->LookupMemberRefAsMethod(memberRef);
+        return pModule->LookupMemberRefAsMethod(memberRef);
     }
 
-    RETURN pModule->LookupMethodDef(memberRef);
+    return pModule->LookupMethodDef(memberRef);
 }
-
-MethodDesc *EEDbgInterfaceImpl::LoadMethodDef(Module* pModule,
-                                              mdMethodDef methodDef,
-                                              DWORD numGenericArgs,
-                                              TypeHandle *pGenericArgs,
-                                              TypeHandle *pOwnerType)
-{
-    CONTRACT(MethodDesc *)
-    {
-        THROWS;
-        GC_TRIGGERS;
-        PRECONDITION(CheckPointer(pModule));
-        POSTCONDITION(CheckPointer(RETVAL));
-    }
-    CONTRACT_END;
-
-    _ASSERTE(TypeFromToken(methodDef) == mdtMethodDef);
-
-    // The generic class and method args are sent as one array
-    // by the debugger.  We now split this into two by finding out how
-    // many generic args are for the class and how many for the
-    // method.  The actual final checks are done in MemberLoader::GetMethodDescFromMethodDef.
-
-    DWORD numGenericClassArgs = 0;
-    TypeHandle *pGenericClassArgs = NULL;
-    DWORD nGenericMethodArgs = 0;
-    TypeHandle *pGenericMethodArgs = NULL;
-    mdTypeDef typeDef = 0;
-
-    TypeHandle thOwner;
-
-    BOOL forceRemotable = FALSE;
-    if (numGenericArgs != 0)
-    {
-        HRESULT hr = pModule->GetMDImport()->GetParentToken(methodDef, &typeDef);
-        if (FAILED(hr))
-            COMPlusThrowHR(E_INVALIDARG);
-
-        TypeHandle thClass = LoadClass(pModule, typeDef);
-        _ASSERTE(!thClass.IsNull());
-
-        numGenericClassArgs = thClass.GetNumGenericArgs();
-        if (numGenericArgs < numGenericClassArgs)
-        {
-            COMPlusThrowHR(COR_E_TARGETPARAMCOUNT);
-        }
-        pGenericClassArgs = (numGenericClassArgs > 0) ? pGenericArgs : NULL;
-        nGenericMethodArgs = (numGenericArgs >= numGenericClassArgs) ? (numGenericArgs - numGenericClassArgs) : 0;
-        pGenericMethodArgs = (nGenericMethodArgs > 0) ? (pGenericArgs + numGenericClassArgs) : NULL;
-
-#ifdef FEATURE_COMINTEROP
-        if (numGenericClassArgs > 0)
-        {
-            thOwner = ClassLoader::LoadGenericInstantiationThrowing(pModule, typeDef, Instantiation(pGenericClassArgs, numGenericClassArgs));
-            forceRemotable = false;
-        }
-#endif // FEATURE_COMINTEROP
-    }
-
-    MethodDesc *pRes = MemberLoader::GetMethodDescFromMethodDef(pModule,
-                                                                methodDef,
-                                                                Instantiation(pGenericClassArgs, numGenericClassArgs),
-                                                                Instantiation(pGenericMethodArgs, nGenericMethodArgs),
-                                                                forceRemotable);
-
-    // The ownerType is extra information that augments the specification of an interface MD.
-    // It is only needed if generics code sharing is supported, because otherwise MDs are
-    // fully self-describing.
-    if (pOwnerType != NULL)
-    {
-        if (numGenericClassArgs != 0)
-        {
-            if (thOwner.IsNull())
-                *pOwnerType = ClassLoader::LoadGenericInstantiationThrowing(pModule, typeDef, Instantiation(pGenericClassArgs, numGenericClassArgs));
-            else
-                *pOwnerType = thOwner;
-        }
-        else
-        {
-            *pOwnerType = TypeHandle(pRes->GetMethodTable());
-        }
-    }
-    RETURN (pRes);
-
-}
-
 
 TypeHandle EEDbgInterfaceImpl::FindLoadedClass(Module *pModule,
                                              mdTypeDef classToken)
 {
-    CONTRACT(TypeHandle)
+    CONTRACTL
     {
         NOTHROW;
         GC_NOTRIGGER;
         PRECONDITION(CheckPointer(pModule));
     }
-    CONTRACT_END;
+    CONTRACTL_END;
 
-    RETURN ClassLoader::LookupTypeDefOrRefInModule(pModule, classToken);
+    return ClassLoader::LookupTypeDefOrRefInModule(pModule, classToken);
 
 }
 
@@ -867,11 +669,6 @@ TypeHandle EEDbgInterfaceImpl::FindLoadedInstantiation(Module *pModule,
 {
     // Lookup operations run the class loader in non-load mode.
     ENABLE_FORBID_GC_LOADER_USE_IN_THIS_SCOPE();
-
-
-    // scan violation:  asserts that this can be suppressed since there is currently
-    // work on dac-izing all this code and as a result the issue will become moot.
-    CONTRACT_VIOLATION(FaultViolation);
 
     return ClassLoader::LoadGenericInstantiationThrowing(pModule, typeDef, Instantiation(inst, ntypars),
                                                         ClassLoader::DontLoadTypes);
@@ -935,103 +732,6 @@ TypeHandle EEDbgInterfaceImpl::FindLoadedElementType(CorElementType et)
     return TypeHandle(m);
 }
 
-TypeHandle EEDbgInterfaceImpl::LoadClass(Module *pModule,
-                                       mdTypeDef classToken)
-{
-    CONTRACT(TypeHandle)
-    {
-        THROWS;
-        GC_TRIGGERS;
-        PRECONDITION(CheckPointer(pModule));
-    }
-    CONTRACT_END;
-
-    RETURN ClassLoader::LoadTypeDefOrRefThrowing(pModule, classToken,
-                                                          ClassLoader::ThrowIfNotFound,
-                                                          ClassLoader::PermitUninstDefOrRef);
-
-}
-
-TypeHandle EEDbgInterfaceImpl::LoadInstantiation(Module *pModule,
-                                                 mdTypeDef typeDef,
-                                                 DWORD ntypars,
-                                                 TypeHandle *inst)
-{
-    CONTRACT(TypeHandle)
-    {
-        THROWS;
-        GC_TRIGGERS;
-        PRECONDITION(CheckPointer(pModule));
-    }
-    CONTRACT_END;
-
-    RETURN ClassLoader::LoadGenericInstantiationThrowing(pModule, typeDef, Instantiation(inst, ntypars));
-}
-
-TypeHandle EEDbgInterfaceImpl::LoadArrayType(CorElementType et,
-                                             TypeHandle elemtype,
-                                             unsigned rank)
-{
-    CONTRACT(TypeHandle)
-    {
-        THROWS;
-        GC_TRIGGERS;
-    }
-    CONTRACT_END;
-
-    if (elemtype.IsNull())
-        RETURN TypeHandle();
-    else
-        RETURN ClassLoader::LoadArrayTypeThrowing(elemtype, et, rank);
-}
-
-TypeHandle EEDbgInterfaceImpl::LoadPointerOrByrefType(CorElementType et,
-                                                      TypeHandle elemtype)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_TRIGGERS;
-    }
-    CONTRACTL_END;
-
-    return ClassLoader::LoadPointerOrByrefTypeThrowing(et, elemtype);
-}
-
-TypeHandle EEDbgInterfaceImpl::LoadFnptrType(TypeHandle *inst,
-                                             DWORD ntypars)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_TRIGGERS;
-    }
-    CONTRACTL_END;
-
-    /* @TODO : CALLCONV? */
-    return ClassLoader::LoadFnptrTypeThrowing(0, ntypars, inst);
-}
-
-TypeHandle EEDbgInterfaceImpl::LoadElementType(CorElementType et)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_TRIGGERS;
-    }
-    CONTRACTL_END;
-
-    MethodTable *m = CoreLibBinder::GetElementType(et);
-
-    if (m == NULL)
-    {
-        return TypeHandle();
-    }
-
-    return TypeHandle(m);
-}
-
-
 HRESULT EEDbgInterfaceImpl::GetMethodImplProps(Module *pModule,
                                                mdToken tk,
                                                DWORD *pRVA,
@@ -1089,7 +789,7 @@ void EEDbgInterfaceImpl::MarkDebuggerUnattached(void)
 }
 
 
-#ifdef EnC_SUPPORTED
+#ifdef FEATURE_METADATA_UPDATER
 
 // Apply an EnC edit to the specified module
 HRESULT EEDbgInterfaceImpl::EnCApplyChanges(EditAndContinueModule *pModule,
@@ -1132,7 +832,7 @@ void EEDbgInterfaceImpl::ResumeInUpdatedFunction(EditAndContinueModule *pModule,
                                      pContext);
 }
 
-#endif // EnC_SUPPORTED
+#endif // FEATURE_METADATA_UPDATER
 
 bool EEDbgInterfaceImpl::CrawlFrameIsGcSafe(CrawlFrame *pCF)
 {
@@ -1224,13 +924,12 @@ bool EEDbgInterfaceImpl::TraceFrame(Thread *thread,
     bool fResult = frame->TraceFrame(thread, fromPatch, trace, regs) != FALSE;
 
 #ifdef _DEBUG
-    StubManager::DbgWriteLog("Doing TraceFrame on frame=0x%p (fromPatch=%d), yeilds:\n", frame, fromPatch);
+    StubManager::DbgWriteLog("Doing TraceFrame on frame=0x%p (fromPatch=%d), yields:\n", frame, fromPatch);
     if (fResult)
     {
         SUPPRESS_ALLOCATION_ASSERTS_IN_THIS_SCOPE;
-        FAULT_NOT_FATAL();
         SString buffer;
-        StubManager::DbgWriteLog("  td=%S\n", trace->DbgToString(buffer));
+        StubManager::DbgWriteLog("  td=%s\n", trace->DbgToString(buffer));
     }
     else
     {
@@ -1267,16 +966,15 @@ bool EEDbgInterfaceImpl::TraceManager(Thread *thread,
         _ASSERTE(!"Fail to trace a stub through TraceManager()");
         fResult = false;
     }
-    EX_END_CATCH(SwallowAllExceptions);
+    EX_END_CATCH
 
 #ifdef _DEBUG
     StubManager::DbgWriteLog("Doing TraceManager on %s (0x%p) for IP=0x%p, yields:\n", stubManager->DbgGetName(), stubManager, GetIP(context));
     if (fResult)
     {
         // Should never be on helper thread
-        FAULT_NOT_FATAL();
         SString buffer;
-        StubManager::DbgWriteLog("  td=%S\n", trace->DbgToString(buffer));
+        StubManager::DbgWriteLog("  td=%s\n", trace->DbgToString(buffer));
     }
     else
     {
@@ -1332,7 +1030,7 @@ void EEDbgInterfaceImpl::GetRuntimeOffsets(SIZE_T *pTLSIndex,
 
 #ifdef TARGET_WINDOWS
     *pTLSIndex = _tls_index;
-    *pTLSEEThreadOffset = Thread::GetOffsetOfThreadStatic(&gCurrentThreadInfo.m_pThread);
+    *pTLSEEThreadOffset = Thread::GetOffsetOfThreadStatic(&t_CurrentThreadInfo.m_pThread);
     *pTLSIsSpecialOffset = Thread::GetOffsetOfThreadStatic(&t_ThreadType);
     *pTLSCantStopOffset = Thread::GetOffsetOfThreadStatic(&t_CantStopCount);
 #else
@@ -1354,17 +1052,6 @@ void EEDbgInterfaceImpl::GetRuntimeOffsets(SIZE_T *pTLSIndex,
     *pEEIsManagedExceptionStateMask = Thread::TSNC_DebuggerIsManagedException;
 }
 
-void EEDbgInterfaceImpl::DebuggerModifyingLogSwitch (int iNewLevel,
-                                                     const WCHAR *pLogSwitchName)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_NOTRIGGER;
-    }
-    CONTRACTL_END;
-}
-
 
 HRESULT EEDbgInterfaceImpl::SetIPFromSrcToDst(Thread *pThread,
                                               SLOT addrStart,
@@ -1380,6 +1067,7 @@ HRESULT EEDbgInterfaceImpl::SetIPFromSrcToDst(Thread *pThread,
     {
         THROWS;
         GC_TRIGGERS;
+        MODE_ANY;
     }
     CONTRACTL_END;
 
@@ -1408,15 +1096,15 @@ void EEDbgInterfaceImpl::SetDebugState(Thread *pThread,
 
     _ASSERTE(state == THREAD_SUSPEND || state == THREAD_RUN);
 
-    LOG((LF_CORDB,LL_INFO10000,"EEDbg:Setting thread 0x%x (ID:0x%x) to 0x%x\n", pThread, pThread->GetThreadId(), state));
+    LOG((LF_CORDB,LL_INFO10000,"EEDbg:Setting thread %p (ID:0x%x) to 0x%x\n", pThread, pThread->GetThreadId(), state));
 
     if (state == THREAD_SUSPEND)
     {
-        pThread->SetThreadStateNC(Thread::TSNC_DebuggerUserSuspend);
+        pThread->SetDebuggerControlledThreadState(Thread::DCTS_UserSuspend);
     }
     else
     {
-        pThread->ResetThreadStateNC(Thread::TSNC_DebuggerUserSuspend);
+        pThread->ResetDebuggerControlledThreadState(Thread::DCTS_UserSuspend);
     }
 }
 
@@ -1442,7 +1130,7 @@ void EEDbgInterfaceImpl::SetAllDebugState(Thread *et,
 }
 
 // This is pretty much copied from VM\COMSynchronizable's
-// INT32 __stdcall ThreadNative::GetThreadState, so propogate changes
+// INT32 __stdcall ThreadNative::GetThreadState, so propagate changes
 // to both functions
 // This just gets the user state from the EE's perspective (hence "partial").
 CorDebugUserState EEDbgInterfaceImpl::GetPartialUserState(Thread *pThread)
@@ -1455,7 +1143,7 @@ CorDebugUserState EEDbgInterfaceImpl::GetPartialUserState(Thread *pThread)
     }
     CONTRACTL_END;
 
-    Thread::ThreadState ts = pThread->GetSnapshotState();
+    Thread::ThreadState ts = pThread->GetState();
     unsigned ret = 0;
 
     if (ts & Thread::TS_Background)
@@ -1469,17 +1157,17 @@ CorDebugUserState EEDbgInterfaceImpl::GetPartialUserState(Thread *pThread)
     }
 
     // Don't report a StopRequested if the thread has actually stopped.
-    if (ts & Thread::TS_Dead)
+    if (ts & Thread::TS_Stopped)
     {
         ret |= (unsigned)USER_STOPPED;
     }
 
-    if (ts & Thread::TS_Interruptible)
+    if (ts & Thread::TS_WaitSleepJoin)
     {
         ret |= (unsigned)USER_WAIT_SLEEP_JOIN;
     }
 
-    LOG((LF_CORDB,LL_INFO1000, "EEDbgII::GUS: thread 0x%x (id:0x%x)"
+    LOG((LF_CORDB,LL_INFO1000, "EEDbgII::GUS: thread %p (id:0x%x)"
         " userThreadState is 0x%x\n", pThread, pThread->GetThreadId(), ret));
 
     return (CorDebugUserState)ret;
@@ -1501,7 +1189,7 @@ unsigned EEDbgInterfaceImpl::GetSizeForCorElementType(CorElementType etyp)
 {
     WRAPPER_NO_CONTRACT;
 
-    return (::GetSizeForCorElementType(etyp));
+    return ::GetSizeForCorElementType(etyp);
 }
 
 
@@ -1517,7 +1205,7 @@ BOOL EEDbgInterfaceImpl::ObjIsInstanceOf(Object *pElement, TypeHandle toTypeHnd)
 {
     WRAPPER_NO_CONTRACT;
 
-    return (::ObjIsInstanceOf(pElement, toTypeHnd));
+    return ::ObjIsInstanceOf(pElement, toTypeHnd);
 }
 #endif
 
@@ -1572,5 +1260,4 @@ BOOL EEDbgInterfaceImpl::AdjustContextForJITHelpersForDebugger(CONTEXT* context)
     return AdjustContextForJITHelpers(nullptr, context);
 }
 #endif
-
 #endif // DEBUGGING_SUPPORTED

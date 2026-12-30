@@ -18,7 +18,10 @@ namespace System.Reflection.Tests
             int[] blength = new int[] { -100, -9, -1 };
             for (int j = 0; j < blength.Length; j++)
             {
-                Assert.Throws<OverflowException>(() => constructor.Invoke(new object[] { blength[j] }));
+                Exception ex = Assert.Throws<TargetInvocationException>(() => constructor.Invoke(
+                    new object[] { blength[j] }));
+
+                Assert.IsType<OverflowException>(ex.InnerException);
             }
 
             int[] glength = new int[] { 0, 1, 2, 3, 5, 10, 99, 65535 };
@@ -32,7 +35,6 @@ namespace System.Reflection.Tests
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/mono/mono/issues/15316", TestRuntimes.Mono)]
         public void Invoke_1DArrayConstructor()
         {
             Type type = Type.GetType("System.Char[*]");
@@ -52,7 +54,10 @@ namespace System.Reflection.Tests
                             int[] invalidLengths = new int[] { -100, -9, -1 };
                             for (int j = 0; j < invalidLengths.Length; j++)
                             {
-                                Assert.Throws<OverflowException>(() => constructors[i].Invoke(new object[] { invalidLengths[j] }));
+                                Exception ex = Assert.Throws<TargetInvocationException>(() => constructors[i].Invoke(
+                                    new object[] { invalidLengths[j] }));
+
+                                Assert.IsType<OverflowException>(ex.InnerException);
                             }
 
                             int[] validLengths = new int[] { 0, 1, 2, 3, 5, 10, 99 };
@@ -75,7 +80,10 @@ namespace System.Reflection.Tests
                             int[] invalidLengths = new int[] { -100, -9, -1 };
                             for (int j = 0; j < invalidLengths.Length; j++)
                             {
-                                Assert.Throws<OverflowException>(() => constructors[i].Invoke(new object[] { invalidLowerBounds[j], invalidLengths[j] }));
+                                Exception ex = Assert.Throws<TargetInvocationException>(() => constructors[i].Invoke(
+                                    new object[] { invalidLowerBounds[j], invalidLengths[j] }));
+
+                                Assert.IsType<OverflowException>(ex.InnerException);
                             }
 
                             int[] validLowerBounds = new int[] { 0, 1, -1, 2, -3, 5, -10, 99, 100 };
@@ -117,7 +125,10 @@ namespace System.Reflection.Tests
 
                             for (int j = 0; j < invalidLengths1.Length; j++)
                             {
-                                Assert.Throws<OverflowException>(() => constructors[i].Invoke(new object[] { invalidLengths1[j], invalidLengths2[j] }));
+                                Exception ex = Assert.Throws<TargetInvocationException>(() => constructors[i].Invoke(
+                                    new object[] { invalidLengths1[j], invalidLengths2[j] }));
+
+                                Assert.IsType<OverflowException>(ex.InnerException);
                             }
 
                             int[] validLengths1 = new int[] { 0, 0, 1, 1, 2, 1, 2, 10, 17, 99 };
@@ -150,7 +161,10 @@ namespace System.Reflection.Tests
 
                             for (int j = 0; j < invalidLengths3.Length; j++)
                             {
-                                Assert.Throws<OverflowException>(() => constructors[i].Invoke(new object[] { invalidLowerBounds1[j], invalidLengths3[j], invalidLowerBounds2[j], invalidLengths4[j] }));
+                                Exception ex = Assert.Throws<TargetInvocationException>(() => constructors[i].Invoke(
+                                    new object[] { invalidLowerBounds1[j], invalidLengths3[j], invalidLowerBounds2[j], invalidLengths4[j] }));
+
+                                Assert.IsType<OverflowException>(ex.InnerException);
                             }
 
                             int baseNum = 3;
@@ -220,13 +234,12 @@ namespace System.Reflection.Tests
             }
         }
         [Fact]
-        [ActiveIssue("https://github.com/mono/mono/issues/15318", TestRuntimes.Mono)]
         public void Invoke_LargeDimensionalArrayConstructor()
         {
-            Type type = Type.GetType("System.Type[,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,]");
+            Type type = Type.GetType($"System.Type[{new string(',', 31)}]");
             ConstructorInfo[] cia = TypeExtensions.GetConstructors(type);
             Assert.Equal(2, cia.Length);
-            Assert.Throws<TypeLoadException>(() => Type.GetType("System.Type[,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,]"));
+            Assert.Throws<TypeLoadException>(() => Type.GetType($"System.Type[{new string(',', 42)}]"));
         }
 
         [Fact]
@@ -245,7 +258,10 @@ namespace System.Reflection.Tests
                             int[] invalidLengths = new int[] { -11, -10, -99 };
                             for (int j = 0; j < invalidLengths.Length; j++)
                             {
-                                Assert.Throws<OverflowException>(() => constructors[i].Invoke(new object[] { invalidLengths[j] }));
+                                Exception ex = Assert.Throws<TargetInvocationException>(() => constructors[i].Invoke(
+                                    new object[] { invalidLengths[j] }));
+
+                                Assert.IsType<OverflowException>(ex.InnerException);
                             }
 
                             int[] validLengths = new int[] { 0, 1, 2, 10, 17, 99 };
@@ -264,7 +280,10 @@ namespace System.Reflection.Tests
                             int[] invalidLengths2 = new int[] { -33, 0, -33, -1 };
                             for (int j = 0; j < invalidLengths1.Length; j++)
                             {
-                                Assert.Throws<OverflowException>(() => constructors[i].Invoke(new object[] { invalidLengths1[j], invalidLengths2[j] }));
+                                Exception ex = Assert.Throws<TargetInvocationException>(() => constructors[i].Invoke(
+                                     new object[] { invalidLengths1[j], invalidLengths2[j] }));
+
+                                Assert.IsType<OverflowException>(ex.InnerException);
                             }
 
                             int[] validLengths1 = new int[] { 0, 0, 0, 1, 1, 2, 1, 2, 10, 17, 500 };

@@ -1,14 +1,19 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+.assembly extern Microsoft.DotNet.XUnitExtensions { .publickeytoken = (31 BF 38 56 AD 36 4E 35 ) }
+.assembly extern TestLibrary { .ver 0:0:0:0 }
 .assembly extern mscorlib { }
 .assembly extern System.Console
 {
   .publickeytoken = (B0 3F 5F 7F 11 D5 0A 3A )
   .ver 4:0:0:0
 }
-.assembly '20param2a'{}
-.class private auto ansi beforefieldinit test
+.assembly ASSEMBLY_NAME{}
+.assembly extern xunit.core {}
+.namespace Test_25param1b_il
+{
+.class public auto ansi beforefieldinit test
        extends [mscorlib]System.Object
 {
   .method private hidebysig static int32 
@@ -103,7 +108,7 @@
 
     IL_005b:  ldloc.1
     IL_005c:  ret
-  } // end of method test::f1
+  } // end of method Test_25param1b_il.test::f1
 
   .method private hidebysig static int32 
           f(int32 a1,
@@ -186,7 +191,7 @@
     IL_009f:  call       void [System.Console]System.Console::WriteLine(int32)
     IL_00a4:  ldarg.s    a25
     IL_00a6:  call       void [System.Console]System.Console::WriteLine(int32)
-    jmp       int32 test::f1(int32,
+    jmp       int32 Test_25param1b_il.test::f1(int32,
                                         int32,
                                         int32,
                                         int32,
@@ -211,11 +216,15 @@
                                         int32,
                                         int32,
                                         int32)
-  } // end of method test::f
+  } // end of method Test_25param1b_il.test::f
 
-  .method private hidebysig static int32 
+  .method public hidebysig static int32 
           Main() cil managed
   {
+    .custom instance void [Microsoft.DotNet.XUnitExtensions]Xunit.ConditionalFactAttribute::.ctor(class [mscorlib]System.Type, string[]) = {
+        type([TestLibrary]TestLibrary.PlatformDetection)
+        string[1] ('IsJmpInstructionSupported')
+    }
     .entrypoint
     // Code size       67 (0x43)
     .maxstack  25
@@ -248,7 +257,7 @@ call void [System.Console]System.Console::WriteLine(string)
     IL_0024:  ldc.i4.s   23
     IL_0026:  ldc.i4.s   24
     IL_0028:  ldc.i4.s   25
-    IL_002a:  call       int32 test::f(int32,
+    IL_002a:  call       int32 Test_25param1b_il.test::f(int32,
                                        int32,
                                        int32,
                                        int32,
@@ -288,7 +297,7 @@ call void [System.Console]System.Console::WriteLine(string)
 
     IL_0041:  ldloc.1
     IL_0042:  ret
-  } // end of method test::Main
+  } // end of method Test_25param1b_il.test::Main
 
   .method public hidebysig specialname rtspecialname 
           instance void  .ctor() cil managed
@@ -298,6 +307,7 @@ call void [System.Console]System.Console::WriteLine(string)
     IL_0000:  ldarg.0
     IL_0001:  call       instance void [mscorlib]System.Object::.ctor()
     IL_0006:  ret
-  } // end of method test::.ctor
+  } // end of method Test_25param1b_il.test::.ctor
 
+}
 }

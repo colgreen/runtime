@@ -1,7 +1,8 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using Internal.Cryptography;
 using Microsoft.Win32.SafeHandles;
@@ -22,7 +23,7 @@ namespace System.Security.Cryptography
             private const int SignatureStackBufSize = 72;
             private const int BitsPerByte = 8;
 
-            private Lazy<SafeDsaHandle> _key = null!;
+            private Lazy<SafeDsaHandle>? _key;
 
             public DSAAndroid()
                 : this(2048)
@@ -113,15 +114,19 @@ namespace System.Security.Cryptography
                 ThrowIfDisposed();
 
                 SafeDsaHandle key;
-                if (!Interop.AndroidCrypto.DsaKeyCreateByExplicitParameters(
-                    out key,
-                    parameters.P, parameters.P.Length,
-                    parameters.Q, parameters.Q.Length,
-                    parameters.G, parameters.G.Length,
-                    parameters.Y, parameters.Y.Length,
-                    parameters.X, parameters.X != null ? parameters.X.Length : 0))
+                // SAFETY: To be audited
+                unsafe
                 {
-                    throw new CryptographicException();
+                    if (!Interop.AndroidCrypto.DsaKeyCreateByExplicitParameters(
+                        out key,
+                        parameters.P, parameters.P.Length,
+                        parameters.Q, parameters.Q.Length,
+                        parameters.G, parameters.G.Length,
+                        parameters.Y, parameters.Y.Length,
+                        parameters.X, parameters.X != null ? parameters.X.Length : 0))
+                    {
+                        throw new CryptographicException();
+                    }
                 }
 
                 SetKey(key);
@@ -150,7 +155,7 @@ namespace System.Security.Cryptography
                 if (disposing)
                 {
                     FreeKey();
-                    _key = null!;
+                    _key = null;
                 }
 
                 base.Dispose(disposing);
@@ -160,16 +165,11 @@ namespace System.Security.Cryptography
             {
                 if (_key != null && _key.IsValueCreated)
                 {
-                    SafeDsaHandle handle = _key.Value;
-
-                    if (handle != null)
-                    {
-                        handle.Dispose();
-                    }
+                    _key.Value?.Dispose();
                 }
             }
 
-            private static void CheckInvalidKey(SafeDsaHandle key)
+            private static void CheckInvalidKey([NotNull] SafeDsaHandle key)
             {
                 if (key == null || key.IsInvalid)
                 {
@@ -181,9 +181,13 @@ namespace System.Security.Cryptography
             {
                 SafeDsaHandle key;
 
-                if (!Interop.AndroidCrypto.DsaGenerateKey(out key, KeySize))
+                // SAFETY: To be audited
+                unsafe
                 {
-                    throw new CryptographicException();
+                    if (!Interop.AndroidCrypto.DsaGenerateKey(out key, KeySize))
+                    {
+                        throw new CryptographicException();
+                    }
                 }
 
                 return key;
@@ -197,19 +201,18 @@ namespace System.Security.Cryptography
                 Debug.Assert(count >= 0 && count <= data.Length);
                 Debug.Assert(!string.IsNullOrEmpty(hashAlgorithm.Name));
 
-                return AsymmetricAlgorithmHelpers.HashData(data, offset, count, hashAlgorithm);
+                return CryptographicOperations.HashData(hashAlgorithm, new ReadOnlySpan<byte>(data, offset, count));
             }
 
             protected override byte[] HashData(Stream data, HashAlgorithmName hashAlgorithm) =>
-                AsymmetricAlgorithmHelpers.HashData(data, hashAlgorithm);
+                CryptographicOperations.HashData(hashAlgorithm, data);
 
             protected override bool TryHashData(ReadOnlySpan<byte> data, Span<byte> destination, HashAlgorithmName hashAlgorithm, out int bytesWritten) =>
-                AsymmetricAlgorithmHelpers.TryHashData(data, destination, hashAlgorithm, out bytesWritten);
+                CryptographicOperations.TryHashData(hashAlgorithm, data, destination, out bytesWritten);
 
             public override byte[] CreateSignature(byte[] rgbHash)
             {
-                if (rgbHash == null)
-                    throw new ArgumentNullException(nameof(rgbHash));
+                ArgumentNullException.ThrowIfNull(rgbHash);
 
                 SafeDsaHandle key = GetKey();
                 int signatureSize = Interop.AndroidCrypto.DsaEncodedSignatureSize(key);
@@ -320,10 +323,8 @@ namespace System.Security.Cryptography
 
             public override bool VerifySignature(byte[] rgbHash, byte[] rgbSignature)
             {
-                if (rgbHash == null)
-                    throw new ArgumentNullException(nameof(rgbHash));
-                if (rgbSignature == null)
-                    throw new ArgumentNullException(nameof(rgbSignature));
+                ArgumentNullException.ThrowIfNull(rgbHash);
+                ArgumentNullException.ThrowIfNull(rgbSignature);
 
                 return VerifySignature((ReadOnlySpan<byte>)rgbHash, (ReadOnlySpan<byte>)rgbSignature);
             }
@@ -360,12 +361,10 @@ namespace System.Security.Cryptography
                 return Interop.AndroidCrypto.DsaVerify(key, hash, signature);
             }
 
+            [MemberNotNull(nameof(_key))]
             private void ThrowIfDisposed()
             {
-                if (_key == null)
-                {
-                    throw new ObjectDisposedException(nameof(DSA));
-                }
+                ObjectDisposedException.ThrowIf(_key is null, this);
             }
 
             private SafeDsaHandle GetKey()
@@ -378,6 +377,7 @@ namespace System.Security.Cryptography
                 return key;
             }
 
+            [MemberNotNull(nameof(_key))]
             private void SetKey(SafeDsaHandle newKey)
             {
                 // Do not call ThrowIfDisposed here, as it breaks the SafeEvpPKey ctor
@@ -386,10 +386,11 @@ namespace System.Security.Cryptography
                 // with the already loaded key.
                 ForceSetKeySize(BitsPerByte * Interop.AndroidCrypto.DsaKeySize(newKey));
 
+                FreeKey();
                 _key = new Lazy<SafeDsaHandle>(newKey);
             }
 
-            internal SafeDsaHandle DuplicateKeyHandle() => _key.Value.DuplicateHandle();
+            internal SafeDsaHandle DuplicateKeyHandle() => GetKey().DuplicateHandle();
 
             private static readonly KeySizes[] s_legalKeySizes = new KeySizes[] { new KeySizes(minSize: 1024, maxSize: 3072, skipSize: 1024) };
         }

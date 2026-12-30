@@ -10,6 +10,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
 using System.Runtime.Versioning;
 using System.Security;
 using System.Text;
@@ -138,7 +139,9 @@ namespace System.Xml.Serialization
         private bool _isReflectionBasedSerializer;
 
         private static readonly TempAssemblyCache s_cache = new TempAssemblyCache();
-        private static volatile XmlSerializerNamespaces? s_defaultNamespaces;
+        private static XmlSerializerNamespaces? s_defaultNamespaces;
+        private static readonly XmlWriterSettings s_writerSettings = new XmlWriterSettings() { Encoding = new UTF8Encoding(false), Indent = true };
+
         private static XmlSerializerNamespaces DefaultNamespaces
         {
             get
@@ -148,10 +151,7 @@ namespace System.Xml.Serialization
                     XmlSerializerNamespaces nss = new XmlSerializerNamespaces();
                     nss.AddInternal("xsi", XmlSchema.InstanceNamespace);
                     nss.AddInternal("xsd", XmlSchema.Namespace);
-                    if (s_defaultNamespaces == null)
-                    {
-                        s_defaultNamespaces = nss;
-                    }
+                    s_defaultNamespaces ??= nss;
                 }
                 return s_defaultNamespaces;
             }
@@ -160,54 +160,62 @@ namespace System.Xml.Serialization
         // Trimmer warning messages
         internal const string TrimSerializationWarning = "Members from serialized types may be trimmed if not referenced directly";
         private const string TrimDeserializationWarning = "Members from deserialized types may be trimmed if not referenced directly";
+        internal const string AotSerializationWarning = "XML serializer relies on dynamic code generation which is not available with Ahead of Time compilation";
 
-        private static readonly Dictionary<Type, Dictionary<XmlSerializerMappingKey, XmlSerializer>> s_xmlSerializerTable = new Dictionary<Type, Dictionary<XmlSerializerMappingKey, XmlSerializer>>();
-
+        private static readonly ContextAwareTables<Dictionary<XmlSerializerMappingKey, XmlSerializer>> s_xmlSerializerTable = new ContextAwareTables<Dictionary<XmlSerializerMappingKey, XmlSerializer>>();
         protected XmlSerializer()
         {
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public XmlSerializer(Type type, XmlAttributeOverrides? overrides, Type[]? extraTypes, XmlRootAttribute? root, string? defaultNamespace) :
             this(type, overrides, extraTypes, root, defaultNamespace, null)
         {
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public XmlSerializer(Type type, XmlRootAttribute? root) : this(type, null, Type.EmptyTypes, root, null, null)
         {
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public XmlSerializer(Type type, Type[]? extraTypes) : this(type, null, extraTypes, null, null, null)
         {
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public XmlSerializer(Type type, XmlAttributeOverrides? overrides) : this(type, overrides, Type.EmptyTypes, null, null, null)
         {
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public XmlSerializer(XmlTypeMapping xmlTypeMapping)
         {
-            if (xmlTypeMapping == null)
-                throw new ArgumentNullException(nameof(xmlTypeMapping));
+            ArgumentNullException.ThrowIfNull(xmlTypeMapping);
 
-            _tempAssembly = GenerateTempAssembly(xmlTypeMapping);
+            if (Mode != SerializationMode.ReflectionOnly)
+            {
+                _tempAssembly = GenerateTempAssembly(xmlTypeMapping);
+            }
             _mapping = xmlTypeMapping;
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public XmlSerializer(Type type) : this(type, (string?)null)
         {
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public XmlSerializer(Type type, string? defaultNamespace)
         {
-            if (type == null)
-                throw new ArgumentNullException(nameof(type));
+            ArgumentNullException.ThrowIfNull(type);
 
             DefaultNamespace = defaultNamespace;
             _rootType = type;
@@ -218,6 +226,12 @@ namespace System.Xml.Serialization
                 _primitiveType = type;
                 return;
             }
+
+            if (Mode == SerializationMode.ReflectionOnly)
+            {
+                return;
+            }
+
             _tempAssembly = s_cache[defaultNamespace, type];
             if (_tempAssembly == null)
             {
@@ -226,55 +240,55 @@ namespace System.Xml.Serialization
                     _tempAssembly = s_cache[defaultNamespace, type];
                     if (_tempAssembly == null)
                     {
+                        XmlSerializerImplementation? contract = null;
+                        Assembly? assembly = TempAssembly.LoadGeneratedAssembly(type, defaultNamespace, out contract);
+                        if (assembly == null)
                         {
-                            XmlSerializerImplementation? contract = null;
-                            Assembly? assembly = TempAssembly.LoadGeneratedAssembly(type, defaultNamespace, out contract);
-                            if (assembly == null)
+                            if (Mode == SerializationMode.PreGenOnly)
                             {
-                                if (Mode == SerializationMode.PreGenOnly)
-                                {
-                                    AssemblyName name = type.Assembly.GetName();
-                                    var serializerName = Compiler.GetTempAssemblyName(name, defaultNamespace);
-                                    throw new FileLoadException(SR.Format(SR.FailLoadAssemblyUnderPregenMode, serializerName));
-                                }
+                                AssemblyName name = type.Assembly.GetName();
+                                var serializerName = Compiler.GetTempAssemblyName(name, defaultNamespace);
+                                throw new FileLoadException(SR.Format(SR.FailLoadAssemblyUnderPregenMode, serializerName));
+                            }
 
-                                // need to reflect and generate new serialization assembly
-                                XmlReflectionImporter importer = new XmlReflectionImporter(defaultNamespace);
-                                _mapping = importer.ImportTypeMapping(type, null, defaultNamespace);
-                                _tempAssembly = GenerateTempAssembly(_mapping, type, defaultNamespace)!;
-                            }
-                            else
-                            {
-                                // we found the pre-generated assembly, now make sure that the assembly has the right serializer
-                                // try to avoid the reflection step, need to get ElementName, namespace and the Key form the type
-                                _mapping = XmlReflectionImporter.GetTopLevelMapping(type, defaultNamespace);
-                                _tempAssembly = new TempAssembly(new XmlMapping[] { _mapping }, assembly, contract);
-                            }
+                            // need to reflect and generate new serialization assembly
+                            XmlReflectionImporter importer = new XmlReflectionImporter(defaultNamespace);
+                            _mapping = importer.ImportTypeMapping(type, null, defaultNamespace);
+                            _tempAssembly = GenerateTempAssembly(_mapping, type, defaultNamespace)!;
+                        }
+                        else
+                        {
+                            // we found the pre-generated assembly, now make sure that the assembly has the right serializer
+                            // try to avoid the reflection step, need to get ElementName, namespace and the Key form the type
+                            _mapping = XmlReflectionImporter.GetTopLevelMapping(type, defaultNamespace);
+                            _tempAssembly = new TempAssembly(new XmlMapping[] { _mapping }, assembly, contract);
                         }
                     }
                     s_cache.Add(defaultNamespace, type, _tempAssembly);
                 }
             }
-            if (_mapping == null)
-            {
-                _mapping = XmlReflectionImporter.GetTopLevelMapping(type, defaultNamespace);
-            }
+
+            _mapping ??= XmlReflectionImporter.GetTopLevelMapping(type, defaultNamespace);
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public XmlSerializer(Type type, XmlAttributeOverrides? overrides, Type[]? extraTypes, XmlRootAttribute? root, string? defaultNamespace, string? location)
         {
-            if (type == null)
-                throw new ArgumentNullException(nameof(type));
+            ArgumentNullException.ThrowIfNull(type);
 
             DefaultNamespace = defaultNamespace;
             _rootType = type;
             _mapping = GenerateXmlTypeMapping(type, overrides, extraTypes, root, defaultNamespace);
-            _tempAssembly = GenerateTempAssembly(_mapping, type, defaultNamespace, location);
+            if (Mode != SerializationMode.ReflectionOnly)
+            {
+                _tempAssembly = GenerateTempAssembly(_mapping, type, defaultNamespace, location);
+            }
         }
 
         [RequiresUnreferencedCode("calls ImportTypeMapping")]
-        private XmlTypeMapping GenerateXmlTypeMapping(Type type, XmlAttributeOverrides? overrides, Type[]? extraTypes, XmlRootAttribute? root, string? defaultNamespace)
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
+        private static XmlTypeMapping GenerateXmlTypeMapping(Type type, XmlAttributeOverrides? overrides, Type[]? extraTypes, XmlRootAttribute? root, string? defaultNamespace)
         {
             XmlReflectionImporter importer = new XmlReflectionImporter(overrides, defaultNamespace);
             if (extraTypes != null)
@@ -287,24 +301,24 @@ namespace System.Xml.Serialization
         }
 
         [RequiresUnreferencedCode("creates TempAssembly")]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         internal static TempAssembly? GenerateTempAssembly(XmlMapping xmlMapping)
         {
             return GenerateTempAssembly(xmlMapping, null, null);
         }
 
         [RequiresUnreferencedCode("creates TempAssembly")]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         internal static TempAssembly? GenerateTempAssembly(XmlMapping xmlMapping, Type? type, string? defaultNamespace)
         {
             return GenerateTempAssembly(xmlMapping, type, defaultNamespace, null);
         }
 
         [RequiresUnreferencedCode("creates TempAssembly")]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         internal static TempAssembly? GenerateTempAssembly(XmlMapping xmlMapping, Type? type, string? defaultNamespace, string? location)
         {
-            if (xmlMapping == null)
-            {
-                throw new ArgumentNullException(nameof(xmlMapping));
-            }
+            ArgumentNullException.ThrowIfNull(xmlMapping);
 
             xmlMapping.CheckShallow();
             if (xmlMapping.IsSoap)
@@ -316,50 +330,58 @@ namespace System.Xml.Serialization
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public void Serialize(TextWriter textWriter, object? o)
         {
             Serialize(textWriter, o, null);
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public void Serialize(TextWriter textWriter, object? o, XmlSerializerNamespaces? namespaces)
         {
-            XmlWriter xmlWriter = XmlWriter.Create(textWriter);
+            XmlWriter xmlWriter = XmlWriter.Create(textWriter, s_writerSettings);
             Serialize(xmlWriter, o, namespaces);
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public void Serialize(Stream stream, object? o)
         {
             Serialize(stream, o, null);
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public void Serialize(Stream stream, object? o, XmlSerializerNamespaces? namespaces)
         {
-            XmlWriter xmlWriter = XmlWriter.Create(stream);
+            XmlWriter xmlWriter = XmlWriter.Create(stream, s_writerSettings);
             Serialize(xmlWriter, o, namespaces);
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public void Serialize(XmlWriter xmlWriter, object? o)
         {
             Serialize(xmlWriter, o, null);
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public void Serialize(XmlWriter xmlWriter, object? o, XmlSerializerNamespaces? namespaces)
         {
             Serialize(xmlWriter, o, namespaces, null);
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public void Serialize(XmlWriter xmlWriter, object? o, XmlSerializerNamespaces? namespaces, string? encodingStyle)
         {
             Serialize(xmlWriter, o, namespaces, encodingStyle, null);
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public void Serialize(XmlWriter xmlWriter, object? o, XmlSerializerNamespaces? namespaces, string? encodingStyle, string? id)
         {
             try
@@ -378,20 +400,14 @@ namespace System.Xml.Serialization
                 }
                 else if (_tempAssembly == null || _typedSerializer)
                 {
-                    // The contion for the block is never true, thus the block is never hit.
                     XmlSerializationWriter writer = CreateWriter();
-                    writer.Init(xmlWriter, namespaces == null || namespaces.Count == 0 ? DefaultNamespaces : namespaces, encodingStyle, id, _tempAssembly);
-                    try
-                    {
-                        Serialize(o, writer);
-                    }
-                    finally
-                    {
-                        writer.Dispose();
-                    }
+                    writer.Init(xmlWriter, namespaces == null || namespaces.Count == 0 ? DefaultNamespaces : namespaces, encodingStyle, id);
+                    Serialize(o, writer);
                 }
                 else
+                {
                     _tempAssembly.InvokeWriter(_mapping, xmlWriter, o, namespaces == null || namespaces.Count == 0 ? DefaultNamespaces : namespaces, encodingStyle, id);
+                }
             }
             catch (Exception? e)
             {
@@ -403,6 +419,7 @@ namespace System.Xml.Serialization
         }
 
         [RequiresUnreferencedCode("calls GetMapping")]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         private void SerializeUsingReflection(XmlWriter xmlWriter, object? o, XmlSerializerNamespaces? namespaces, string? encodingStyle, string? id)
         {
             XmlMapping mapping = GetMapping();
@@ -411,6 +428,7 @@ namespace System.Xml.Serialization
         }
 
         [RequiresUnreferencedCode("calls GenerateXmlTypeMapping")]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         private XmlMapping GetMapping()
         {
             if (_mapping == null || !_mapping.GenerateSerializer)
@@ -422,6 +440,7 @@ namespace System.Xml.Serialization
         }
 
         [RequiresUnreferencedCode(TrimDeserializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public object? Deserialize(Stream stream)
         {
             XmlReader xmlReader = XmlReader.Create(stream, new XmlReaderSettings() { IgnoreWhitespace = true });
@@ -429,6 +448,7 @@ namespace System.Xml.Serialization
         }
 
         [RequiresUnreferencedCode(TrimDeserializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public object? Deserialize(TextReader textReader)
         {
             XmlTextReader xmlReader = new XmlTextReader(textReader);
@@ -439,29 +459,35 @@ namespace System.Xml.Serialization
         }
 
         [RequiresUnreferencedCode(TrimDeserializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public object? Deserialize(XmlReader xmlReader)
         {
             return Deserialize(xmlReader, null);
         }
 
         [RequiresUnreferencedCode(TrimDeserializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public object? Deserialize(XmlReader xmlReader, XmlDeserializationEvents events)
         {
             return Deserialize(xmlReader, null, events);
         }
 
         [RequiresUnreferencedCode(TrimDeserializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public object? Deserialize(XmlReader xmlReader, string? encodingStyle)
         {
             return Deserialize(xmlReader, encodingStyle, _events);
         }
 
         [RequiresUnreferencedCode(TrimDeserializationWarning)]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         public object? Deserialize(XmlReader xmlReader, string? encodingStyle, XmlDeserializationEvents events)
         {
             events.sender = this;
             try
             {
+                AdvancePastTopLevelEndElementIfNeeded(xmlReader);
+
                 if (_primitiveType != null)
                 {
                     if (encodingStyle != null && encodingStyle.Length > 0)
@@ -477,15 +503,8 @@ namespace System.Xml.Serialization
                 else if (_tempAssembly == null || _typedSerializer)
                 {
                     XmlSerializationReader reader = CreateReader();
-                    reader.Init(xmlReader, events, encodingStyle, _tempAssembly);
-                    try
-                    {
-                        return Deserialize(reader);
-                    }
-                    finally
-                    {
-                        reader.Dispose();
-                    }
+                    reader.Init(xmlReader, events, encodingStyle);
+                    return Deserialize(reader);
                 }
                 else
                 {
@@ -497,9 +516,8 @@ namespace System.Xml.Serialization
                 if (e is TargetInvocationException)
                     e = e.InnerException;
 
-                if (xmlReader is IXmlLineInfo)
+                if (xmlReader is IXmlLineInfo lineInfo)
                 {
-                    IXmlLineInfo lineInfo = (IXmlLineInfo)xmlReader;
                     throw new InvalidOperationException(SR.Format(SR.XmlSerializeErrorDetails, lineInfo.LineNumber.ToString(CultureInfo.InvariantCulture), lineInfo.LinePosition.ToString(CultureInfo.InvariantCulture)), e);
                 }
                 else
@@ -510,6 +528,7 @@ namespace System.Xml.Serialization
         }
 
         [RequiresUnreferencedCode("calls GetMapping")]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         private object? DeserializeUsingReflection(XmlReader xmlReader, string? encodingStyle, XmlDeserializationEvents events)
         {
             XmlMapping mapping = GetMapping();
@@ -525,10 +544,20 @@ namespace System.Xml.Serialization
 
         public virtual bool CanDeserialize(XmlReader xmlReader)
         {
+            AdvancePastTopLevelEndElementIfNeeded(xmlReader);
+
             if (_primitiveType != null)
             {
                 TypeDesc typeDesc = (TypeDesc)TypeScope.PrimtiveTypes[_primitiveType]!;
                 return xmlReader.IsStartElement(typeDesc.DataType!.Name!, string.Empty);
+            }
+            else if (ShouldUseReflectionBasedSerialization(_mapping) || _isReflectionBasedSerializer)
+            {
+                // If we should use reflection, we will try to do reflection-based deserialization, without fallback.
+                // Don't check xmlReader.IsStartElement to avoid having to duplicate SOAP deserialization logic here.
+                // It is better to return an incorrect 'true', which will throw during Deserialize than to return an
+                // incorrect 'false', and the caller won't even try to Deserialize when it would succeed.
+                return true;
             }
             else if (_tempAssembly != null)
             {
@@ -541,13 +570,15 @@ namespace System.Xml.Serialization
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
-        public static XmlSerializer[] FromMappings(XmlMapping[]? mappings)
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
+        public static XmlSerializer?[] FromMappings(XmlMapping[]? mappings)
         {
             return FromMappings(mappings, (Type?)null);
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
-        public static XmlSerializer[] FromMappings(XmlMapping[]? mappings, Type? type)
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
+        public static XmlSerializer?[] FromMappings(XmlMapping[]? mappings, Type? type)
         {
             if (mappings == null || mappings.Length == 0) return Array.Empty<XmlSerializer>();
             bool anySoapMapping = false;
@@ -567,7 +598,7 @@ namespace System.Xml.Serialization
 
             XmlSerializerImplementation? contract = null;
             Assembly? assembly = type == null ? null : TempAssembly.LoadGeneratedAssembly(type, null, out contract);
-            TempAssembly? tempAssembly = null;
+            TempAssembly? tempAssembly;
             if (assembly == null)
             {
                 if (Mode == SerializationMode.PreGenOnly)
@@ -607,9 +638,13 @@ namespace System.Xml.Serialization
             }
             else
             {
-                XmlSerializer[] serializers = new XmlSerializer[mappings.Length];
+                XmlSerializer?[] serializers = new XmlSerializer?[mappings.Length];
                 for (int i = 0; i < serializers.Length; i++)
-                    serializers[i] = (XmlSerializer)contract!.TypedSerializers[mappings[i].Key!]!;
+                {
+                    serializers[i] = contract!.TypedSerializers[mappings[i].Key!] as XmlSerializer;
+                    if (serializers[i] != null)
+                        TempAssembly.VerifyLoadContext(serializers[i]!._rootType, type!.Assembly);
+                }
                 return serializers;
             }
         }
@@ -636,11 +671,8 @@ namespace System.Xml.Serialization
             if (types == null || types.Length == 0)
                 return false;
 
-            if (mappings == null)
-                throw new ArgumentNullException(nameof(mappings));
-
-            if (stream == null)
-                throw new ArgumentNullException(nameof(stream));
+            ArgumentNullException.ThrowIfNull(mappings);
+            ArgumentNullException.ThrowIfNull(stream);
 
             if (XmlMapping.IsShallow(mappings))
             {
@@ -673,19 +705,14 @@ namespace System.Xml.Serialization
         }
 
         [RequiresUnreferencedCode("calls Contract")]
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
         private static XmlSerializer[] GetSerializersFromCache(XmlMapping[] mappings, Type type)
         {
             XmlSerializer?[] serializers = new XmlSerializer?[mappings.Length];
-
             Dictionary<XmlSerializerMappingKey, XmlSerializer>? typedMappingTable = null;
-            lock (s_xmlSerializerTable)
-            {
-                if (!s_xmlSerializerTable.TryGetValue(type, out typedMappingTable))
-                {
-                    typedMappingTable = new Dictionary<XmlSerializerMappingKey, XmlSerializer>();
-                    s_xmlSerializerTable[type] = typedMappingTable;
-                }
-            }
+            AssemblyLoadContext? alc = AssemblyLoadContext.GetLoadContext(type.Assembly);
+
+            typedMappingTable = s_xmlSerializerTable.GetOrCreateValue(type, _ => new Dictionary<XmlSerializerMappingKey, XmlSerializer>());
 
             lock (typedMappingTable)
             {
@@ -726,7 +753,8 @@ namespace System.Xml.Serialization
         }
 
         [RequiresUnreferencedCode(TrimSerializationWarning)]
-        public static XmlSerializer[] FromTypes(Type[]? types)
+        [RequiresDynamicCode(XmlSerializer.AotSerializationWarning)]
+        public static XmlSerializer?[] FromTypes(Type[]? types)
         {
             if (types == null)
                 return Array.Empty<XmlSerializer>();
@@ -747,10 +775,8 @@ namespace System.Xml.Serialization
 
         public static string GetXmlSerializerAssemblyName(Type type, string? defaultNamespace)
         {
-            if (type == null)
-            {
-                throw new ArgumentNullException(nameof(type));
-            }
+            ArgumentNullException.ThrowIfNull(type);
+
             return Compiler.GetTempAssemblyName(type.Assembly.GetName(), defaultNamespace);
         }
 
@@ -817,6 +843,16 @@ namespace System.Xml.Serialization
             _typedSerializer = true;
         }
 
+        private static void AdvancePastTopLevelEndElementIfNeeded(XmlReader xmlReader)
+        {
+            if (LocalAppContextSwitches.UseXmlSerializerReadEndElementWorkaround &&
+                xmlReader.NodeType == XmlNodeType.EndElement &&
+                xmlReader.Depth == 0)
+            {
+                xmlReader.Read();
+            }
+        }
+
         private static XmlTypeMapping? GetKnownMapping(Type type, string? ns)
         {
             if (ns != null && ns != string.Empty)
@@ -834,7 +870,7 @@ namespace System.Xml.Serialization
         private void SerializePrimitive(XmlWriter xmlWriter, object? o, XmlSerializerNamespaces? namespaces)
         {
             XmlSerializationPrimitiveWriter writer = new XmlSerializationPrimitiveWriter();
-            writer.Init(xmlWriter, namespaces, null, null, null);
+            writer.Init(xmlWriter, namespaces, null, null);
             switch (Type.GetTypeCode(_primitiveType))
             {
                 case TypeCode.String:
@@ -904,6 +940,14 @@ namespace System.Xml.Serialization
                     {
                         writer.Write_dateTimeOffset(o);
                     }
+                    else if (_primitiveType == typeof(DateOnly))
+                    {
+                        writer.Write_dateOnly(o);
+                    }
+                    else if (_primitiveType == typeof(TimeOnly))
+                    {
+                        writer.Write_timeOnly(o);
+                    }
                     else
                     {
                         throw new InvalidOperationException(SR.Format(SR.XmlUnxpectedType, _primitiveType!.FullName));
@@ -915,7 +959,7 @@ namespace System.Xml.Serialization
         private object? DeserializePrimitive(XmlReader xmlReader, XmlDeserializationEvents events)
         {
             XmlSerializationPrimitiveReader reader = new XmlSerializationPrimitiveReader();
-            reader.Init(xmlReader, events, null, null);
+            reader.Init(xmlReader, events, null);
             object? o;
             switch (Type.GetTypeCode(_primitiveType))
             {
@@ -985,6 +1029,14 @@ namespace System.Xml.Serialization
                     else if (_primitiveType == typeof(DateTimeOffset))
                     {
                         o = reader.Read_dateTimeOffset();
+                    }
+                    else if (_primitiveType == typeof(DateOnly))
+                    {
+                        o = reader.Read_dateOnly();
+                    }
+                    else if (_primitiveType == typeof(TimeOnly))
+                    {
+                        o = reader.Read_timeOnly();
                     }
                     else
                     {

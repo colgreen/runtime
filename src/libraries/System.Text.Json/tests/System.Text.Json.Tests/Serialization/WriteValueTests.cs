@@ -3,71 +3,70 @@
 
 using System.IO;
 using System.Text.Encodings.Web;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace System.Text.Json.Serialization.Tests
 {
     public static partial class WriteValueTests
     {
-        public static bool IsX64 { get; } = IntPtr.Size >= 8;
-
         [Fact]
         public static void NullWriterThrows()
         {
             ArgumentNullException ex;
 
             ex = Assert.Throws<ArgumentNullException>(() => JsonSerializer.Serialize(writer: null, 1));
-            Assert.Contains("writer", ex.ToString());
+            Assert.Contains("writer", ex.Message);
 
             ex = Assert.Throws<ArgumentNullException>(() => JsonSerializer.Serialize(writer: null, 1, typeof(int)));
-            Assert.Contains("writer", ex.ToString());
+            Assert.Contains("writer", ex.Message);
         }
 
         [Fact]
-        public async static void NullInputTypeThrows()
+        public async static Task NullInputTypeThrows()
         {
             ArgumentException ex;
             Utf8JsonWriter writer = new Utf8JsonWriter(new MemoryStream());
 
             ex = Assert.Throws<ArgumentNullException>(() => JsonSerializer.Serialize(writer: writer, value: null, inputType: null));
-            Assert.Contains("inputType", ex.ToString());
+            Assert.Contains("inputType", ex.Message);
 
             ex = Assert.Throws<ArgumentNullException>(() => JsonSerializer.Serialize(writer, value: null, inputType: null));
-            Assert.Contains("inputType", ex.ToString());
+            Assert.Contains("inputType", ex.Message);
 
             ex = Assert.Throws<ArgumentNullException>(() => JsonSerializer.Serialize(1, inputType: null));
-            Assert.Contains("inputType", ex.ToString());
+            Assert.Contains("inputType", ex.Message);
 
             ex = Assert.Throws<ArgumentNullException>(() => JsonSerializer.SerializeToUtf8Bytes(null, inputType: null));
-            Assert.Contains("inputType", ex.ToString());
+            Assert.Contains("inputType", ex.Message);
 
             ex = await Assert.ThrowsAsync<ArgumentNullException>(async () => await JsonSerializer.SerializeAsync(new MemoryStream(), null, inputType: null));
-            Assert.Contains("inputType", ex.ToString());
+            Assert.Contains("inputType", ex.Message);
         }
 
         [Fact]
-        public async static void NullValueWithValueTypeThrows()
+        public async static Task NullValueWithValueTypeThrows()
         {
             JsonException ex;
 
             Utf8JsonWriter writer = new Utf8JsonWriter(new MemoryStream());
             ex = Assert.Throws<JsonException>(() => JsonSerializer.Serialize(writer: writer, value: null, inputType: typeof(int)));
-            Assert.Contains(typeof(int).ToString(), ex.ToString());
+            Assert.Contains(typeof(int).ToString(), ex.Message);
 
             ex = Assert.Throws<JsonException>(() => JsonSerializer.Serialize(value: null, inputType: typeof(int)));
-            Assert.Contains(typeof(int).ToString(), ex.ToString());
+            Assert.Contains(typeof(int).ToString(), ex.Message);
 
             ex = Assert.Throws<JsonException>(() => JsonSerializer.SerializeToUtf8Bytes(value: null, inputType: typeof(int)));
-            Assert.Contains(typeof(int).ToString(), ex.ToString());
+            Assert.Contains(typeof(int).ToString(), ex.Message);
 
             ex = await Assert.ThrowsAsync<JsonException>(async () => await JsonSerializer.SerializeAsync(new MemoryStream(), value: null, inputType: typeof(int)));
-            Assert.Contains(typeof(int).ToString(), ex.ToString());
+            Assert.Contains(typeof(int).ToString(), ex.Message);
         }
 
         [Fact]
-        public async static void NullValueWithNullableSuccess()
+        public async static Task NullValueWithNullableSuccess()
         {
-            byte[] nullUtf8Literal = Encoding.UTF8.GetBytes("null");
+            byte[] nullUtf8Literal = "null"u8.ToArray();
 
             var stream = new MemoryStream();
             Utf8JsonWriter writer = new Utf8JsonWriter(stream);
@@ -281,12 +280,14 @@ namespace System.Text.Json.Serialization.Tests
         {
             string json = "{\"type\":\"array\",\"array\":[1]}";
             string jsonFormatted =
-@"{
-  ""type"": ""array"",
-  ""array"": [
-    1
-  ]
-}";
+"""
+    {
+      "type": "array",
+      "array": [
+        1
+      ]
+    }
+    """;
             string expectedInner = "{\"array\":[1]}";
 
             var tempOptions = new JsonSerializerOptions();
@@ -385,13 +386,79 @@ namespace System.Text.Json.Serialization.Tests
         //       succeed even if there is not enough memory but then the test may get killed by the OOM killer at the 
         //       time the memory is accessed which triggers the full memory allocation. 
         [PlatformSpecific(TestPlatforms.Windows | TestPlatforms.OSX)]
-        [ConditionalFact(nameof(IsX64))]
+        [ConditionalFact(typeof(Environment), nameof(Environment.Is64BitProcess))]
         [OuterLoop]
         public static void SerializeExceedMaximumBufferSize()
         {
             CustomClassToExceedMaxBufferSize temp = new CustomClassToExceedMaxBufferSize();
 
             Assert.Throws<OutOfMemoryException>(() => JsonSerializer.Serialize(temp, typeof(CustomClassToExceedMaxBufferSize)));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(10)]
+        [InlineData(500)]
+        public static void MaxDepthFlowsToConverter(int maxDepth)
+        {
+            var converter = new InstrumentedConverter();
+            var options = new JsonSerializerOptions { Converters = { converter }, MaxDepth = maxDepth };
+            int effectiveMaxDepth = maxDepth == 0 ? 64 : maxDepth;
+
+            JsonSerializer.Serialize(value: 42, options);
+
+            Assert.Equal(effectiveMaxDepth, converter.WriterOptions.MaxDepth);
+        }
+
+        private class InstrumentedConverter : JsonConverter<int>
+        {
+            public JsonWriterOptions WriterOptions { get; private set; }
+
+            public override int Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => throw new NotImplementedException();
+            public override void Write(Utf8JsonWriter writer, int value, JsonSerializerOptions options)
+            {
+                WriterOptions = writer.Options;
+                writer.WriteNumberValue(value);
+            }
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(10)]
+        [InlineData(100)]
+        public static void CustomMaxDepth_DepthWithinLimit_Succeeds(int maxDepth)
+        {
+            var options = new JsonSerializerOptions { MaxDepth = maxDepth };
+            int effectiveMaxDepth = maxDepth == 0 ? 64 : maxDepth;
+
+            Peano? value = Peano.CreateFromNumber(effectiveMaxDepth);
+            JsonSerializer.Serialize(value, options);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(10)]
+        [InlineData(100)]
+        public static void CustomMaxDepth_DepthExceedsLimit_Fails(int maxDepth)
+        {
+            var options = new JsonSerializerOptions { MaxDepth = maxDepth };
+            int effectiveMaxDepth = maxDepth == 0 ? 64 : maxDepth;
+
+            Peano value = Peano.CreateFromNumber(effectiveMaxDepth + 1);
+            JsonException exn = Assert.Throws<JsonException>(() => JsonSerializer.Serialize(value, options));
+            Assert.Contains("A possible object cycle was detected", exn.Message);
+        }
+
+        public class Peano
+        {
+            public Peano? Successor { get; init; }
+
+            public static Peano? CreateFromNumber(int value)
+            {
+                return value == 0 ? null : new Peano { Successor = CreateFromNumber(value - 1) };
+            }
         }
     }
 }

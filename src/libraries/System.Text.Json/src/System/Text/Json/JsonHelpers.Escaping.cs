@@ -45,7 +45,7 @@ namespace System.Text.Json
 
             byte[] escapedString = escapedValue.Slice(0, written).ToArray();
 
-            if (valueArray != null)
+            if (valueArray is not null)
             {
                 ArrayPool<byte>.Shared.Return(valueArray);
             }
@@ -73,7 +73,7 @@ namespace System.Text.Json
 
             byte[] propertySection = GetPropertyNameSection(escapedValue.Slice(0, written));
 
-            if (valueArray != null)
+            if (valueArray is not null)
             {
                 ArrayPool<byte>.Shared.Return(valueArray);
             }
@@ -89,7 +89,7 @@ namespace System.Text.Json
             propertySection[0] = JsonConstants.Quote;
             utf8Value.CopyTo(propertySection.AsSpan(1, length));
             propertySection[++length] = JsonConstants.Quote;
-            propertySection[++length] = JsonConstants.KeyValueSeperator;
+            propertySection[++length] = JsonConstants.KeyValueSeparator;
 
             return propertySection;
         }

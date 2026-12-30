@@ -2,18 +2,17 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
-using System.Runtime.Caching.Configuration;
-using System.Runtime.Caching.Resources;
 using System.Collections;
 using System.Collections.Generic;
-using System.Collections.Specialized;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Configuration;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.Caching.Configuration;
+using System.Runtime.Caching.Resources;
 using System.Security;
 using System.Threading;
-using System.Diagnostics;
-using System.Runtime.Versioning;
 
 namespace System.Runtime.Caching
 {
@@ -27,23 +26,21 @@ namespace System.Runtime.Caching
                                                               | DefaultCacheCapabilities.CacheEntryRemovedCallback;
         private static readonly TimeSpan s_oneYear = new TimeSpan(365, 0, 0, 0);
         private static readonly object s_initLock = new object();
-        private static MemoryCache s_defaultCache;
+        private static MemoryCache? s_defaultCache;
         private static readonly CacheEntryRemovedCallback s_sentinelRemovedCallback = new CacheEntryRemovedCallback(SentinelEntry.OnCacheEntryRemovedCallback);
         private GCHandleRef<MemoryCacheStore>[] _storeRefs;
         private int _storeCount;
         private int _disposed;
         private MemoryCacheStatistics _stats;
         private readonly string _name;
-        private Counters _perfCounters;
+        private Counters? _perfCounters;
         private readonly bool _configLess;
         private bool _useMemoryCacheManager = true;
-        private EventHandler _onAppDomainUnload;
-        private UnhandledExceptionEventHandler _onUnhandledException;
-#if NET5_0_OR_GREATER
-        [UnsupportedOSPlatformGuard("browser")]
-        private static bool _countersSupported => !OperatingSystem.IsBrowser();
+        private bool _throwOnDisposed;
+#if NET
+        private static bool CountersSupported => !OperatingSystem.IsBrowser() && !OperatingSystem.IsWasi();
 #else
-        private static bool _countersSupported => true;
+        private static bool CountersSupported => true;
 #endif
 
         private bool IsDisposed { get { return (_disposed == 1); } }
@@ -52,10 +49,10 @@ namespace System.Runtime.Caching
         private sealed class SentinelEntry
         {
             private readonly string _key;
-            private readonly ChangeMonitor _expensiveObjectDependency;
+            private readonly ChangeMonitor? _expensiveObjectDependency;
             private readonly CacheEntryUpdateCallback _updateCallback;
 
-            internal SentinelEntry(string key, ChangeMonitor expensiveObjectDependency, CacheEntryUpdateCallback callback)
+            internal SentinelEntry(string key, ChangeMonitor? expensiveObjectDependency, CacheEntryUpdateCallback callback)
             {
                 _key = key;
                 _expensiveObjectDependency = expensiveObjectDependency;
@@ -67,7 +64,7 @@ namespace System.Runtime.Caching
                 get { return _key; }
             }
 
-            internal ChangeMonitor ExpensiveObjectDependency
+            internal ChangeMonitor? ExpensiveObjectDependency
             {
                 get { return _expensiveObjectDependency; }
             }
@@ -77,7 +74,7 @@ namespace System.Runtime.Caching
                 get { return _updateCallback; }
             }
 
-            private static bool IsPolicyValid(CacheItemPolicy policy)
+            private static bool IsPolicyValid([NotNullWhen(true)] CacheItemPolicy? policy)
             {
                 if (policy == null)
                 {
@@ -104,14 +101,11 @@ namespace System.Runtime.Caching
                     return true;
                 }
                 // if the monitors have changed we need to dispose them
-                if (hasChanged)
+                if (hasChanged && changeMonitors != null)
                 {
                     foreach (ChangeMonitor monitor in changeMonitors)
                     {
-                        if (monitor != null)
-                        {
-                            monitor.Dispose();
-                        }
+                        monitor?.Dispose();
                     }
                 }
                 return false;
@@ -119,53 +113,46 @@ namespace System.Runtime.Caching
 
             internal static void OnCacheEntryRemovedCallback(CacheEntryRemovedArguments arguments)
             {
-                MemoryCache cache = arguments.Source as MemoryCache;
-                SentinelEntry entry = arguments.CacheItem.Value as SentinelEntry;
-                CacheEntryRemovedReason reason = arguments.RemovedReason;
-                switch (reason)
+                if (arguments.Source is MemoryCache cache && arguments.CacheItem.Value is SentinelEntry entry)
                 {
-                    case CacheEntryRemovedReason.Expired:
-                        break;
-                    case CacheEntryRemovedReason.ChangeMonitorChanged:
-                        if (entry.ExpensiveObjectDependency.HasChanged)
-                        {
-                            // If the expensiveObject has been removed explicitly by Cache.Remove,
-                            // return from the SentinelEntry removed callback
-                            // thus effectively removing the SentinelEntry from the cache.
-                            return;
-                        }
-                        break;
-                    case CacheEntryRemovedReason.Evicted:
-                        Debug.Fail("Reason should never be CacheEntryRemovedReason.Evicted since the entry was inserted as NotRemovable.");
-                        return;
-                    default:
-                        // do nothing if reason is Removed or CacheSpecificEviction
-                        return;
-                }
-
-                // invoke update callback
-                try
-                {
-                    CacheEntryUpdateArguments args = new CacheEntryUpdateArguments(cache, reason, entry.Key, null);
-                    entry.CacheEntryUpdateCallback(args);
-                    object expensiveObject = (args.UpdatedCacheItem != null) ? args.UpdatedCacheItem.Value : null;
-                    CacheItemPolicy policy = args.UpdatedCacheItemPolicy;
-                    // Only update the "expensive" object if the user returns a new object,
-                    // a policy with update callback, and the change monitors haven't changed.  (Inserting
-                    // with change monitors that have already changed will cause recursion.)
-                    if (expensiveObject != null && IsPolicyValid(policy))
+                    CacheEntryRemovedReason reason = arguments.RemovedReason;
+                    switch (reason)
                     {
-                        cache.Set(entry.Key, expensiveObject, policy);
+                        case CacheEntryRemovedReason.Expired:
+                            break;
+                        case CacheEntryRemovedReason.ChangeMonitorChanged:
+                            if (entry.ExpensiveObjectDependency?.HasChanged == true)
+                            {
+                                return;
+                            }
+                            break;
+                        case CacheEntryRemovedReason.Evicted:
+                            Debug.Fail("Reason should never be CacheEntryRemovedReason.Evicted since the entry was inserted as NotRemovable.");
+                            return;
+                        default:
+                            return;
                     }
-                    else
+
+                    // invoke update callback
+                    try
+                    {
+                        CacheEntryUpdateArguments args = new CacheEntryUpdateArguments(cache, reason, entry.Key, null);
+                        entry.CacheEntryUpdateCallback(args);
+                        object? expensiveObject = args.UpdatedCacheItem?.Value;
+                        CacheItemPolicy? policy = args.UpdatedCacheItemPolicy;
+                        if (expensiveObject != null && IsPolicyValid(policy))
+                        {
+                            cache.Set(entry.Key, expensiveObject, policy);
+                        }
+                        else
+                        {
+                            cache.Remove(entry.Key);
+                        }
+                    }
+                    catch
                     {
                         cache.Remove(entry.Key);
                     }
-                }
-                catch
-                {
-                    cache.Remove(entry.Key);
-                    // Review: What should we do with this exception?
                 }
             }
         }
@@ -196,14 +183,15 @@ namespace System.Runtime.Caching
             }
         }
 
-        private void InitDisposableMembers(NameValueCollection config)
+        [MemberNotNull(nameof(_stats))]
+        private void InitDisposableMembers(NameValueCollection? config)
         {
             bool dispose = true;
             try
             {
                 try
                 {
-                    if (_countersSupported)
+                    if (CountersSupported)
                     {
                         _perfCounters = new Counters(_name);
                     }
@@ -217,13 +205,6 @@ namespace System.Runtime.Caching
                     _storeRefs[i] = new GCHandleRef<MemoryCacheStore>(new MemoryCacheStore(this, _perfCounters));
                 }
                 _stats = new MemoryCacheStatistics(this, config);
-                AppDomain appDomain = Thread.GetDomain();
-                EventHandler onAppDomainUnload = new EventHandler(OnAppDomainUnload);
-                appDomain.DomainUnload += onAppDomainUnload;
-                _onAppDomainUnload = onAppDomainUnload;
-                UnhandledExceptionEventHandler onUnhandledException = new UnhandledExceptionEventHandler(OnUnhandledException);
-                appDomain.UnhandledException += onUnhandledException;
-                _onUnhandledException = onUnhandledException;
                 dispose = false;
             }
             finally
@@ -235,22 +216,7 @@ namespace System.Runtime.Caching
             }
         }
 
-        private void OnAppDomainUnload(object unusedObject, EventArgs unusedEventArgs)
-        {
-            Dispose();
-        }
-
-        private void OnUnhandledException(object sender, UnhandledExceptionEventArgs eventArgs)
-        {
-            // if the CLR is terminating, dispose the cache.
-            // This will dispose the perf counters
-            if (eventArgs.IsTerminating)
-            {
-                Dispose();
-            }
-        }
-
-        private void ValidatePolicy(CacheItemPolicy policy)
+        private static void ValidatePolicy(CacheItemPolicy policy)
         {
             if (policy.AbsoluteExpiration != ObjectCache.InfiniteAbsoluteExpiration
                 && policy.SlidingExpiration != ObjectCache.NoSlidingExpiration)
@@ -292,10 +258,7 @@ namespace System.Runtime.Caching
                 {
                     lock (s_initLock)
                     {
-                        if (s_defaultCache == null)
-                        {
-                            s_defaultCache = new MemoryCache();
-                        }
+                        s_defaultCache ??= new MemoryCache();
                     }
                 }
                 return s_defaultCache;
@@ -347,12 +310,10 @@ namespace System.Runtime.Caching
             Init(null);
         }
 
-        public MemoryCache(string name, NameValueCollection config = null)
+        public MemoryCache(string name, NameValueCollection? config = null)
         {
-            if (name == null)
-            {
-                throw new ArgumentNullException(nameof(name));
-            }
+            ArgumentNullException.ThrowIfNull(name);
+
             if (name.Length == 0)
             {
                 throw new ArgumentException(SR.Empty_string_invalid, nameof(name));
@@ -367,12 +328,10 @@ namespace System.Runtime.Caching
 
         // ignoreConfigSection is used when redirecting ASP.NET cache into the MemoryCache.  This avoids infinite recursion
         // due to the fact that the (ASP.NET) config system uses the cache, and the cache uses the config system.
-        public MemoryCache(string name, NameValueCollection config, bool ignoreConfigSection)
+        public MemoryCache(string name, NameValueCollection? config, bool ignoreConfigSection)
         {
-            if (name == null)
-            {
-                throw new ArgumentNullException(nameof(name));
-            }
+            ArgumentNullException.ThrowIfNull(name);
+
             if (name.Length == 0)
             {
                 throw new ArgumentException(SR.Empty_string_invalid, nameof(name));
@@ -386,28 +345,29 @@ namespace System.Runtime.Caching
             Init(config);
         }
 
-        private void Init(NameValueCollection config)
+        [MemberNotNull(nameof(_storeRefs))]
+        [MemberNotNull(nameof(_stats))]
+        private void Init(NameValueCollection? config)
         {
             _storeCount = Environment.ProcessorCount;
             _storeRefs = new GCHandleRef<MemoryCacheStore>[_storeCount];
             if (config != null)
             {
                 _useMemoryCacheManager = ConfigUtil.GetBooleanValue(config, ConfigUtil.UseMemoryCacheManager, true);
+                _throwOnDisposed = ConfigUtil.GetBooleanValue(config, ConfigUtil.ThrowOnDisposed, false);
             }
             InitDisposableMembers(config);
         }
 
-        private object AddOrGetExistingInternal(string key, object value, CacheItemPolicy policy)
+        private object? AddOrGetExistingInternal(string key, object value, CacheItemPolicy? policy)
         {
-            if (key == null)
-            {
-                throw new ArgumentNullException(nameof(key));
-            }
+            ArgumentNullException.ThrowIfNull(key);
+
             DateTimeOffset absExp = ObjectCache.InfiniteAbsoluteExpiration;
             TimeSpan slidingExp = ObjectCache.NoSlidingExpiration;
             CacheItemPriority priority = CacheItemPriority.Default;
-            Collection<ChangeMonitor> changeMonitors = null;
-            CacheEntryRemovedCallback removedCallback = null;
+            Collection<ChangeMonitor>? changeMonitors = null;
+            CacheEntryRemovedCallback? removedCallback = null;
             if (policy != null)
             {
                 ValidatePolicy(policy);
@@ -427,30 +387,27 @@ namespace System.Runtime.Caching
                 {
                     foreach (ChangeMonitor monitor in changeMonitors)
                     {
-                        if (monitor != null)
-                        {
-                            monitor.Dispose();
-                        }
+                        monitor?.Dispose();
                     }
                 }
+
+                IsDisposedOrThrow();
+
                 return null;
             }
             MemoryCacheKey cacheKey = new MemoryCacheKey(key);
             MemoryCacheStore store = GetStore(cacheKey);
-            MemoryCacheEntry entry = store.AddOrGetExisting(cacheKey, new MemoryCacheEntry(key, value, absExp, slidingExp, priority, changeMonitors, removedCallback, this));
-            return (entry != null) ? entry.Value : null;
+            MemoryCacheEntry? entry = store.AddOrGetExisting(cacheKey, new MemoryCacheEntry(key, value, absExp, slidingExp, priority, changeMonitors, removedCallback, this));
+            return entry?.Value;
         }
 
-        public override CacheEntryChangeMonitor CreateCacheEntryChangeMonitor(IEnumerable<string> keys, string regionName = null)
+        public override CacheEntryChangeMonitor CreateCacheEntryChangeMonitor(IEnumerable<string> keys, string? regionName = null)
         {
             if (regionName != null)
             {
                 throw new NotSupportedException(SR.RegionName_not_supported);
             }
-            if (keys == null)
-            {
-                throw new ArgumentNullException(nameof(keys));
-            }
+            ArgumentNullException.ThrowIfNull(keys);
             List<string> keysClone = new List<string>(keys);
             if (keysClone.Count == 0)
             {
@@ -472,26 +429,18 @@ namespace System.Runtime.Caching
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
-                // unhook domain events
-                DisposeSafeCritical();
                 // stats must be disposed prior to disposing the stores.
-                if (_stats != null)
-                {
-                    _stats.Dispose();
-                }
+                _stats?.Dispose();
                 if (_storeRefs != null)
                 {
                     foreach (var storeRef in _storeRefs)
                     {
-                        if (storeRef != null)
-                        {
-                            storeRef.Dispose();
-                        }
+                        storeRef?.Dispose();
                     }
                 }
                 if (_perfCounters != null)
                 {
-                    if (_countersSupported)
+                    if (CountersSupported)
                     {
                         _perfCounters.Dispose();
                     }
@@ -500,36 +449,20 @@ namespace System.Runtime.Caching
             }
         }
 
-        private void DisposeSafeCritical()
-        {
-            AppDomain appDomain = Thread.GetDomain();
-            if (_onAppDomainUnload != null)
-            {
-                appDomain.DomainUnload -= _onAppDomainUnload;
-            }
-            if (_onUnhandledException != null)
-            {
-                appDomain.UnhandledException -= _onUnhandledException;
-            }
-        }
-
-        private object GetInternal(string key, string regionName)
+        private object? GetInternal(string key, string? regionName)
         {
             if (regionName != null)
             {
                 throw new NotSupportedException(SR.RegionName_not_supported);
             }
-            if (key == null)
-            {
-                throw new ArgumentNullException(nameof(key));
-            }
-            MemoryCacheEntry entry = GetEntry(key);
-            return (entry != null) ? entry.Value : null;
+            ArgumentNullException.ThrowIfNull(key);
+            MemoryCacheEntry? entry = GetEntry(key);
+            return entry?.Value;
         }
 
-        internal MemoryCacheEntry GetEntry(string key)
+        internal MemoryCacheEntry? GetEntry(string key)
         {
-            if (IsDisposed)
+            if (IsDisposedOrThrow())
             {
                 return null;
             }
@@ -541,7 +474,8 @@ namespace System.Runtime.Caching
         IEnumerator IEnumerable.GetEnumerator()
         {
             Hashtable h = new Hashtable();
-            if (!IsDisposed)
+
+            if (!IsDisposedOrThrow())
             {
                 foreach (var storeRef in _storeRefs)
                 {
@@ -554,7 +488,8 @@ namespace System.Runtime.Caching
         protected override IEnumerator<KeyValuePair<string, object>> GetEnumerator()
         {
             Dictionary<string, object> h = new Dictionary<string, object>();
-            if (!IsDisposed)
+
+            if (!IsDisposedOrThrow())
             {
                 foreach (var storeRef in _storeRefs)
                 {
@@ -564,7 +499,7 @@ namespace System.Runtime.Caching
             return h.GetEnumerator();
         }
 
-        internal MemoryCacheEntry RemoveEntry(string key, MemoryCacheEntry entry, CacheEntryRemovedReason reason)
+        internal MemoryCacheEntry? RemoveEntry(string key, MemoryCacheEntry? entry, CacheEntryRemovedReason reason)
         {
             MemoryCacheKey cacheKey = new MemoryCacheKey(key);
             MemoryCacheStore store = GetStore(cacheKey);
@@ -573,12 +508,13 @@ namespace System.Runtime.Caching
 
         public long Trim(int percent)
         {
+            long trimmed = 0;
             if (percent > 100)
             {
                 percent = 100;
             }
-            long trimmed = 0;
-            if (_disposed == 0)
+
+            if (!IsDisposedOrThrow())
             {
                 foreach (var storeRef in _storeRefs)
                 {
@@ -589,7 +525,8 @@ namespace System.Runtime.Caching
         }
 
         //Default indexer property
-        public override object this[string key]
+        [DisallowNull]
+        public override object? this[string key]
         {
             get
             {
@@ -602,18 +539,18 @@ namespace System.Runtime.Caching
         }
 
         //Existence check for a single item
-        public override bool Contains(string key, string regionName = null)
+        public override bool Contains(string key, string? regionName = null)
         {
             return (GetInternal(key, regionName) != null);
         }
 
-        public override bool Add(CacheItem item, CacheItemPolicy policy)
+        public override bool Add(CacheItem item, CacheItemPolicy? policy)
         {
-            CacheItem existingEntry = AddOrGetExisting(item, policy);
+            CacheItem? existingEntry = AddOrGetExisting(item, policy);
             return (existingEntry == null || existingEntry.Value == null);
         }
 
-        public override object AddOrGetExisting(string key, object value, DateTimeOffset absoluteExpiration, string regionName = null)
+        public override object? AddOrGetExisting(string key, object value, DateTimeOffset absoluteExpiration, string? regionName = null)
         {
             if (regionName != null)
             {
@@ -624,16 +561,14 @@ namespace System.Runtime.Caching
             return AddOrGetExistingInternal(key, value, policy);
         }
 
-        public override CacheItem AddOrGetExisting(CacheItem item, CacheItemPolicy policy)
+        public override CacheItem AddOrGetExisting(CacheItem item, CacheItemPolicy? policy)
         {
-            if (item == null)
-            {
-                throw new ArgumentNullException(nameof(item));
-            }
-            return new CacheItem(item.Key, AddOrGetExistingInternal(item.Key, item.Value, policy));
+            ArgumentNullException.ThrowIfNull(item);
+
+            return new CacheItem(item.Key, AddOrGetExistingInternal(item.Key, item.Value!, policy));
         }
 
-        public override object AddOrGetExisting(string key, object value, CacheItemPolicy policy, string regionName = null)
+        public override object? AddOrGetExisting(string key, object value, CacheItemPolicy? policy, string? regionName = null)
         {
             if (regionName != null)
             {
@@ -642,18 +577,18 @@ namespace System.Runtime.Caching
             return AddOrGetExistingInternal(key, value, policy);
         }
 
-        public override object Get(string key, string regionName = null)
+        public override object? Get(string key, string? regionName = null)
         {
             return GetInternal(key, regionName);
         }
 
-        public override CacheItem GetCacheItem(string key, string regionName = null)
+        public override CacheItem? GetCacheItem(string key, string? regionName = null)
         {
-            object value = GetInternal(key, regionName);
+            object? value = GetInternal(key, regionName);
             return (value != null) ? new CacheItem(key, value) : null;
         }
 
-        public override void Set(string key, object value, DateTimeOffset absoluteExpiration, string regionName = null)
+        public override void Set(string key, object value, DateTimeOffset absoluteExpiration, string? regionName = null)
         {
             if (regionName != null)
             {
@@ -664,30 +599,25 @@ namespace System.Runtime.Caching
             Set(key, value, policy);
         }
 
-        public override void Set(CacheItem item, CacheItemPolicy policy)
+        public override void Set(CacheItem item, CacheItemPolicy? policy)
         {
-            if (item == null)
-            {
-                throw new ArgumentNullException(nameof(item));
-            }
-            Set(item.Key, item.Value, policy);
+            ArgumentNullException.ThrowIfNull(item);
+
+            Set(item.Key, item.Value!, policy);
         }
 
-        public override void Set(string key, object value, CacheItemPolicy policy, string regionName = null)
+        public override void Set(string key, object value, CacheItemPolicy? policy, string? regionName = null)
         {
             if (regionName != null)
             {
                 throw new NotSupportedException(SR.RegionName_not_supported);
             }
-            if (key == null)
-            {
-                throw new ArgumentNullException(nameof(key));
-            }
+            ArgumentNullException.ThrowIfNull(key);
             DateTimeOffset absExp = ObjectCache.InfiniteAbsoluteExpiration;
             TimeSpan slidingExp = ObjectCache.NoSlidingExpiration;
             CacheItemPriority priority = CacheItemPriority.Default;
-            Collection<ChangeMonitor> changeMonitors = null;
-            CacheEntryRemovedCallback removedCallback = null;
+            Collection<ChangeMonitor>? changeMonitors = null;
+            CacheEntryRemovedCallback? removedCallback = null;
             if (policy != null)
             {
                 ValidatePolicy(policy);
@@ -708,12 +638,12 @@ namespace System.Runtime.Caching
                 {
                     foreach (ChangeMonitor monitor in changeMonitors)
                     {
-                        if (monitor != null)
-                        {
-                            monitor.Dispose();
-                        }
+                        monitor?.Dispose();
                     }
                 }
+
+                IsDisposedOrThrow();
+
                 return;
             }
             MemoryCacheKey cacheKey = new MemoryCacheKey(key);
@@ -728,32 +658,27 @@ namespace System.Runtime.Caching
                           TimeSpan slidingExpiration,
                           CacheEntryUpdateCallback onUpdateCallback)
         {
-            if (key == null)
-            {
-                throw new ArgumentNullException(nameof(key));
-            }
+            ArgumentNullException.ThrowIfNull(key);
+
             if (changeMonitors == null
                 && absoluteExpiration == ObjectCache.InfiniteAbsoluteExpiration
                 && slidingExpiration == ObjectCache.NoSlidingExpiration)
             {
                 throw new ArgumentException(SR.Invalid_argument_combination);
             }
-            if (onUpdateCallback == null)
-            {
-                throw new ArgumentNullException(nameof(onUpdateCallback));
-            }
+            ArgumentNullException.ThrowIfNull(onUpdateCallback);
             if (IsDisposed)
             {
                 if (changeMonitors != null)
                 {
                     foreach (ChangeMonitor monitor in changeMonitors)
                     {
-                        if (monitor != null)
-                        {
-                            monitor.Dispose();
-                        }
+                        monitor?.Dispose();
                     }
                 }
+
+                IsDisposedOrThrow();
+
                 return;
             }
             // Insert updatable cache entry
@@ -771,12 +696,12 @@ namespace System.Runtime.Caching
 
             // Ensure the sentinel depends on its updatable entry
             string[] cacheKeys = { key };
-            ChangeMonitor expensiveObjectDep = CreateCacheEntryChangeMonitor(cacheKeys);
-            if (changeMonitors == null)
+            ChangeMonitor? expensiveObjectDep = CreateCacheEntryChangeMonitor(cacheKeys);
+            if (expensiveObjectDep != null)
             {
-                changeMonitors = new Collection<ChangeMonitor>();
+                changeMonitors ??= new Collection<ChangeMonitor>();
+                changeMonitors.Add(expensiveObjectDep);
             }
-            changeMonitors.Add(expensiveObjectDep);
 
             // Insert sentinel entry for the updatable cache entry
             MemoryCacheKey sentinelCacheKey = new MemoryCacheKey("OnUpdateSentinel" + key);
@@ -793,37 +718,36 @@ namespace System.Runtime.Caching
             cacheEntry.ConfigureUpdateSentinel(sentinelStore, sentinelCacheEntry);
         }
 
-        public override object Remove(string key, string regionName = null)
+        public override object? Remove(string key, string? regionName = null)
         {
             return Remove(key, CacheEntryRemovedReason.Removed, regionName);
         }
 
-        public object Remove(string key, CacheEntryRemovedReason reason, string regionName = null)
+        public object? Remove(string key, CacheEntryRemovedReason reason, string? regionName = null)
         {
             if (regionName != null)
             {
                 throw new NotSupportedException(SR.RegionName_not_supported);
             }
-            if (key == null)
-            {
-                throw new ArgumentNullException(nameof(key));
-            }
-            if (IsDisposed)
+            ArgumentNullException.ThrowIfNull(key);
+            if (IsDisposedOrThrow())
             {
                 return null;
             }
-            MemoryCacheEntry entry = RemoveEntry(key, null, reason);
-            return (entry != null) ? entry.Value : null;
+            MemoryCacheEntry? entry = RemoveEntry(key, null, reason);
+            return entry?.Value;
         }
 
-        public override long GetCount(string regionName = null)
+        public override long GetCount(string? regionName = null)
         {
             if (regionName != null)
             {
                 throw new NotSupportedException(SR.RegionName_not_supported);
             }
+
             long count = 0;
-            if (!IsDisposed)
+
+            if (!IsDisposedOrThrow())
             {
                 foreach (var storeRef in _storeRefs)
                 {
@@ -833,7 +757,7 @@ namespace System.Runtime.Caching
             return count;
         }
 
-        public long GetLastSize(string regionName = null)
+        public long GetLastSize(string? regionName = null)
         {
             if (regionName != null)
             {
@@ -843,18 +767,17 @@ namespace System.Runtime.Caching
             return _stats.GetLastSize();
         }
 
-        public override IDictionary<string, object> GetValues(IEnumerable<string> keys, string regionName = null)
+        public override IDictionary<string, object>? GetValues(IEnumerable<string> keys, string? regionName = null)
         {
             if (regionName != null)
             {
                 throw new NotSupportedException(SR.RegionName_not_supported);
             }
-            if (keys == null)
-            {
-                throw new ArgumentNullException(nameof(keys));
-            }
-            Dictionary<string, object> values = null;
-            if (!IsDisposed)
+            ArgumentNullException.ThrowIfNull(keys);
+
+            Dictionary<string, object>? values = null;
+
+            if (!IsDisposedOrThrow())
             {
                 foreach (string key in keys)
                 {
@@ -862,13 +785,10 @@ namespace System.Runtime.Caching
                     {
                         throw new ArgumentException(RH.Format(SR.Collection_contains_null_element, nameof(keys)));
                     }
-                    object value = GetInternal(key, null);
+                    object? value = GetInternal(key, null);
                     if (value != null)
                     {
-                        if (values == null)
-                        {
-                            values = new Dictionary<string, object>();
-                        }
+                        values ??= new Dictionary<string, object>();
                         values[key] = value;
                     }
                 }
@@ -881,14 +801,26 @@ namespace System.Runtime.Caching
         // config system.
         internal void UpdateConfig(NameValueCollection config)
         {
-            if (config == null)
-            {
-                throw new ArgumentNullException(nameof(config));
-            }
+            ArgumentNullException.ThrowIfNull(config);
+
             if (!IsDisposed)
             {
                 _stats.UpdateConfig(config);
             }
+        }
+
+        private bool IsDisposedOrThrow()
+        {
+            if (!IsDisposed)
+                return false;
+
+            if (_throwOnDisposed)
+            {
+                string cacheName = $"{this.GetType().FullName}({_name})";
+                throw new ObjectDisposedException(cacheName);
+            }
+
+            return true;
         }
     }
 }

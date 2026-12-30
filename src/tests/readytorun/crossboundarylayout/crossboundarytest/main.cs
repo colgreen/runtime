@@ -2,12 +2,15 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
+using Xunit;
+using TestLibrary;
 
 namespace CrossBoundaryLayout
 {
-    class Program
+    public class Program
     {
-        public static int Main(string[] args)
+        [Fact]
+        public static int TestEntryPoint()
         {
             int failure = ATest.Test();
             failure += BTest.Test();

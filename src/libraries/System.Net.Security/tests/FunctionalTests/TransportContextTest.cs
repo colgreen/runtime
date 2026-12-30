@@ -1,11 +1,10 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.Net.Sockets;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Authentication.ExtendedProtection;
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading.Tasks;
 using Xunit;
@@ -14,40 +13,49 @@ namespace System.Net.Security.Tests
 {
     public class TransportContextTest
     {
-        // The following method is invoked by the RemoteCertificateValidationDelegate.
-        public bool AllowAnyServerCertificate(
-              object sender,
-              X509Certificate certificate,
-              X509Chain chain,
-              SslPolicyErrors sslPolicyErrors)
-        {
-            return true;  // allow everything
-        }
-
         [Fact]
         public async Task TransportContext_ConnectToServerWithSsl_GetExpectedChannelBindings()
         {
-            using (var testServer = new DummyTcpServer(
-                new IPEndPoint(IPAddress.Loopback, 0), EncryptionPolicy.RequireEncryption))
-            using (var client = new TcpClient())
+            (Stream clientStream, Stream serverStream) = TestHelper.GetConnectedStreams();
+            using (clientStream)
+            using (serverStream)
             {
-                await client.ConnectAsync(testServer.RemoteEndPoint.Address, testServer.RemoteEndPoint.Port);
-
-                using (var sslStream = new SslStream(client.GetStream(), false, AllowAnyServerCertificate, null, EncryptionPolicy.RequireEncryption))
+                using (var client = new SslStream(clientStream, false, TestHelper.AllowAnyServerCertificate, null, EncryptionPolicy.RequireEncryption))
+                using (var server = new SslStream(serverStream))
                 {
-                    await sslStream.AuthenticateAsClientAsync("localhost", null, SslProtocols.None, false);
+                    await TestConfiguration.WhenAllOrAnyFailedWithTimeout(
+                        client.AuthenticateAsClientAsync("localhost", null, SslProtocols.None, false),
+                        server.AuthenticateAsServerAsync(TestConfiguration.ServerCertificate));
 
-                    TransportContext context = sslStream.TransportContext;
+                    TransportContext context = client.TransportContext;
                     CheckTransportContext(context);
+
+                    using ChannelBinding clientEndpointBinding = context.GetChannelBinding(ChannelBindingKind.Endpoint);
+                    using ChannelBinding serverEndpointBinding = server.TransportContext.GetChannelBinding(ChannelBindingKind.Endpoint);
+                    CheckChannelBinding(ChannelBindingKind.Endpoint, clientEndpointBinding);
+                    CheckChannelBinding(ChannelBindingKind.Endpoint, serverEndpointBinding);
+
+                    Assert.NotNull(clientEndpointBinding);
+                    Assert.NotNull(serverEndpointBinding);
+                    Assert.Equal(clientEndpointBinding.Size, serverEndpointBinding.Size);
+                    var clientBindingBytes = new byte[clientEndpointBinding.Size];
+                    var serverBindingBytes = new byte[serverEndpointBinding.Size];
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.Copy(clientEndpointBinding.DangerousGetHandle(), clientBindingBytes, 0, clientBindingBytes.Length);
+                        Marshal.Copy(serverEndpointBinding.DangerousGetHandle(), serverBindingBytes, 0, serverBindingBytes.Length);
+                    }
+                    Assert.Equal(clientBindingBytes, serverBindingBytes);
                 }
             }
         }
 
         private static void CheckTransportContext(TransportContext context)
         {
-            var cbt1 = context.GetChannelBinding(ChannelBindingKind.Endpoint);
-            var cbt2 = context.GetChannelBinding(ChannelBindingKind.Unique);
-            var cbt3 = context.GetChannelBinding(ChannelBindingKind.Unknown);
+            using ChannelBinding cbt1 = context.GetChannelBinding(ChannelBindingKind.Endpoint);
+            using ChannelBinding cbt2 = context.GetChannelBinding(ChannelBindingKind.Unique);
+            using ChannelBinding cbt3 = context.GetChannelBinding(ChannelBindingKind.Unknown);
 
             CheckChannelBinding(ChannelBindingKind.Endpoint, cbt1);
             CheckChannelBinding(ChannelBindingKind.Unique, cbt2);
@@ -55,9 +63,10 @@ namespace System.Net.Security.Tests
 
             Assert.True(cbt1 != null, "ChannelBindingKind.Endpoint token data should be returned.");
 
-            if (OperatingSystem.IsMacOS())
+            if (OperatingSystem.IsMacOS() || OperatingSystem.IsAndroid())
             {
-                Assert.True(cbt2 == null, "ChannelBindingKind.Unique token data is not expected on OSX platform.");
+                var platform = OperatingSystem.IsMacOS() ? "macOS" : "Android";
+                Assert.True(cbt2 == null, $"ChannelBindingKind.Unique token data is not expected on {platform}.");
             }
             else
             {
@@ -77,7 +86,11 @@ namespace System.Net.Security.Tests
                 Assert.True(!channelBinding.IsInvalid, "Channel binding token should be marked as a valid SafeHandle.");
                 Assert.True(channelBinding.Size > 0, "Number of bytes in a valid channel binding token should be greater than zero.");
                 var bytes = new byte[channelBinding.Size];
-                Marshal.Copy(channelBinding.DangerousGetHandle(), bytes, 0, channelBinding.Size);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.Copy(channelBinding.DangerousGetHandle(), bytes, 0, channelBinding.Size);
+                }
                 Assert.Equal(channelBinding.Size, bytes.Length);
 
                 string cbt = Encoding.ASCII.GetString(bytes);

@@ -7,28 +7,36 @@ using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 // Declared as signed long, which has sizeof(void*) on OSX.
-using CFIndex=System.IntPtr;
+using CFIndex = System.IntPtr;
 
 internal static partial class Interop
 {
     internal static partial class CoreFoundation
     {
-        [DllImport(Libraries.CoreFoundationLibrary, EntryPoint = "CFArrayGetCount")]
-        private static extern CFIndex _CFArrayGetCount(SafeCFArrayHandle cfArray);
+        [LibraryImport(Libraries.CoreFoundationLibrary, EntryPoint = "CFArrayGetCount")]
+        private static unsafe partial CFIndex _CFArrayGetCount(SafeCFArrayHandle cfArray);
 
         // Follows the "Get" version of the "Create" rule, so needs to return an IntPtr to
         // prevent CFRelease from being called on the SafeHandle close.
-        [DllImport(Libraries.CoreFoundationLibrary, EntryPoint = "CFArrayGetValueAtIndex")]
-        private static extern IntPtr CFArrayGetValueAtIndex(SafeCFArrayHandle cfArray, CFIndex index);
+        [LibraryImport(Libraries.CoreFoundationLibrary, EntryPoint = "CFArrayGetValueAtIndex")]
+        private static unsafe partial IntPtr CFArrayGetValueAtIndex(SafeCFArrayHandle cfArray, CFIndex index);
 
         internal static long CFArrayGetCount(SafeCFArrayHandle cfArray)
         {
-            return _CFArrayGetCount(cfArray).ToInt64();
+            // SAFETY: To be audited
+            unsafe
+            {
+                return _CFArrayGetCount(cfArray).ToInt64();
+            }
         }
 
         internal static IntPtr CFArrayGetValueAtIndex(SafeCFArrayHandle cfArray, int index)
         {
-            return CFArrayGetValueAtIndex(cfArray, new CFIndex(index));
+            // SAFETY: To be audited
+            unsafe
+            {
+                return CFArrayGetValueAtIndex(cfArray, new CFIndex(index));
+            }
         }
     }
 }
@@ -49,7 +57,11 @@ namespace Microsoft.Win32.SafeHandles
 
         protected override bool ReleaseHandle()
         {
-            Interop.CoreFoundation.CFRelease(handle);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.CoreFoundation.CFRelease(handle);
+            }
             SetHandle(IntPtr.Zero);
             return true;
         }

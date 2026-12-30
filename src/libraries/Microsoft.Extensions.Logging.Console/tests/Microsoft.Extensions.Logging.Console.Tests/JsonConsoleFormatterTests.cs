@@ -17,7 +17,7 @@ namespace Microsoft.Extensions.Logging.Console.Test
 {
     public class JsonConsoleFormatterTests : ConsoleFormatterTests
     {
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public void NoLogScope_DoesNotWriteAnyScopeContentToOutput_Json()
         {
             // Arrange
@@ -51,11 +51,11 @@ namespace Microsoft.Extensions.Logging.Console.Test
             Assert.Contains("SimpleScope", write.Message);
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public void Log_TimestampFormatSet_ContainsTimestamp()
         {
             // Arrange
-            var t = SetUp(
+            using var t = SetUp(
                 new ConsoleLoggerOptions { FormatterName = ConsoleFormatterNames.Json },
                 simpleOptions: null,
                 systemdOptions: null,
@@ -78,11 +78,11 @@ namespace Microsoft.Extensions.Logging.Console.Test
                 GetMessage(sink.Writes.GetRange(0 * t.WritesPerMsg, t.WritesPerMsg)));
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public void Log_NullMessage_LogsWhenMessageIsNotProvided()
         {
             // Arrange
-            var t = SetUp(
+            using var t = SetUp(
                 new ConsoleLoggerOptions { FormatterName = ConsoleFormatterNames.Json },
                 simpleOptions: null,
                 systemdOptions: null,
@@ -104,12 +104,12 @@ namespace Microsoft.Extensions.Logging.Console.Test
             Assert.Equal(3, sink.Writes.Count);
             Assert.Equal(
                 "{\"EventId\":0,\"LogLevel\":\"Critical\",\"Category\":\"test\",\"Message\":\"[null]\""
-                + ",\"State\":{\"Message\":\"[null]\",\"{OriginalFormat}\":\"[null]\"}}"
+                + ",\"State\":{\"{OriginalFormat}\":\"[null]\"}}"
                 + Environment.NewLine,
                 GetMessage(sink.Writes.GetRange(0 * t.WritesPerMsg, t.WritesPerMsg)));
             Assert.Equal(
                 "{\"EventId\":0,\"LogLevel\":\"Critical\",\"Category\":\"test\",\"Message\":\"[null]\""
-                + ",\"State\":{\"Message\":\"[null]\",\"{OriginalFormat}\":\"[null]\"}}"
+                + ",\"State\":{\"{OriginalFormat}\":\"[null]\"}}"
                 + Environment.NewLine,
                 GetMessage(sink.Writes.GetRange(1 * t.WritesPerMsg, t.WritesPerMsg)));
 
@@ -117,16 +117,16 @@ namespace Microsoft.Extensions.Logging.Console.Test
                 "{\"EventId\":0,\"LogLevel\":\"Critical\",\"Category\":\"test\""
                 + ",\"Message\":\"[null]\""
                 + ",\"Exception\":\"System.InvalidOperationException: Invalid value\""
-                + ",\"State\":{\"Message\":\"[null]\",\"{OriginalFormat}\":\"[null]\"}}"
+                + ",\"State\":{\"{OriginalFormat}\":\"[null]\"}}"
                 + Environment.NewLine,
                 GetMessage(sink.Writes.GetRange(2 * t.WritesPerMsg, t.WritesPerMsg)));
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public void Log_ExceptionWithMessage_ExtractsInfo()
         {
             // Arrange
-            var t = SetUp(
+            using var t = SetUp(
                 new ConsoleLoggerOptions { FormatterName = ConsoleFormatterNames.Json },
                 simpleOptions: null,
                 systemdOptions: null,
@@ -154,7 +154,7 @@ namespace Microsoft.Extensions.Logging.Console.Test
                 "{\"EventId\":0,\"LogLevel\":\"Information\",\"Category\":\"test\""
                 + ",\"Message\":\"exception message with stacktrace\""
                 + ",\"Exception\":\"System.InvalidOperationException: Invalid value\""
-                + ",\"State\":{\"Message\":\"exception message with stacktrace\",\"0\":\"stacktrace\",\"{OriginalFormat}\":\"exception message with {0}\"}"
+                + ",\"State\":{\"0\":\"stacktrace\",\"{OriginalFormat}\":\"exception message with {0}\"}"
                 + ",\"Scopes\":[]"
                 + "}" + Environment.NewLine,
                 GetMessage(sink.Writes.GetRange(0 * t.WritesPerMsg, t.WritesPerMsg)));
@@ -162,7 +162,7 @@ namespace Microsoft.Extensions.Logging.Console.Test
                 "{\"EventId\":0,\"LogLevel\":\"Information\",\"Category\":\"test\""
                 + ",\"Message\":\"exception message\""
                 + ",\"Exception\":\"System.InvalidOperationException: Invalid value\""
-                + ",\"State\":{\"Message\":\"exception message\"}"
+                + ",\"State\":{}"
                 + ",\"Scopes\":[]"
                 + "}" + Environment.NewLine,
                 GetMessage(sink.Writes.GetRange(1 * t.WritesPerMsg, t.WritesPerMsg)));
@@ -170,17 +170,17 @@ namespace Microsoft.Extensions.Logging.Console.Test
                 "{\"EventId\":0,\"LogLevel\":\"Information\",\"Category\":\"test\""
                 + ",\"Message\":\"exception message\""
                 + ",\"Exception\":\"System.InvalidOperationException: Invalid value\""
-                + ",\"State\":{\"Message\":\"exception message\"}"
+                + ",\"State\":{}"
                 + ",\"Scopes\":[{\"Message\":\"scope1 123\",\"name1\":123,\"{OriginalFormat}\":\"scope1 {name1}\"},{\"Message\":\"scope2 456 789\",\"name1\":456,\"name2\":789,\"{OriginalFormat}\":\"scope2 {name1} {name2}\"}]"
                 + "}" + Environment.NewLine,
                 GetMessage(sink.Writes.GetRange(2 * t.WritesPerMsg, t.WritesPerMsg)));
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public void Log_IncludeScopes_ContainsDuplicateNamedPropertiesInScope_AcceptableJson()
         {
             // Arrange
-            var t = SetUp(
+            using var t = SetUp(
                 new ConsoleLoggerOptions { FormatterName = ConsoleFormatterNames.Json },
                 simpleOptions: null,
                 systemdOptions: null,
@@ -203,17 +203,17 @@ namespace Microsoft.Extensions.Logging.Console.Test
             Assert.Equal(
                 "{\"EventId\":0,\"LogLevel\":\"Information\",\"Category\":\"test\""
                 + ",\"Message\":\"exception message\""
-                + ",\"State\":{\"Message\":\"exception message\"}"
+                + ",\"State\":{}"
                 + ",\"Scopes\":[{\"Message\":\"scope1 123\",\"name1\":123,\"{OriginalFormat}\":\"scope1 {name1}\"},{\"Message\":\"scope2 456 789\",\"name1\":456,\"name2\":789,\"{OriginalFormat}\":\"scope2 {name1} {name2}\"}]"
                 + "}" + Environment.NewLine,
                 GetMessage(sink.Writes.GetRange(0 * t.WritesPerMsg, t.WritesPerMsg)));
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public void Log_StateAndScopeAreCollections_IncludesMessageAndCollectionValues()
         {
             // Arrange
-            var t = SetUp(
+            using var t = SetUp(
                 new ConsoleLoggerOptions { FormatterName = ConsoleFormatterNames.Json },
                 simpleOptions: null,
                 systemdOptions: null,
@@ -238,18 +238,18 @@ namespace Microsoft.Extensions.Logging.Console.Test
             Assert.Equal(
                 "{\"EventId\":0,\"LogLevel\":\"Information\",\"Category\":\"test\""
                 + ",\"Message\":\"1\""
-                + ",\"State\":{\"Message\":\"1\",\"LogEntryNumber\":1,\"{OriginalFormat}\":\"{LogEntryNumber}\"}"
+                + ",\"State\":{\"LogEntryNumber\":1,\"{OriginalFormat}\":\"{LogEntryNumber}\"}"
                 + ",\"Scopes\":[{\"Message\":\"2\",\"Number\":2,\"{OriginalFormat}\":\"{Number}\"},{\"Message\":\"3\",\"AnotherNumber\":3,\"{OriginalFormat}\":\"{AnotherNumber}\"}]"
                 + "}" + Environment.NewLine,
                 GetMessage(sink.Writes.GetRange(0 * t.WritesPerMsg, t.WritesPerMsg)));
         }
 
-        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         [MemberData(nameof(SpecialCaseValues))]
         public void Log_StateAndScopeContainsSpecialCaseValue_SerializesValueAsExpected(object value, string expectedJsonValue)
         {
             // Arrange
-            var t = SetUp(
+            using var t = SetUp(
                 new ConsoleLoggerOptions { FormatterName = ConsoleFormatterNames.Json },
                 simpleOptions: null,
                 systemdOptions: null,
@@ -274,12 +274,12 @@ namespace Microsoft.Extensions.Logging.Console.Test
             Assert.Contains("\"LogEntryValue\":" + expectedJsonValue + ",", message);
         }
 
-        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         [MemberData(nameof(FloatingPointValues))]
         public void Log_StateAndScopeContainsFloatingPointType_SerializesValue(object value)
         {
             // Arrange
-            var t = SetUp(
+            using var t = SetUp(
                 new ConsoleLoggerOptions { FormatterName = ConsoleFormatterNames.Json },
                 simpleOptions: null,
                 systemdOptions: null,
@@ -313,11 +313,11 @@ namespace Microsoft.Extensions.Logging.Console.Test
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public void Log_StateAndScopeContainsNullValue_SerializesNull()
         {
             // Arrange
-            var t = SetUp(
+            using var t = SetUp(
                 new ConsoleLoggerOptions { FormatterName = ConsoleFormatterNames.Json },
                 simpleOptions: null,
                 systemdOptions: null,
@@ -342,11 +342,11 @@ namespace Microsoft.Extensions.Logging.Console.Test
             Assert.Contains("\"LogKey\":null", message);
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public void Log_ScopeIsIEnumerable_SerializesKeyValuePair()
         {
             // Arrange
-            var t = SetUp(
+            using var t = SetUp(
                 new ConsoleLoggerOptions { FormatterName = ConsoleFormatterNames.Json },
                 simpleOptions: null,
                 systemdOptions: null,
@@ -405,6 +405,20 @@ namespace Microsoft.Extensions.Logging.Console.Test
 
                     // Dynamic object serialized as string
                     { new { a = 1, b = 2 }, "\"{ a = 1, b = 2 }\"" },
+
+                    // Non-finite floating point values serialized as invariant strings
+                    { double.NaN, "\"NaN\"" },
+                    { double.PositiveInfinity, "\"Infinity\"" },
+                    { double.NegativeInfinity, "\"-Infinity\"" },
+                    { float.NaN, "\"NaN\"" },
+                    { float.PositiveInfinity, "\"Infinity\"" },
+                    { float.NegativeInfinity, "\"-Infinity\"" },
+                    { (double?)double.NaN, "\"NaN\"" },
+                    { (double?)double.PositiveInfinity, "\"Infinity\"" },
+                    { (double?)double.NegativeInfinity, "\"-Infinity\"" },
+                    { (float?)float.NaN, "\"NaN\"" },
+                    { (float?)float.PositiveInfinity, "\"Infinity\"" },
+                    { (float?)float.NegativeInfinity, "\"-Infinity\"" },
 
                     // null should not be serialized as special string in the state value, only in message
                     { null, "null" }
@@ -490,7 +504,7 @@ namespace Microsoft.Extensions.Logging.Console.Test
             JsonConsoleFormatterOptions jsonOptions = new JsonConsoleFormatterOptions()
             {
                 JsonWriterOptions = new JsonWriterOptions()
-                { 
+                {
                     Indented = indented,
                     Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
                 }
@@ -508,7 +522,7 @@ namespace Microsoft.Extensions.Logging.Console.Test
         }
 
 
-        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         [InlineData(false)]
         [InlineData(true)]
         public void ShouldContainInnerException(bool indented)
@@ -519,22 +533,22 @@ namespace Microsoft.Extensions.Logging.Console.Test
 
             Assert.Contains(rootException.Message, json);
             Assert.Contains(rootException.InnerException.Message, json);
-            
-            Assert.Contains(GetContent(rootException, indented), json);
-            Assert.Contains(GetContent(rootException.InnerException, indented), json);
+
+            Assert.Contains(GetContent(rootException), json);
+            Assert.Contains(GetContent(rootException.InnerException), json);
         }
 
-        static string GetContent(Exception exception, bool indented)
+        static string GetContent(Exception exception)
         {
             // Depending on OS, Environment.NewLine is either '\r\n' OR '\n'
-            string newLineReplacement = indented ? (Environment.NewLine.Length == 2 ? "\\r\\n" : "\\n") : " ";
+            string newLineReplacement = Environment.NewLine.Length == 2 ? "\\r\\n" : "\\n";
 
             return exception.ToString()
                 .Replace(@"\", @"\\") // for paths in json content
                 .Replace(Environment.NewLine, newLineReplacement);
         }
 
-        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         [InlineData(false)]
         [InlineData(true)]
         public void ShouldContainAggregateExceptions(bool indented)
@@ -546,9 +560,64 @@ namespace Microsoft.Extensions.Logging.Console.Test
 
             Assert.Contains(rootException.Message, json);
             rootException.InnerExceptions.ToList().ForEach((inner) => Assert.Contains(inner.Message, json));
-            
-            Assert.Contains(GetContent(rootException, indented), json);
-            rootException.InnerExceptions.ToList().ForEach((inner) => Assert.Contains(GetContent(inner, indented), json));
+
+            Assert.Contains(GetContent(rootException), json);
+            rootException.InnerExceptions.ToList().ForEach((inner) => Assert.Contains(GetContent(inner), json));
+        }
+
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        public void Log_NonFiniteFloatingPoint_ProducesValidInvariantJson()
+        {
+            // Arrange
+            using var t = SetUp(
+                new ConsoleLoggerOptions { FormatterName = ConsoleFormatterNames.Json },
+                simpleOptions: null,
+                systemdOptions: null,
+                jsonOptions: new JsonConsoleFormatterOptions
+                {
+                    JsonWriterOptions = new JsonWriterOptions() { Indented = false },
+                    IncludeScopes = true
+                }
+            );
+            var logger = (ILogger)t.Logger;
+            var sink = t.Sink;
+
+            CultureInfo originalCulture = CultureInfo.CurrentCulture;
+            try
+            {
+                var customCulture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+                customCulture.NumberFormat.NaNSymbol = "CUSTOM_NAN";
+                customCulture.NumberFormat.PositiveInfinitySymbol = "CUSTOM_INF";
+                customCulture.NumberFormat.NegativeInfinitySymbol = "CUSTOM_NEG_INF";
+                CultureInfo.CurrentCulture = customCulture;
+
+                // Act
+                using (logger.BeginScope("Scope {ScopeNaN} {ScopeInf}", double.NaN, float.NegativeInfinity))
+                {
+                    logger.LogInformation("Values {DNaN} {DPosInf} {DNegInf} {FNaN} {FPosInf} {FNegInf}",
+                        double.NaN, double.PositiveInfinity, double.NegativeInfinity,
+                        float.NaN, float.PositiveInfinity, float.NegativeInfinity);
+                }
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = originalCulture;
+            }
+
+            // Assert
+            Assert.Equal(1, sink.Writes.Count);
+            using JsonDocument doc = JsonDocument.Parse(sink.Writes[0].Message);
+            JsonElement state = doc.RootElement.GetProperty("State");
+            Assert.Equal("NaN", state.GetProperty("DNaN").GetString());
+            Assert.Equal("Infinity", state.GetProperty("DPosInf").GetString());
+            Assert.Equal("-Infinity", state.GetProperty("DNegInf").GetString());
+            Assert.Equal("NaN", state.GetProperty("FNaN").GetString());
+            Assert.Equal("Infinity", state.GetProperty("FPosInf").GetString());
+            Assert.Equal("-Infinity", state.GetProperty("FNegInf").GetString());
+
+            JsonElement scope = doc.RootElement.GetProperty("Scopes")[0];
+            Assert.Equal("NaN", scope.GetProperty("ScopeNaN").GetString());
+            Assert.Equal("-Infinity", scope.GetProperty("ScopeInf").GetString());
         }
     }
 }

@@ -47,11 +47,17 @@ namespace System.MemoryTests
                 Memory<int> memory = block.Memory;
                 Span<int> sp = memory.Span;
                 Assert.Equal(memory.Length, sp.Length);
-                Assert.True(MemoryMarshal.TryGetArray(memory, out ArraySegment<int> arraySegment));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Assert.True(MemoryMarshal.TryGetArray(memory, out ArraySegment<int> arraySegment));
+                }
                 using (MemoryHandle newMemoryHandle = memory.Pin())
                 {
+                    // SAFETY: To be audited
                     unsafe
                     {
+                        // Unsafe.AsPointer is safe here since it's pinned
                         void* pSpan = Unsafe.AsPointer(ref MemoryMarshal.GetReference(sp));
                         Assert.Equal((IntPtr)newMemoryHandle.Pointer, (IntPtr)pSpan);
                     }
@@ -72,11 +78,17 @@ namespace System.MemoryTests
                 Memory<int> memory = block.Memory;
                 Span<int> sp = memory.Span;
                 Assert.Equal(memory.Length, sp.Length);
-                Assert.True(MemoryMarshal.TryGetArray(memory, out ArraySegment<int> segment));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Assert.True(MemoryMarshal.TryGetArray(memory, out ArraySegment<int> segment));
+                }
                 using (MemoryHandle newMemoryHandle = memory.Slice(elementIndex).Pin())
                 {
+                    // SAFETY: To be audited
                     unsafe
                     {
+                        // Unsafe.AsPointer is safe here since it's pinned
                         void* pSpan = Unsafe.AsPointer(ref MemoryMarshal.GetReference(sp.Slice(elementIndex)));
                         Assert.Equal((IntPtr)pSpan, ((IntPtr)newMemoryHandle.Pointer));
                     }
@@ -90,7 +102,7 @@ namespace System.MemoryTests
         public static void MemoryPoolPinBadOffset(int elementIndex)
         {
             MemoryPool<int> pool = MemoryPool<int>.Shared;
-            IMemoryOwner<int> block = pool.Rent(10);
+            using IMemoryOwner<int> block = pool.Rent(10);
             Memory<int> memory = block.Memory;
             Span<int> sp = memory.Span;
             Assert.Equal(memory.Length, sp.Length);
@@ -101,17 +113,23 @@ namespace System.MemoryTests
         public static void MemoryPoolPinOffsetAtEnd()
         {
             MemoryPool<int> pool = MemoryPool<int>.Shared;
-            IMemoryOwner<int> block = pool.Rent(10);
+            using IMemoryOwner<int> block = pool.Rent(10);
             Memory<int> memory = block.Memory;
             Span<int> sp = memory.Span;
             Assert.Equal(memory.Length, sp.Length);
 
             int elementIndex = memory.Length;
-            Assert.True(MemoryMarshal.TryGetArray(memory, out ArraySegment<int> segment));
+            // SAFETY: To be audited
+            unsafe
+            {
+                Assert.True(MemoryMarshal.TryGetArray(memory, out ArraySegment<int> segment));
+            }
             using (MemoryHandle newMemoryHandle = memory.Slice(elementIndex).Pin())
             {
+                // SAFETY: To be audited
                 unsafe
                 {
+                    // Unsafe.AsPointer is safe here since it's pinned
                     void* pSpan = Unsafe.AsPointer(ref MemoryMarshal.GetReference(sp.Slice(elementIndex)));
                     Assert.Equal((IntPtr)pSpan, ((IntPtr)newMemoryHandle.Pointer));
                 }
@@ -122,13 +140,17 @@ namespace System.MemoryTests
         public static void MemoryPoolPinBadOffsetTooLarge()
         {
             MemoryPool<int> pool = MemoryPool<int>.Shared;
-            IMemoryOwner<int> block = pool.Rent(10);
+            using IMemoryOwner<int> block = pool.Rent(10);
             Memory<int> memory = block.Memory;
             Span<int> sp = memory.Span;
             Assert.Equal(memory.Length, sp.Length);
 
             int elementIndex = memory.Length + 1;
-            Assert.True(MemoryMarshal.TryGetArray(memory, out ArraySegment<int> segment));
+            // SAFETY: To be audited
+            unsafe
+            {
+                Assert.True(MemoryMarshal.TryGetArray(memory, out ArraySegment<int> segment));
+            }
             Assert.Throws<ArgumentOutOfRangeException>(() => memory.Slice(elementIndex).Pin());
         }
 
@@ -150,14 +172,23 @@ namespace System.MemoryTests
                 IMemoryOwner<int> newBlock = pool.Rent(minBufferSize);
                 Memory<int> memory = newBlock.Memory;
                 Assert.True(memory.Length >= minBufferSize);
-                Assert.True(MemoryMarshal.TryGetArray(newBlock.Memory, out ArraySegment<int> newArraySegment));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Assert.True(MemoryMarshal.TryGetArray(newBlock.Memory, out ArraySegment<int> newArraySegment));
+                }
                 foreach (IMemoryOwner<int> prior in priorBlocks)
                 {
-                    Assert.True(MemoryMarshal.TryGetArray(prior.Memory, out ArraySegment<int> priorArraySegment));
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Assert.True(MemoryMarshal.TryGetArray(prior.Memory, out ArraySegment<int> priorArraySegment));
+                    }
                     using (MemoryHandle priorMemoryHandle = prior.Memory.Pin())
                     {
                         using (MemoryHandle newMemoryHandle = newBlock.Memory.Pin())
                         {
+                            // SAFETY: To be audited
                             unsafe
                             {
                                 Assert.NotEqual((IntPtr)priorMemoryHandle.Pointer, (IntPtr)newMemoryHandle.Pointer);
@@ -170,7 +201,11 @@ namespace System.MemoryTests
 
             foreach (IMemoryOwner<int> prior in priorBlocks)
             {
-                Assert.True(MemoryMarshal.TryGetArray(prior.Memory, out ArraySegment<int> priorArraySegment));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Assert.True(MemoryMarshal.TryGetArray(prior.Memory, out ArraySegment<int> priorArraySegment));
+                }
                 prior.Dispose();
             }
         }
@@ -213,17 +248,20 @@ namespace System.MemoryTests
             using (IMemoryOwner<int> block = MemoryPool<int>.Shared.Rent(42))
             {
                 Memory<int> memory = block.Memory;
-                bool success = MemoryMarshal.TryGetArray(memory, out ArraySegment<int> arraySegment);
+                ArraySegment<int> arraySegment;
+                bool success;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    success = MemoryMarshal.TryGetArray(memory, out arraySegment);
+                }
                 Assert.True(success);
                 Assert.Equal(memory.Length, arraySegment.Count);
+                // SAFETY: To be audited
                 unsafe
                 {
                     Assert.True(MemoryMarshal.TryGetArray(memory, out arraySegment));
-                    fixed (int* pArray = arraySegment.Array)
-                    {
-                        void* pSpan = Unsafe.AsPointer(ref MemoryMarshal.GetReference(memory.Span));
-                        Assert.Equal((IntPtr)pSpan, (IntPtr)pArray);
-                    }
+                    Assert.Equal(0, Unsafe.ByteOffset(ref MemoryMarshal.GetArrayDataReference(arraySegment.Array), ref MemoryMarshal.GetReference(memory.Span)));
                 }
             }
         }

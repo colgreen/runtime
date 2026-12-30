@@ -5,8 +5,10 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using Xunit;
+using TestLibrary;
 
-public class Test 
+public class Test_finalizearray 
 {
     public class Dummy 
     {
@@ -36,8 +38,9 @@ public class Test
             obj=null;     // making sure collect is called even with /debug
         }
     }
-
-    public static int Main() {
+    [SkipOnCoreClr("This test is not compatible with GC stress.", RuntimeTestModes.AnyGCStress)]
+    [Fact]
+    public static int TestEntryPoint() {
         CreateObj temp = new CreateObj();
         temp.RunTest();
 

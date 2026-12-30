@@ -4,19 +4,22 @@
 using System.Runtime.InteropServices;
 using System;
 using System.Reflection;
+using Xunit;
 using TestLibrary;
 
-class TestClass
-{
-    public int field;
 
-    public void Method()
+[ActiveIssue("https://github.com/dotnet/runtime/issues/91388", typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.PlatformDoesNotSupportNativeTestAssets))]
+public class RuntimeHandlesTest
+{
+    class TestClass
     {
-    }
-}
+        public int field;
 
-class RuntimeHandlesTest
-{
+        public void Method()
+        {
+        }
+    }
+
     [DllImport("RuntimeHandlesNative")]
     private static extern bool Marshal_In(RuntimeMethodHandle expected, IntPtr handle);
     [DllImport("RuntimeHandlesNative")]
@@ -27,22 +30,24 @@ class RuntimeHandlesTest
     private static void TestRuntimeMethodHandle()
     {
         RuntimeMethodHandle handle = typeof(TestClass).GetMethod(nameof(TestClass.Method)).MethodHandle;
-        Assert.IsTrue(Marshal_In(handle, handle.Value));
+        Assert.True(Marshal_In(handle, handle.Value));
     }
 
     private static void TestRuntimeFieldHandle()
     {
         RuntimeFieldHandle handle = typeof(TestClass).GetField(nameof(TestClass.field)).FieldHandle;
-        Assert.IsTrue(Marshal_In(handle, handle.Value));
+        Assert.True(Marshal_In(handle, handle.Value));
     }
 
     private static void TestRuntimeTypeHandle()
     {
         RuntimeTypeHandle handle = typeof(TestClass).TypeHandle;
-        Assert.IsTrue(Marshal_In(handle, handle.Value));
+        Assert.True(Marshal_In(handle, handle.Value));
     }
-
-    public static int Main()
+    [ActiveIssue("needs triage", TestPlatforms.Android)]
+    [ActiveIssue("missing assembly", TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst)]
+    [Fact]
+    public static int TestEntryPoint()
     {
         try
         {

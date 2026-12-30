@@ -3,9 +3,12 @@
 
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics.Tracing;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Runtime.Versioning;
 using System.Threading;
@@ -14,7 +17,11 @@ namespace System
 {
     public static partial class AppContext
     {
-        private static Dictionary<string, object?>? s_dataStore;
+        private static Dictionary<string, object?>? s_dataStore
+#if NATIVEAOT
+            = InitializeDataStore()
+#endif
+            ;
         private static Dictionary<string, bool>? s_switches;
         private static string? s_defaultBaseDirectory;
 
@@ -31,24 +38,49 @@ namespace System
 
         public static object? GetData(string name)
         {
-            if (name == null)
-                throw new ArgumentNullException(nameof(name));
+            ArgumentNullException.ThrowIfNull(name);
 
             if (s_dataStore == null)
                 return null;
 
-            object? data;
             lock (s_dataStore)
             {
-                s_dataStore.TryGetValue(name, out data);
+                if (s_dataStore.TryGetValue(name, out object? data))
+                    return data;
             }
-            return data;
+
+#if !NATIVEAOT
+            if (IsKnownHostProperty(name))
+            {
+                if (TryGetHostPropertyValue(name, out string? value))
+                {
+                    lock (s_dataStore)
+                    {
+                        if (s_dataStore.TryGetValue(name, out object? existing))
+                        {
+                            Debug.Assert(existing is string existingValue && existingValue == value);
+                            return existing;
+                        }
+
+                        s_dataStore[name] = value;
+                        return value;
+                    }
+                }
+            }
+#endif
+
+            return null;
         }
 
+        /// <summary>
+        /// Sets the value of the named data element assigned to the current application domain.
+        /// </summary>
+        /// <param name="name">The name of the data element</param>
+        /// <param name="data">The value of <paramref name="name"/></param>
+        /// <exception cref="ArgumentNullException">If <paramref name="name"/> is <see langword="null"/></exception>
         public static void SetData(string name, object? data)
         {
-            if (name == null)
-                throw new ArgumentNullException(nameof(name));
+            ArgumentNullException.ThrowIfNull(name);
 
             if (s_dataStore == null)
             {
@@ -61,13 +93,98 @@ namespace System
             }
         }
 
-#pragma warning disable CS0067 // events raised by the VM
-        public static event UnhandledExceptionEventHandler? UnhandledException;
+        private static event UnhandledExceptionEventHandler? s_unhandledException;
 
-        public static event EventHandler<FirstChanceExceptionEventArgs>? FirstChanceException;
-#pragma warning restore CS0067
+        private static event EventHandler<FirstChanceExceptionEventArgs>? s_firstChanceException;
 
-        public static event EventHandler? ProcessExit;
+        internal static event UnhandledExceptionEventHandler? UnhandledException
+        {
+            add
+            {
+                s_unhandledException += value;
+                SetUnhandledExceptionHandler();
+            }
+            remove => s_unhandledException -= value;
+        }
+
+        internal static event EventHandler<FirstChanceExceptionEventArgs>? FirstChanceException
+        {
+            add
+            {
+                s_firstChanceException += value;
+                // Once a handler is added, the runtime will attempt
+                // to deliver first chance notifications for all exceptions.
+                // We don't care if handlers are removed.
+                SetFirstChanceExceptionHandler();
+            }
+            remove => s_firstChanceException -= value;
+        }
+
+        static partial void SetFirstChanceExceptionHandler();
+        static partial void SetUnhandledExceptionHandler();
+
+#if NATIVEAOT
+        private static void OnUnhandledExceptionCore(object e)
+#else
+        internal static void OnUnhandledException(object e)
+#endif
+        {
+            if (s_unhandledException is UnhandledExceptionEventHandler handlers)
+            {
+                UnhandledExceptionEventArgs args = new(e, isTerminating: true);
+                foreach (UnhandledExceptionEventHandler handler in Delegate.EnumerateInvocationList(handlers))
+                {
+                    try
+                    {
+                        handler(/* AppDomain */ null!, args);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+
+        [ThreadStatic]
+        private static bool t_deliveringFirstChanceNotification;
+
+        private static void OnFirstChanceException(Exception e)
+        {
+            if (s_firstChanceException is EventHandler<FirstChanceExceptionEventArgs> handlers)
+            {
+                // Guard against reentrancy. Allocating the event args below or running a
+                // handler may itself throw (e.g. OutOfMemoryException in a low-memory
+                // situation). That exception would trigger another first-chance
+                // notification on this same thread, allocate again, throw again, and
+                // recurse until the stack overflows. Skip nested notifications to break
+                // the recursion.
+                if (t_deliveringFirstChanceNotification)
+                {
+                    return;
+                }
+
+                t_deliveringFirstChanceNotification = true;
+                try
+                {
+                    FirstChanceExceptionEventArgs args = new(e);
+
+                    foreach (EventHandler<FirstChanceExceptionEventArgs> handler in Delegate.EnumerateInvocationList(handlers))
+                    {
+                        try
+                        {
+                            handler(AppDomain.CurrentDomain, args);
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+                finally
+                {
+                    t_deliveringFirstChanceNotification = false;
+                }
+            }
+        }
 
         internal static void OnProcessExit()
         {
@@ -76,8 +193,7 @@ namespace System
             {
                 EventListener.DisposeOnShutdown();
             }
-
-            ProcessExit?.Invoke(AppDomain.CurrentDomain, EventArgs.Empty);
+            AppDomain.OnProcessExit();
         }
 
         /// <summary>
@@ -88,10 +204,7 @@ namespace System
         /// <returns>A return value of true represents that the switch was set and <paramref name="isEnabled"/> contains the value of the switch</returns>
         public static bool TryGetSwitch(string switchName, out bool isEnabled)
         {
-            if (switchName == null)
-                throw new ArgumentNullException(nameof(switchName));
-            if (switchName.Length == 0)
-                throw new ArgumentException(SR.Argument_EmptyName, nameof(switchName));
+            ArgumentException.ThrowIfNullOrEmpty(switchName);
 
             if (s_switches != null)
             {
@@ -118,10 +231,7 @@ namespace System
         /// <param name="isEnabled">The value to assign</param>
         public static void SetSwitch(string switchName, bool isEnabled)
         {
-            if (switchName == null)
-                throw new ArgumentNullException(nameof(switchName));
-            if (switchName.Length == 0)
-                throw new ArgumentException(SR.Argument_EmptyName, nameof(switchName));
+            ArgumentException.ThrowIfNullOrEmpty(switchName);
 
             if (s_switches == null)
             {
@@ -135,14 +245,29 @@ namespace System
             }
         }
 
-#if !CORERT
-        internal static unsafe void Setup(char** pNames, char** pValues, int count)
+#if !NATIVEAOT
+        [UnmanagedCallersOnly]
+        internal static unsafe void Setup(char** pNames, char** pValues, int count, Exception* pException)
         {
-            Debug.Assert(s_dataStore == null, "s_dataStore is not expected to be inited before Setup is called");
-            s_dataStore = new Dictionary<string, object?>(count);
-            for (int i = 0; i < count; i++)
+            try
             {
-                s_dataStore.Add(new string(pNames[i]), new string(pValues[i]));
+                Debug.Assert(s_dataStore == null, "s_dataStore is not expected to be inited before Setup is called");
+                s_dataStore = new Dictionary<string, object?>(count);
+                for (int i = 0; i < count; i++)
+                {
+                    string name = new string(pNames[i]);
+
+                    // Avoid retaining a managed string copy of known host properties.
+                    // They will be retrieved if explicitly requested.
+                    if (IsKnownHostProperty(name))
+                        continue;
+
+                    s_dataStore.Add(name, new string(pValues[i]));
+                }
+            }
+            catch (Exception ex)
+            {
+                *pException = ex;
             }
         }
 #endif

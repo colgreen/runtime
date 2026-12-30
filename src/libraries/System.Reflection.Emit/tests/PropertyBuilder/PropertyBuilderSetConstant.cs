@@ -8,7 +8,7 @@ namespace System.Reflection.Emit.Tests
 {
     public class PropertyBuilderTest11
     {
-        private enum Colors
+        internal enum Colors
         {
             Red = 0,
             Green = 1,
@@ -41,7 +41,6 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Theory]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         [MemberData(nameof(SetConstant_TestData))]
         public void SetConstant(Type returnType, object defaultValue)
         {
@@ -61,7 +60,7 @@ namespace System.Reflection.Emit.Tests
 
             property.SetGetMethod(method);
 
-            Type createdType = type.CreateTypeInfo().AsType();
+            Type createdType = type.CreateType();
             PropertyInfo createdProperty = createdType.GetProperty("TestProperty", bindingAttributes);
             Assert.Equal(defaultValue, createdProperty.GetConstantValue());
         }
@@ -78,12 +77,11 @@ namespace System.Reflection.Emit.Tests
             methodILGenerator.Emit(OpCodes.Ldarg_1);
             methodILGenerator.Emit(OpCodes.Ret);
 
-            type.CreateTypeInfo().AsType();
+            type.CreateType();
             Assert.Throws<InvalidOperationException>(() => property.SetConstant(1));
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         public void SetConstant_TypeNotConstant_ThrowsArgumentException()
         {
             TypeBuilder type = Helpers.DynamicType(TypeAttributes.Class | TypeAttributes.Public);

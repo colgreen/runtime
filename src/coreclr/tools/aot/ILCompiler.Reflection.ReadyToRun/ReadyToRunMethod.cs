@@ -78,6 +78,31 @@ namespace ILCompiler.Reflection.ReadyToRun
         public int CodeLength { get; set; }
         public Dictionary<int, List<BaseGcTransition>> Transitions { get; set; }
         public List<List<BaseGcSlot>> LiveSlotsAtSafepoints { get; set; }
+
+        /// <summary>Gets the GC-info version associated with a ReadyToRun format version.</summary>
+        /// <param name="readyToRunMajorVersion">The major ReadyToRun format version.</param>
+        /// <param name="readyToRunMinorVersion">The minor ReadyToRun format version.</param>
+        /// <returns>The corresponding GC-info version.</returns>
+        public static int ReadyToRunVersionToGcInfoVersion(int readyToRunMajorVersion, int readyToRunMinorVersion)
+        {
+            if (readyToRunMajorVersion == 1)
+                return 1;
+
+            // R2R 2.0+ uses GCInfo v2
+            // R2R 9.2+ uses GCInfo v3
+            if (readyToRunMajorVersion < 9 || (readyToRunMajorVersion == 9 && readyToRunMinorVersion < 2))
+                return 2;
+
+            // R2R 11.0+ uses GCInfo v4
+            if (readyToRunMajorVersion < 11)
+                return 3;
+
+            // R2R 21.0+ uses GCInfo v5
+            if (readyToRunMajorVersion < 21)
+                return 4;
+
+            return 5;
+        }
     }
 
     /// <summary>
@@ -98,19 +123,25 @@ namespace ILCompiler.Reflection.ReadyToRun
         public int Id { get; }
 
         /// <summary>
-        /// The relative virtual address to the start of the code block
+        /// The relative virtual address to the start of the code block.
+        /// On WASM this is the virtual IP with the funclet flag masked off.
         /// </summary>
         public int StartAddress { get; }
 
         /// <summary>
         /// The relative virtual address to the end of the code block
         /// </summary>
-        public int EndAddress { get;  }
+        public int EndAddress { get; }
+
+        /// <summary>
+        /// Whether this runtime function represents a funclet (WASM only).
+        /// </summary>
+        public bool WasmIsFunclet { get; }
 
         /// <summary>
         /// The size of the code block in bytes
         /// </summary>
-        /// /// <remarks>
+        /// <remarks>
         /// The EndAddress field in the runtime functions section is conditional on machine type
         /// Size is -1 for images without the EndAddress field
         /// </remarks>
@@ -186,7 +217,8 @@ namespace ILCompiler.Reflection.ReadyToRun
             int unwindRva,
             int codeOffset,
             ReadyToRunMethod method,
-            BaseUnwindInfo unwindInfo)
+            BaseUnwindInfo unwindInfo,
+            bool wasmIsFunclet = false)
         {
             _readyToRunReader = readyToRunReader;
 
@@ -197,6 +229,7 @@ namespace ILCompiler.Reflection.ReadyToRun
             Method = method;
             UnwindInfo = unwindInfo;
             CodeOffset = codeOffset;
+            WasmIsFunclet = wasmIsFunclet;
         }
 
         private void EnsureInitialized()
@@ -225,9 +258,21 @@ namespace ILCompiler.Reflection.ReadyToRun
             {
                 return (int)arm64Info.FunctionLength;
             }
+            else if (UnwindInfo is LoongArch64.UnwindInfo loongarch64Info)
+            {
+                return (int)loongarch64Info.FunctionLength;
+            }
+            else if (UnwindInfo is RiscV64.UnwindInfo riscv64Info)
+            {
+                return (int)riscv64Info.FunctionLength;
+            }
+            else if (UnwindInfo is Wasm32.UnwindInfo wasmInfo)
+            {
+                return (int)wasmInfo.FunctionLength;
+            }
             else if (Method.GcInfo != null)
             {
-                return Method.GcInfo.CodeLength; 
+                return Method.GcInfo.CodeLength;
             }
             else
             {
@@ -238,7 +283,6 @@ namespace ILCompiler.Reflection.ReadyToRun
 
     public class ReadyToRunMethod
     {
-        private const int _mdtMethodDef = 0x06000000;
 
         /// <summary>
         /// MSIL module containing the method.
@@ -306,6 +350,7 @@ namespace ILCompiler.Reflection.ReadyToRun
             {
                 this._runtimeFunctions = new List<RuntimeFunction>();
                 this.ParseRuntimeFunctions(false);
+                _readyToRunReader.ValidateRuntimeFunctions(_runtimeFunctions);
             }
         }
 
@@ -313,7 +358,7 @@ namespace ILCompiler.Reflection.ReadyToRun
         /// The id of the entrypoint runtime function
         /// </summary>
         public int EntryPointRuntimeFunctionId { get; set; }
-
+        public int ColdRuntimeFunctionId { get; set; }
         public int GcInfoRva { get; set; }
 
         public BaseGcInfo GcInfo
@@ -357,6 +402,8 @@ namespace ILCompiler.Reflection.ReadyToRun
         public string[] InstanceArgs { get; set; }
 
         public int RuntimeFunctionCount { get; set; }
+        public int ColdRuntimeFunctionCount { get; set; }
+        public string[] SignaturePrefixes { get; }
 
         /// <summary>
         /// Extracts the method signature from the metadata by rid
@@ -369,6 +416,7 @@ namespace ILCompiler.Reflection.ReadyToRun
             string owningType,
             string constrainedType,
             string[] instanceArgs,
+            string[] signaturePrefixes,
             int? fixupOffset)
         {
             InstanceArgs = (string[])instanceArgs?.Clone();
@@ -389,32 +437,40 @@ namespace ILCompiler.Reflection.ReadyToRun
             switch (MethodHandle.Kind)
             {
                 case HandleKind.MethodDefinition:
+                {
+                    MethodDefinition methodDef = ComponentReader.MetadataReader.GetMethodDefinition((MethodDefinitionHandle)MethodHandle);
+                    if (methodDef.RelativeVirtualAddress != 0)
                     {
-                        MethodDefinition methodDef = ComponentReader.MetadataReader.GetMethodDefinition((MethodDefinitionHandle)MethodHandle);
-                        if (methodDef.RelativeVirtualAddress != 0)
+                        ImmutableArray<string> localSig = default;
+                        ComponentReader.GetSectionData(methodDef.RelativeVirtualAddress, (BlobReader sectionData) =>
                         {
-                            MethodBodyBlock mbb = ComponentReader.ImageReader.GetMethodBody(methodDef.RelativeVirtualAddress);
-                            if (!mbb.LocalSignature.IsNil)
+                            if (sectionData.Length > 0)
                             {
-                                StandaloneSignature ss = ComponentReader.MetadataReader.GetStandaloneSignature(mbb.LocalSignature);
-                                LocalSignature = ss.DecodeLocalSignature(typeProvider, genericContext);
+                                MethodBodyBlock mbb = MethodBodyBlock.Create(sectionData);
+                                if (!mbb.LocalSignature.IsNil)
+                                {
+                                    StandaloneSignature ss = ComponentReader.MetadataReader.GetStandaloneSignature(mbb.LocalSignature);
+                                    localSig = ss.DecodeLocalSignature(typeProvider, genericContext);
+                                }
                             }
-                        }
-                        Name = ComponentReader.MetadataReader.GetString(methodDef.Name);
-                        Signature = methodDef.DecodeSignature<string, DisassemblingGenericContext>(typeProvider, genericContext);
-                        owningTypeHandle = methodDef.GetDeclaringType();
-                        genericParams = methodDef.GetGenericParameters();
+                        });
+                        LocalSignature = localSig;
                     }
-                    break;
+                    Name = ComponentReader.MetadataReader.GetString(methodDef.Name);
+                    Signature = methodDef.DecodeSignature<string, DisassemblingGenericContext>(typeProvider, genericContext);
+                    owningTypeHandle = methodDef.GetDeclaringType();
+                    genericParams = methodDef.GetGenericParameters();
+                }
+                break;
 
                 case HandleKind.MemberReference:
-                    {
-                        MemberReference memberRef = ComponentReader.MetadataReader.GetMemberReference((MemberReferenceHandle)MethodHandle);
-                        Name = ComponentReader.MetadataReader.GetString(memberRef.Name);
-                        Signature = memberRef.DecodeMethodSignature<string, DisassemblingGenericContext>(typeProvider, genericContext);
-                        owningTypeHandle = memberRef.Parent;
-                    }
-                    break;
+                {
+                    MemberReference memberRef = ComponentReader.MetadataReader.GetMemberReference((MemberReferenceHandle)MethodHandle);
+                    Name = ComponentReader.MetadataReader.GetString(memberRef.Name);
+                    Signature = memberRef.DecodeMethodSignature<string, DisassemblingGenericContext>(typeProvider, genericContext);
+                    owningTypeHandle = memberRef.Parent;
+                }
+                break;
 
                 default:
                     throw new NotImplementedException();
@@ -430,15 +486,24 @@ namespace ILCompiler.Reflection.ReadyToRun
             }
 
             StringBuilder sb = new StringBuilder();
+            if (signaturePrefixes is not null)
+            {
+                SignaturePrefixes = (string[])signaturePrefixes.Clone();
+                foreach (var prefix in SignaturePrefixes)
+                {
+                    sb.Append(prefix);
+                    sb.Append(' ');
+                }
+            }
             sb.Append(Signature.ReturnType);
-            sb.Append(" ");
+            sb.Append(' ');
             sb.Append(DeclaringType);
-            sb.Append(".");
+            sb.Append('.');
             sb.Append(Name);
 
             if (Signature.GenericParameterCount != 0)
             {
-                sb.Append("<");
+                sb.Append('<');
                 for (int i = 0; i < Signature.GenericParameterCount; i++)
                 {
                     if (i > 0)
@@ -451,23 +516,23 @@ namespace ILCompiler.Reflection.ReadyToRun
                     }
                     else
                     {
-                        sb.Append("!");
+                        sb.Append('!');
                         sb.Append(i);
                     }
                 }
-                sb.Append(">");
+                sb.Append('>');
             }
 
-            sb.Append("(");
+            sb.Append('(');
             for (int i = 0; i < Signature.ParameterTypes.Length; i++)
             {
                 if (i > 0)
                 {
                     sb.Append(", ");
                 }
-                sb.AppendFormat($"{Signature.ParameterTypes[i]}");
+                sb.Append($"{Signature.ParameterTypes[i]}");
             }
-            sb.Append(")");
+            sb.Append(')');
 
             SignatureString = sb.ToString();
         }
@@ -480,25 +545,14 @@ namespace ILCompiler.Reflection.ReadyToRun
                 if (GcInfoRva != 0)
                 {
                     int gcInfoOffset = _readyToRunReader.CompositeReader.GetOffset(GcInfoRva);
-                    if (_readyToRunReader.Machine == Machine.I386)
-                    {
-                        _gcInfo = new x86.GcInfo(_readyToRunReader.Image, gcInfoOffset, _readyToRunReader.Machine, _readyToRunReader.ReadyToRunHeader.MajorVersion);
-                    }
-                    else
-                    {
-                        // Arm and Arm64 use the same GcInfo format as Amd64
-                        _gcInfo = new Amd64.GcInfo(_readyToRunReader.Image, gcInfoOffset, _readyToRunReader.Machine, _readyToRunReader.ReadyToRunHeader.MajorVersion);
-                    }
+                    int gcInfoVersion = BaseGcInfo.ReadyToRunVersionToGcInfoVersion(
+                        _readyToRunReader.ReadyToRunHeader.MajorVersion,
+                        _readyToRunReader.ReadyToRunHeader.MinorVersion);
+
+                    _gcInfo = Cdac.CdacGcInfo.Decode(_readyToRunReader.ImageReader, gcInfoOffset, _readyToRunReader.Machine, gcInfoVersion);
                 }
             }
-            if (_pgoInfo == null)
-            {
-                _pgoInfo = _readyToRunReader.GetPgoInfoByKey(PgoInfoKey.FromReadyToRunMethod(this));
-                if (_pgoInfo == null)
-                {
-                    _pgoInfo = PgoInfo.EmptySingleton;
-                }
-            }
+            _pgoInfo ??= _readyToRunReader.GetPgoInfoByKey(PgoInfoKey.FromReadyToRunMethod(this)) ?? PgoInfo.EmptySingleton;
         }
 
         private void EnsureFixupCells()
@@ -512,7 +566,7 @@ namespace ILCompiler.Reflection.ReadyToRun
                 return;
             }
             _fixupCells = new List<FixupCell>();
-            NibbleReader reader = new NibbleReader(_readyToRunReader.Image, _fixupOffset.Value);
+            NibbleReader reader = new NibbleReader(_readyToRunReader.ImageReader, _fixupOffset.Value);
 
             // The following algorithm has been loosely ported from CoreCLR,
             // src\vm\ceeload.inl, BOOL Module::FixupDelayListAux
@@ -542,10 +596,13 @@ namespace ILCompiler.Reflection.ReadyToRun
                 if (tableIndex == 0)
                     break;
 
-                curTableIndex = curTableIndex + tableIndex;
+                curTableIndex += tableIndex;
 
             } // Done with all entries in this table
         }
+
+        // R2R version 14 changed x86 code generation to use funclets, which added an UNWIND_INFO before the GC info.
+        private bool X86HasFuncletUnwindInfo => _readyToRunReader.ReadyToRunHeader.MajorVersion >= 14;
 
         /// <summary>
         /// Get the RVAs of the runtime functions for each method
@@ -554,49 +611,83 @@ namespace ILCompiler.Reflection.ReadyToRun
         private void ParseRuntimeFunctions(bool partial)
         {
             int runtimeFunctionId = EntryPointRuntimeFunctionId;
+            int coldRuntimeFunctionId = ColdRuntimeFunctionId;
             int runtimeFunctionSize = _readyToRunReader.CalculateRuntimeFunctionSize();
             int runtimeFunctionOffset = _readyToRunReader.CompositeReader.GetOffset(_readyToRunReader.ReadyToRunHeader.Sections[ReadyToRunSectionType.RuntimeFunctions].RelativeVirtualAddress);
             int curOffset = runtimeFunctionOffset + runtimeFunctionId * runtimeFunctionSize;
+            int coldOffset = runtimeFunctionOffset + coldRuntimeFunctionId * runtimeFunctionSize;
             int codeOffset = 0;
+
+            int hotRuntimeFunctionCount = RuntimeFunctionCount - ColdRuntimeFunctionCount;
 
             for (int i = 0; i < RuntimeFunctionCount; i++)
             {
-                int startRva = NativeReader.ReadInt32(_readyToRunReader.Image, ref curOffset);
-                if (_readyToRunReader.Machine == Machine.ArmThumb2)
+                if (i == hotRuntimeFunctionCount)
                 {
-                    // The low bit of this address is set since the function contains thumb code.
-                    // Clear this bit in order to get the "real" RVA of the start of the function.
-                    startRva = (int)(startRva & ~1);
+                    curOffset = coldOffset;
+                    runtimeFunctionId = coldRuntimeFunctionId;
                 }
+                int startRva;
+                int unwindRva;
+                bool isFunclet = false;
                 int endRva = -1;
-                if (_readyToRunReader.Machine == Machine.Amd64)
+                if (_readyToRunReader.Machine == WasmMachine.Wasm32)
                 {
-                    endRva = NativeReader.ReadInt32(_readyToRunReader.Image, ref curOffset);
+                    while (!_readyToRunReader.TryReadWasmRuntimeFunction(runtimeFunctionId, out startRva, out unwindRva, out isFunclet))
+                    {
+                        runtimeFunctionId++;
+                    }
                 }
-                int unwindRva = NativeReader.ReadInt32(_readyToRunReader.Image, ref curOffset);
+                else
+                {
+                    startRva = _readyToRunReader.ImageReader.ReadInt32(ref curOffset);
+                    if (_readyToRunReader.Machine == Machine.ArmThumb2)
+                    {
+                        // The low bit of this address is set since the function contains thumb code.
+                        // Clear this bit in order to get the "real" RVA of the start of the function.
+                        startRva = (int)(startRva & ~1);
+                    }
+                    if (_readyToRunReader.Machine == Machine.Amd64)
+                    {
+                        endRva = _readyToRunReader.ImageReader.ReadInt32(ref curOffset);
+                    }
+                    unwindRva = _readyToRunReader.ImageReader.ReadInt32(ref curOffset);
+                }
                 int unwindOffset = _readyToRunReader.CompositeReader.GetOffset(unwindRva);
 
                 BaseUnwindInfo unwindInfo = null;
                 if (_readyToRunReader.Machine == Machine.I386)
                 {
-                    unwindInfo = new x86.UnwindInfo(_readyToRunReader.Image, unwindOffset);
+                    unwindInfo = new x86.UnwindInfo(_readyToRunReader.ImageReader, unwindOffset, X86HasFuncletUnwindInfo);
                 }
                 else if (_readyToRunReader.Machine == Machine.Amd64)
                 {
-                    unwindInfo = new Amd64.UnwindInfo(_readyToRunReader.Image, unwindOffset);
+                    unwindInfo = new Amd64.UnwindInfo(_readyToRunReader.ImageReader, unwindOffset);
                 }
                 else if (_readyToRunReader.Machine == Machine.ArmThumb2)
                 {
-                    unwindInfo = new Arm.UnwindInfo(_readyToRunReader.Image, unwindOffset);
+                    unwindInfo = new Arm.UnwindInfo(_readyToRunReader.ImageReader, unwindOffset);
                 }
                 else if (_readyToRunReader.Machine == Machine.Arm64)
                 {
-                    unwindInfo = new Arm64.UnwindInfo(_readyToRunReader.Image, unwindOffset);
+                    unwindInfo = new Arm64.UnwindInfo(_readyToRunReader.ImageReader, unwindOffset);
+                }
+                else if (_readyToRunReader.Machine == Machine.LoongArch64)
+                {
+                    unwindInfo = new LoongArch64.UnwindInfo(_readyToRunReader.ImageReader, unwindOffset);
+                }
+                else if (_readyToRunReader.Machine == Machine.RiscV64)
+                {
+                    unwindInfo = new RiscV64.UnwindInfo(_readyToRunReader.ImageReader, unwindOffset);
+                }
+                else if (_readyToRunReader.Machine == WasmMachine.Wasm32)
+                {
+                    unwindInfo = new Wasm32.UnwindInfo(_readyToRunReader.ImageReader, unwindOffset);
                 }
 
                 if (i == 0 && unwindInfo != null)
                 {
-                    if (_readyToRunReader.Machine == Machine.I386)
+                    if (_readyToRunReader.Machine == Machine.I386 && !X86HasFuncletUnwindInfo)
                     {
                         GcInfoRva = unwindRva;
                     }
@@ -619,13 +710,13 @@ namespace ILCompiler.Reflection.ReadyToRun
                     unwindRva,
                     codeOffset,
                     this,
-                    unwindInfo);
+                    unwindInfo,
+                    isFunclet);
 
                 _runtimeFunctions.Add(rtf);
                 runtimeFunctionId++;
                 codeOffset += rtf.Size;
             }
-
             _size = codeOffset;
         }
     }

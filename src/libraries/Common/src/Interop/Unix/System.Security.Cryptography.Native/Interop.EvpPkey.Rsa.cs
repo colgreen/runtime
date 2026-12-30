@@ -11,14 +11,19 @@ internal static partial class Interop
 {
     internal static partial class Crypto
     {
-        [DllImport(Libraries.CryptoNative)]
-        private static extern SafeEvpPKeyHandle CryptoNative_EvpPKeyCreateRsa(IntPtr rsa);
+        [LibraryImport(Libraries.CryptoNative)]
+        private static unsafe partial SafeEvpPKeyHandle CryptoNative_EvpPKeyCreateRsa(IntPtr rsa);
 
         internal static SafeEvpPKeyHandle EvpPKeyCreateRsa(IntPtr rsa)
         {
             Debug.Assert(rsa != IntPtr.Zero);
 
-            SafeEvpPKeyHandle pkey = CryptoNative_EvpPKeyCreateRsa(rsa);
+            SafeEvpPKeyHandle pkey;
+            // SAFETY: To be audited
+            unsafe
+            {
+                pkey = CryptoNative_EvpPKeyCreateRsa(rsa);
+            }
 
             if (pkey.IsInvalid)
             {
@@ -29,12 +34,17 @@ internal static partial class Interop
             return pkey;
         }
 
-        [DllImport(Libraries.CryptoNative)]
-        private static extern SafeEvpPKeyHandle CryptoNative_RsaGenerateKey(int keySize);
+        [LibraryImport(Libraries.CryptoNative)]
+        private static unsafe partial SafeEvpPKeyHandle CryptoNative_RsaGenerateKey(int keySize);
 
         internal static SafeEvpPKeyHandle RsaGenerateKey(int keySize)
         {
-            SafeEvpPKeyHandle pkey = CryptoNative_RsaGenerateKey(keySize);
+            SafeEvpPKeyHandle pkey;
+            // SAFETY: To be audited
+            unsafe
+            {
+                pkey = CryptoNative_RsaGenerateKey(keySize);
+            }
 
             if (pkey.IsInvalid)
             {
@@ -45,9 +55,10 @@ internal static partial class Interop
             return pkey;
         }
 
-        [DllImport(Libraries.CryptoNative)]
-        private static extern int CryptoNative_RsaDecrypt(
+        [LibraryImport(Libraries.CryptoNative)]
+        private static unsafe partial int CryptoNative_RsaDecrypt(
             SafeEvpPKeyHandle pkey,
+            IntPtr extraHandle,
             ref byte source,
             int sourceLength,
             RSAEncryptionPaddingMode paddingMode,
@@ -62,14 +73,20 @@ internal static partial class Interop
             IntPtr digestAlgorithm,
             Span<byte> destination)
         {
-            int written = CryptoNative_RsaDecrypt(
-                pkey,
-                ref MemoryMarshal.GetReference(source),
-                source.Length,
-                paddingMode,
-                digestAlgorithm,
-                ref MemoryMarshal.GetReference(destination),
-                destination.Length);
+            int written;
+            // SAFETY: To be audited
+            unsafe
+            {
+                written = CryptoNative_RsaDecrypt(
+                    pkey,
+                    pkey.ExtraHandle,
+                    ref MemoryMarshal.GetReference(source),
+                    source.Length,
+                    paddingMode,
+                    digestAlgorithm,
+                    ref MemoryMarshal.GetReference(destination),
+                    destination.Length);
+            }
 
             if (written < 0)
             {
@@ -80,9 +97,10 @@ internal static partial class Interop
             return written;
         }
 
-        [DllImport(Libraries.CryptoNative)]
-        private static extern int CryptoNative_RsaEncrypt(
+        [LibraryImport(Libraries.CryptoNative)]
+        private static unsafe partial int CryptoNative_RsaEncrypt(
             SafeEvpPKeyHandle pkey,
+            IntPtr extraHandle,
             ref byte source,
             int sourceLength,
             RSAEncryptionPaddingMode paddingMode,
@@ -97,14 +115,20 @@ internal static partial class Interop
             IntPtr digestAlgorithm,
             Span<byte> destination)
         {
-            int written = CryptoNative_RsaEncrypt(
-                pkey,
-                ref MemoryMarshal.GetReference(source),
-                source.Length,
-                paddingMode,
-                digestAlgorithm,
-                ref MemoryMarshal.GetReference(destination),
-                destination.Length);
+            int written;
+            // SAFETY: To be audited
+            unsafe
+            {
+                written = CryptoNative_RsaEncrypt(
+                    pkey,
+                    pkey.ExtraHandle,
+                    ref MemoryMarshal.GetReference(source),
+                    source.Length,
+                    paddingMode,
+                    digestAlgorithm,
+                    ref MemoryMarshal.GetReference(destination),
+                    destination.Length);
+            }
 
             if (written < 0)
             {
@@ -115,9 +139,10 @@ internal static partial class Interop
             return written;
         }
 
-        [DllImport(Libraries.CryptoNative)]
-        private static extern int CryptoNative_RsaSignHash(
+        [LibraryImport(Libraries.CryptoNative)]
+        private static unsafe partial int CryptoNative_RsaSignHash(
             SafeEvpPKeyHandle pkey,
+            IntPtr extraHandle,
             RSASignaturePaddingMode paddingMode,
             IntPtr digestAlgorithm,
             ref byte hash,
@@ -128,18 +153,28 @@ internal static partial class Interop
         internal static int RsaSignHash(
             SafeEvpPKeyHandle pkey,
             RSASignaturePaddingMode paddingMode,
-            IntPtr digestAlgorithm,
+            HashAlgorithmName digestAlgorithm,
             ReadOnlySpan<byte> hash,
             Span<byte> destination)
         {
-            int written = CryptoNative_RsaSignHash(
-                pkey,
-                paddingMode,
-                digestAlgorithm,
-                ref MemoryMarshal.GetReference(hash),
-                hash.Length,
-                ref MemoryMarshal.GetReference(destination),
-                destination.Length);
+            ArgumentNullException.ThrowIfNull(digestAlgorithm.Name, nameof(digestAlgorithm));
+
+            (IntPtr digestAlgorithmPtr, _) = Interop.Crypto.HashAlgorithmToEvp(digestAlgorithm.Name);
+
+            int written;
+            // SAFETY: To be audited
+            unsafe
+            {
+                written = CryptoNative_RsaSignHash(
+                    pkey,
+                    pkey.ExtraHandle,
+                    paddingMode,
+                    digestAlgorithmPtr,
+                    ref MemoryMarshal.GetReference(hash),
+                    hash.Length,
+                    ref MemoryMarshal.GetReference(destination),
+                    destination.Length);
+            }
 
             if (written < 0)
             {
@@ -150,9 +185,10 @@ internal static partial class Interop
             return written;
         }
 
-        [DllImport(Libraries.CryptoNative)]
-        private static extern int CryptoNative_RsaVerifyHash(
+        [LibraryImport(Libraries.CryptoNative)]
+        private static unsafe partial int CryptoNative_RsaVerifyHash(
             SafeEvpPKeyHandle pkey,
+            IntPtr extraHandle,
             RSASignaturePaddingMode paddingMode,
             IntPtr digestAlgorithm,
             ref byte hash,
@@ -163,18 +199,28 @@ internal static partial class Interop
         internal static bool RsaVerifyHash(
             SafeEvpPKeyHandle pkey,
             RSASignaturePaddingMode paddingMode,
-            IntPtr digestAlgorithm,
+            HashAlgorithmName digestAlgorithm,
             ReadOnlySpan<byte> hash,
             ReadOnlySpan<byte> signature)
         {
-            int ret = CryptoNative_RsaVerifyHash(
-                pkey,
-                paddingMode,
-                digestAlgorithm,
-                ref MemoryMarshal.GetReference(hash),
-                hash.Length,
-                ref MemoryMarshal.GetReference(signature),
-                signature.Length);
+            ArgumentNullException.ThrowIfNull(digestAlgorithm.Name, nameof(digestAlgorithm));
+
+            (IntPtr digestAlgorithmPtr, _) = Interop.Crypto.HashAlgorithmToEvp(digestAlgorithm.Name);
+
+            int ret;
+            // SAFETY: To be audited
+            unsafe
+            {
+                ret = CryptoNative_RsaVerifyHash(
+                    pkey,
+                    pkey.ExtraHandle,
+                    paddingMode,
+                    digestAlgorithmPtr,
+                    ref MemoryMarshal.GetReference(hash),
+                    hash.Length,
+                    ref MemoryMarshal.GetReference(signature),
+                    signature.Length);
+            }
 
             if (ret == 1)
             {

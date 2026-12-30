@@ -55,6 +55,7 @@ namespace System.SpanTests
         [Fact]
         public static void EqualityBasedOnLocationNotConstructor()
         {
+            // SAFETY: To be audited
             unsafe
             {
                 int[] a = { 91, 92, 93, 94, 95 };
@@ -98,7 +99,7 @@ namespace System.SpanTests
 #pragma warning disable 0618
                 bool result = left.Equals(new object());
 #pragma warning restore 0618
-                Assert.True(false);
+                Assert.Fail();
             }
             catch (Exception ex)
             {

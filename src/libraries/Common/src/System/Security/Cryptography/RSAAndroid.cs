@@ -1,8 +1,9 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Buffers;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Formats.Asn1;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -13,11 +14,11 @@ namespace System.Security.Cryptography
 {
     internal static partial class RSAImplementation
     {
-        public sealed partial class RSAAndroid : RSA
+        public sealed partial class RSAAndroid : RSA, IRuntimeAlgorithm
         {
             private const int BitsPerByte = 8;
 
-            private Lazy<SafeRsaHandle> _key;
+            private Lazy<SafeRsaHandle>? _key;
 
             public RSAAndroid()
                 : this(2048)
@@ -56,7 +57,12 @@ namespace System.Security.Cryptography
 
             private void SetKeySizeFromHandle(SafeRsaHandle key)
             {
-                int keySize = BitsPerByte * Interop.AndroidCrypto.RsaSize(key);
+                int keySize;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    keySize = BitsPerByte * Interop.AndroidCrypto.RsaSize(key);
+                }
 
                 // In the event that a key was loaded via ImportParameters or an IntPtr/SafeHandle
                 // it could be outside of the bounds that we currently represent as "legal key sizes".
@@ -75,15 +81,18 @@ namespace System.Security.Cryptography
 
             public override byte[] Decrypt(byte[] data, RSAEncryptionPadding padding)
             {
-                if (data == null)
-                    throw new ArgumentNullException(nameof(data));
-                if (padding == null)
-                    throw new ArgumentNullException(nameof(padding));
+                ArgumentNullException.ThrowIfNull(data);
+                ArgumentNullException.ThrowIfNull(padding);
 
-                Interop.AndroidCrypto.RsaPadding rsaPadding = GetInteropPadding(padding, out RsaPaddingProcessor? oaepProcessor);
+                Interop.AndroidCrypto.RsaPadding rsaPadding = GetInteropPadding(padding);
                 SafeRsaHandle key = GetKey();
 
-                int rsaSize = Interop.AndroidCrypto.RsaSize(key);
+                int rsaSize;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    rsaSize = Interop.AndroidCrypto.RsaSize(key);
+                }
                 Span<byte> destination = default;
                 byte[] buf = CryptoPool.Rent(rsaSize);
 
@@ -91,7 +100,7 @@ namespace System.Security.Cryptography
                 {
                     destination = new Span<byte>(buf, 0, rsaSize);
 
-                    if (!TryDecrypt(key, data, destination, rsaPadding, oaepProcessor, out int bytesWritten))
+                    if (!TryDecrypt(key, data, destination, rsaPadding, out int bytesWritten))
                     {
                         Debug.Fail($"{nameof(TryDecrypt)} should not return false for RSA_size buffer");
                         throw new CryptographicException();
@@ -112,25 +121,27 @@ namespace System.Security.Cryptography
                 RSAEncryptionPadding padding,
                 out int bytesWritten)
             {
-                if (padding == null)
-                {
-                    throw new ArgumentNullException(nameof(padding));
-                }
+                ArgumentNullException.ThrowIfNull(padding);
 
-                Interop.AndroidCrypto.RsaPadding rsaPadding = GetInteropPadding(padding, out RsaPaddingProcessor? oaepProcessor);
+                Interop.AndroidCrypto.RsaPadding rsaPadding = GetInteropPadding(padding);
                 SafeRsaHandle key = GetKey();
 
-                int keySizeBytes = Interop.AndroidCrypto.RsaSize(key);
+                int keySizeBytes;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    keySizeBytes = Interop.AndroidCrypto.RsaSize(key);
+                }
 
                 // Android does not take a length value for the destination, so it can write out of bounds.
                 // To prevent the OOB write, decrypt into a temporary buffer.
                 if (destination.Length < keySizeBytes)
                 {
-                    Span<byte> tmp = stackalloc byte[0];
+                    scoped Span<byte> tmp;
                     byte[]? rent = null;
 
                     // RSA up through 4096 stackalloc
-                    if (keySizeBytes <= 512)
+                    if ((uint)keySizeBytes <= 512)
                     {
                         tmp = stackalloc byte[keySizeBytes];
                     }
@@ -140,7 +151,7 @@ namespace System.Security.Cryptography
                         tmp = rent;
                     }
 
-                    bool ret = TryDecrypt(key, data, tmp, rsaPadding, oaepProcessor, out bytesWritten);
+                    bool ret = TryDecrypt(key, data, tmp, rsaPadding, out bytesWritten);
 
                     if (ret)
                     {
@@ -168,7 +179,7 @@ namespace System.Security.Cryptography
                     return ret;
                 }
 
-                return TryDecrypt(key, data, destination, rsaPadding, oaepProcessor, out bytesWritten);
+                return TryDecrypt(key, data, destination, rsaPadding, out bytesWritten);
             }
 
             private static bool TryDecrypt(
@@ -176,19 +187,17 @@ namespace System.Security.Cryptography
                 ReadOnlySpan<byte> data,
                 Span<byte> destination,
                 Interop.AndroidCrypto.RsaPadding rsaPadding,
-                RsaPaddingProcessor? rsaPaddingProcessor,
                 out int bytesWritten)
             {
-                // If rsaPadding is PKCS1 or OAEP-SHA1 then no depadding method should be present.
-                // If rsaPadding is NoPadding then a depadding method should be present.
-                Debug.Assert(
-                    (rsaPadding == Interop.AndroidCrypto.RsaPadding.NoPadding) ==
-                    (rsaPaddingProcessor != null));
-
                 // Caller should have already checked this.
                 Debug.Assert(!key.IsInvalid);
 
-                int rsaSize = Interop.AndroidCrypto.RsaSize(key);
+                int rsaSize;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    rsaSize = Interop.AndroidCrypto.RsaSize(key);
+                }
 
                 if (data.Length != rsaSize)
                 {
@@ -201,66 +210,32 @@ namespace System.Security.Cryptography
                     return false;
                 }
 
-                Span<byte> decryptBuf = destination;
-                byte[]? paddingBuf = null;
-
-                if (rsaPaddingProcessor != null)
-                {
-                    paddingBuf = CryptoPool.Rent(rsaSize);
-                    decryptBuf = paddingBuf;
-                }
-
-                try
-                {
-                    int returnValue = Interop.AndroidCrypto.RsaPrivateDecrypt(data.Length, data, decryptBuf, key, rsaPadding);
-                    CheckReturn(returnValue);
-
-                    if (rsaPaddingProcessor != null)
-                    {
-                        return rsaPaddingProcessor.DepadOaep(paddingBuf, destination, out bytesWritten);
-                    }
-                    else
-                    {
-                        // If the padding mode is RSA_NO_PADDING then the size of the decrypted block
-                        // will be RSA_size. If any padding was used, then some amount (determined by the padding algorithm)
-                        // will have been reduced, and only returnValue bytes were part of the decrypted
-                        // body.  Either way, we can just use returnValue, but some additional bytes may have been overwritten
-                        // in the destination span.
-                        bytesWritten = returnValue;
-                    }
-
-                    return true;
-                }
-                finally
-                {
-                    if (paddingBuf != null)
-                    {
-                        // DecryptBuf is paddingBuf if paddingBuf is not null, erase it before returning it.
-                        // If paddingBuf IS null then decryptBuf was destination, and shouldn't be cleared.
-                        CryptographicOperations.ZeroMemory(decryptBuf);
-                        CryptoPool.Return(paddingBuf, clearSize: 0);
-                    }
-                }
+                int returnValue = Interop.AndroidCrypto.RsaPrivateDecrypt(data.Length, data, destination, key, rsaPadding);
+                CheckReturn(returnValue);
+                bytesWritten = returnValue;
+                return true;
             }
 
             public override byte[] Encrypt(byte[] data, RSAEncryptionPadding padding)
             {
-                if (data == null)
-                    throw new ArgumentNullException(nameof(data));
-                if (padding == null)
-                    throw new ArgumentNullException(nameof(padding));
+                ArgumentNullException.ThrowIfNull(data);
+                ArgumentNullException.ThrowIfNull(padding);
 
-                Interop.AndroidCrypto.RsaPadding rsaPadding = GetInteropPadding(padding, out RsaPaddingProcessor? oaepProcessor);
+                Interop.AndroidCrypto.RsaPadding rsaPadding = GetInteropPadding(padding);
                 SafeRsaHandle key = GetKey();
 
-                byte[] buf = new byte[Interop.AndroidCrypto.RsaSize(key)];
+                byte[] buf;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    buf = new byte[Interop.AndroidCrypto.RsaSize(key)];
+                }
 
                 bool encrypted = TryEncrypt(
                     key,
                     data,
                     buf,
                     rsaPadding,
-                    oaepProcessor,
                     out int bytesWritten);
 
                 if (!encrypted || bytesWritten != buf.Length)
@@ -274,15 +249,12 @@ namespace System.Security.Cryptography
 
             public override bool TryEncrypt(ReadOnlySpan<byte> data, Span<byte> destination, RSAEncryptionPadding padding, out int bytesWritten)
             {
-                if (padding == null)
-                {
-                    throw new ArgumentNullException(nameof(padding));
-                }
+                ArgumentNullException.ThrowIfNull(padding);
 
-                Interop.AndroidCrypto.RsaPadding rsaPadding = GetInteropPadding(padding, out RsaPaddingProcessor? oaepProcessor);
+                Interop.AndroidCrypto.RsaPadding rsaPadding = GetInteropPadding(padding);
                 SafeRsaHandle key = GetKey();
 
-                return TryEncrypt(key, data, destination, rsaPadding, oaepProcessor, out bytesWritten);
+                return TryEncrypt(key, data, destination, rsaPadding, out bytesWritten);
             }
 
             private static bool TryEncrypt(
@@ -290,10 +262,14 @@ namespace System.Security.Cryptography
                 ReadOnlySpan<byte> data,
                 Span<byte> destination,
                 Interop.AndroidCrypto.RsaPadding rsaPadding,
-                RsaPaddingProcessor? rsaPaddingProcessor,
                 out int bytesWritten)
             {
-                int rsaSize = Interop.AndroidCrypto.RsaSize(key);
+                int rsaSize;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    rsaSize = Interop.AndroidCrypto.RsaSize(key);
+                }
 
                 if (destination.Length < rsaSize)
                 {
@@ -301,60 +277,39 @@ namespace System.Security.Cryptography
                     return false;
                 }
 
-                int returnValue;
-
-                if (rsaPaddingProcessor != null)
-                {
-                    Debug.Assert(rsaPadding == Interop.AndroidCrypto.RsaPadding.NoPadding);
-                    byte[] rented = CryptoPool.Rent(rsaSize);
-                    Span<byte> tmp = new Span<byte>(rented, 0, rsaSize);
-
-                    try
-                    {
-                        rsaPaddingProcessor.PadOaep(data, tmp);
-                        returnValue = Interop.AndroidCrypto.RsaPublicEncrypt(tmp.Length, tmp, destination, key, rsaPadding);
-                    }
-                    finally
-                    {
-                        CryptographicOperations.ZeroMemory(tmp);
-                        CryptoPool.Return(rented, clearSize: 0);
-                    }
-                }
-                else
-                {
-                    Debug.Assert(rsaPadding != Interop.AndroidCrypto.RsaPadding.NoPadding);
-
-                    returnValue = Interop.AndroidCrypto.RsaPublicEncrypt(data.Length, data, destination, key, rsaPadding);
-                }
-
+                int returnValue = Interop.AndroidCrypto.RsaPublicEncrypt(data.Length, data, destination, key, rsaPadding);
                 CheckReturn(returnValue);
-
                 bytesWritten = returnValue;
                 Debug.Assert(returnValue == rsaSize, $"{returnValue} != {rsaSize}");
                 return true;
 
             }
 
-            private static Interop.AndroidCrypto.RsaPadding GetInteropPadding(
-                RSAEncryptionPadding padding,
-                out RsaPaddingProcessor? rsaPaddingProcessor)
+            private static Interop.AndroidCrypto.RsaPadding GetInteropPadding(RSAEncryptionPadding padding)
             {
                 if (padding == RSAEncryptionPadding.Pkcs1)
                 {
-                    rsaPaddingProcessor = null;
                     return Interop.AndroidCrypto.RsaPadding.Pkcs1;
                 }
 
                 if (padding == RSAEncryptionPadding.OaepSHA1)
                 {
-                    rsaPaddingProcessor = null;
                     return Interop.AndroidCrypto.RsaPadding.OaepSHA1;
                 }
 
-                if (padding.Mode == RSAEncryptionPaddingMode.Oaep)
+                if (padding == RSAEncryptionPadding.OaepSHA256)
                 {
-                    rsaPaddingProcessor = RsaPaddingProcessor.OpenProcessor(padding.OaepHashAlgorithm);
-                    return Interop.AndroidCrypto.RsaPadding.NoPadding;
+                    return Interop.AndroidCrypto.RsaPadding.OaepSHA256;
+                }
+
+                if (padding == RSAEncryptionPadding.OaepSHA384)
+                {
+                    return Interop.AndroidCrypto.RsaPadding.OaepSHA384;
+                }
+
+                if (padding == RSAEncryptionPadding.OaepSHA512)
+                {
+                    return Interop.AndroidCrypto.RsaPadding.OaepSHA512;
                 }
 
                 throw PaddingModeNotSupported();
@@ -381,10 +336,12 @@ namespace System.Security.Cryptography
                 ValidateParameters(ref parameters);
                 ThrowIfDisposed();
 
-                if (parameters.Exponent == null || parameters.Modulus == null)
+                if (parameters.Exponent == null || !parameters.Modulus.AsSpan().ContainsAnyExcept((byte)0))
                 {
                     throw new CryptographicException(SR.Cryptography_InvalidRsaParameters);
                 }
+
+                Debug.Assert(parameters.Modulus is not null);
 
                 // Check that either all parameters are not null or all are null, if a subset were set, then the parameters are invalid.
                 // If the parameters are all not null, verify the integrity of their lengths.
@@ -425,36 +382,46 @@ namespace System.Security.Cryptography
                     }
                 }
 
-                SafeRsaHandle key = Interop.AndroidCrypto.RsaCreate();
+                SafeRsaHandle key;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    key = Interop.AndroidCrypto.RsaCreate();
+                }
                 bool imported = false;
 
                 if (key is null || key.IsInvalid)
                 {
+                    key?.Dispose();
                     throw new CryptographicException();
                 }
 
                 try
                 {
-                    if (!Interop.AndroidCrypto.SetRsaParameters(
-                        key,
-                        parameters.Modulus,
-                        parameters.Modulus != null ? parameters.Modulus.Length : 0,
-                        parameters.Exponent,
-                        parameters.Exponent != null ? parameters.Exponent.Length : 0,
-                        parameters.D,
-                        parameters.D != null ? parameters.D.Length : 0,
-                        parameters.P,
-                        parameters.P != null ? parameters.P.Length : 0,
-                        parameters.DP,
-                        parameters.DP != null ? parameters.DP.Length : 0,
-                        parameters.Q,
-                        parameters.Q != null ? parameters.Q.Length : 0,
-                        parameters.DQ,
-                        parameters.DQ != null ? parameters.DQ.Length : 0,
-                        parameters.InverseQ,
-                        parameters.InverseQ != null ? parameters.InverseQ.Length : 0))
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        throw new CryptographicException();
+                        if (!Interop.AndroidCrypto.SetRsaParameters(
+                            key,
+                            parameters.Modulus,
+                            parameters.Modulus != null ? parameters.Modulus.Length : 0,
+                            parameters.Exponent,
+                            parameters.Exponent != null ? parameters.Exponent.Length : 0,
+                            parameters.D,
+                            parameters.D != null ? parameters.D.Length : 0,
+                            parameters.P,
+                            parameters.P != null ? parameters.P.Length : 0,
+                            parameters.DP,
+                            parameters.DP != null ? parameters.DP.Length : 0,
+                            parameters.Q,
+                            parameters.Q != null ? parameters.Q.Length : 0,
+                            parameters.DQ,
+                            parameters.DQ != null ? parameters.DQ.Length : 0,
+                            parameters.InverseQ,
+                            parameters.InverseQ != null ? parameters.InverseQ.Length : 0))
+                        {
+                            throw new CryptographicException();
+                        }
                     }
 
                     imported = true;
@@ -472,53 +439,53 @@ namespace System.Security.Cryptography
                 SetKeySizeFromHandle(key);
             }
 
-            public override unsafe void ImportRSAPublicKey(ReadOnlySpan<byte> source, out int bytesRead)
+            public override void ImportRSAPublicKey(ReadOnlySpan<byte> source, out int bytesRead)
             {
                 ThrowIfDisposed();
 
-                fixed (byte* ptr = &MemoryMarshal.GetReference(source))
+                ReadOnlySpan<byte> subjectPublicKey;
+
+                try
                 {
-                    using (MemoryManager<byte> manager = new PointerMemoryManager<byte>(ptr, source.Length))
-                    {
-                        ReadOnlyMemory<byte> subjectPublicKey;
-                        try
-                        {
-                            AsnReader reader = new AsnReader(manager.Memory, AsnEncodingRules.BER);
-                            subjectPublicKey = reader.PeekEncodedValue();
-                        }
-                        catch (AsnContentException e)
-                        {
-                            throw new CryptographicException(SR.Cryptography_Der_Invalid_Encoding, e);
-                        }
-
-                        // Decoding the key on Android requires the encoded SubjectPublicKeyInfo,
-                        // not just the SubjectPublicKey, so we construct one.
-                        SubjectPublicKeyInfoAsn spki = new SubjectPublicKeyInfoAsn
-                        {
-                            Algorithm = new AlgorithmIdentifierAsn
-                            {
-                                Algorithm = Oids.Rsa,
-                                Parameters = AlgorithmIdentifierAsn.ExplicitDerNull,
-                            },
-                            SubjectPublicKey = subjectPublicKey,
-                        };
-
-                        AsnWriter writer = new AsnWriter(AsnEncodingRules.DER);
-                        spki.Encode(writer);
-
-                        SafeRsaHandle key = Interop.AndroidCrypto.DecodeRsaSubjectPublicKeyInfo(writer.Encode());
-                        if (key is null || key.IsInvalid)
-                        {
-                            throw new CryptographicException();
-                        }
-
-                        FreeKey();
-                        _key = new Lazy<SafeRsaHandle>(key);
-                        SetKeySizeFromHandle(key);
-
-                        bytesRead = subjectPublicKey.Length;
-                    }
+                    ValueAsnReader reader = new ValueAsnReader(source, AsnEncodingRules.BER);
+                    subjectPublicKey = reader.PeekEncodedValue();
                 }
+                catch (AsnContentException e)
+                {
+                    throw new CryptographicException(SR.Cryptography_Der_Invalid_Encoding, e);
+                }
+
+                // Decoding the key on Android requires the encoded SubjectPublicKeyInfo,
+                // not just the SubjectPublicKey, so we construct one.
+                ValueSubjectPublicKeyInfoAsn spki = new ValueSubjectPublicKeyInfoAsn
+                {
+                    Algorithm = new ValueAlgorithmIdentifierAsn
+                    {
+                        Algorithm = Oids.Rsa,
+                        Parameters = AlgorithmIdentifierAsn.ExplicitDerNull.Span,
+                    },
+                    SubjectPublicKey = subjectPublicKey,
+                };
+
+                AsnWriter writer = new AsnWriter(AsnEncodingRules.DER);
+                spki.Encode(writer);
+
+                SafeRsaHandle key = writer.Encode(static (encoded) =>
+                {
+                    return Interop.AndroidCrypto.DecodeRsaSubjectPublicKeyInfo(encoded);
+                });
+
+                if (key is null || key.IsInvalid)
+                {
+                    key?.Dispose();
+                    throw new CryptographicException();
+                }
+
+                FreeKey();
+                _key = new Lazy<SafeRsaHandle>(key);
+                SetKeySizeFromHandle(key);
+
+                bytesRead = subjectPublicKey.Length;
             }
 
             public override void ImportEncryptedPkcs8PrivateKey(
@@ -544,7 +511,7 @@ namespace System.Security.Cryptography
                 if (disposing)
                 {
                     FreeKey();
-                    _key = null!;
+                    _key = null;
                 }
 
                 base.Dispose(disposing);
@@ -596,12 +563,10 @@ namespace System.Security.Cryptography
                 return true;
             }
 
+            [MemberNotNull(nameof(_key))]
             private void ThrowIfDisposed()
             {
-                if (_key == null)
-                {
-                    throw new ObjectDisposedException(nameof(RSA));
-                }
+                ObjectDisposedException.ThrowIf(_key is null, this);
             }
 
             private SafeRsaHandle GetKey()
@@ -636,11 +601,17 @@ namespace System.Security.Cryptography
 
             private SafeRsaHandle GenerateKey()
             {
-                SafeRsaHandle key = Interop.AndroidCrypto.RsaCreate();
+                SafeRsaHandle key;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    key = Interop.AndroidCrypto.RsaCreate();
+                }
                 bool generated = false;
 
                 if (key is null || key.IsInvalid)
                 {
+                    key?.Dispose();
                     throw new CryptographicException();
                 }
 
@@ -649,9 +620,14 @@ namespace System.Security.Cryptography
                     // The documentation for RSA_generate_key_ex does not say that it returns only
                     // 0 or 1, so the call marshals it back as a full Int32 and checks for a value
                     // of 1 explicitly.
-                    int response = Interop.AndroidCrypto.RsaGenerateKeyEx(
-                        key,
-                        KeySize);
+                    int response;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        response = Interop.AndroidCrypto.RsaGenerateKeyEx(
+                            key,
+                            KeySize);
+                    }
 
                     CheckBoolReturn(response);
                     generated = true;
@@ -667,30 +643,18 @@ namespace System.Security.Cryptography
                 return key;
             }
 
-            protected override byte[] HashData(byte[] data, int offset, int count, HashAlgorithmName hashAlgorithm) =>
-                AsymmetricAlgorithmHelpers.HashData(data, offset, count, hashAlgorithm);
-
-            protected override byte[] HashData(Stream data, HashAlgorithmName hashAlgorithm) =>
-                AsymmetricAlgorithmHelpers.HashData(data, hashAlgorithm);
-
-            protected override bool TryHashData(ReadOnlySpan<byte> data, Span<byte> destination, HashAlgorithmName hashAlgorithm, out int bytesWritten) =>
-                AsymmetricAlgorithmHelpers.TryHashData(data, destination, hashAlgorithm, out bytesWritten);
-
             public override byte[] SignHash(byte[] hash, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
             {
-                if (hash == null)
-                    throw new ArgumentNullException(nameof(hash));
-                if (string.IsNullOrEmpty(hashAlgorithm.Name))
-                    throw HashAlgorithmNameNullOrEmpty();
-                if (padding == null)
-                    throw new ArgumentNullException(nameof(padding));
+                ArgumentNullException.ThrowIfNull(hash);
+                ArgumentException.ThrowIfNullOrEmpty(hashAlgorithm.Name, nameof(hashAlgorithm));
+                ArgumentNullException.ThrowIfNull(padding);
 
                 if (!TrySignHash(
                     hash,
                     Span<byte>.Empty,
                     hashAlgorithm, padding,
                     true,
-                    out int bytesWritten,
+                    out _,
                     out byte[]? signature))
                 {
                     Debug.Fail("TrySignHash should not return false in allocation mode");
@@ -708,14 +672,8 @@ namespace System.Security.Cryptography
                 RSASignaturePadding padding,
                 out int bytesWritten)
             {
-                if (string.IsNullOrEmpty(hashAlgorithm.Name))
-                {
-                    throw HashAlgorithmNameNullOrEmpty();
-                }
-                if (padding == null)
-                {
-                    throw new ArgumentNullException(nameof(padding));
-                }
+                ArgumentException.ThrowIfNullOrEmpty(hashAlgorithm.Name, nameof(hashAlgorithm));
+                ArgumentNullException.ThrowIfNull(padding);
 
                 bool ret = TrySignHash(
                     hash,
@@ -748,10 +706,14 @@ namespace System.Security.Cryptography
                     throw PaddingModeNotSupported();
                 }
 
-                RsaPaddingProcessor processor = RsaPaddingProcessor.OpenProcessor(hashAlgorithm);
                 SafeRsaHandle rsa = GetKey();
 
-                int bytesRequired = Interop.AndroidCrypto.RsaSize(rsa);
+                int bytesRequired;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    bytesRequired = Interop.AndroidCrypto.RsaSize(rsa);
+                }
 
                 if (allocateSignature)
                 {
@@ -771,11 +733,11 @@ namespace System.Security.Cryptography
 
                 if (padding.Mode == RSASignaturePaddingMode.Pkcs1)
                 {
-                    processor.PadPkcs1Signature(hash, encodedBytes);
+                    RsaPaddingProcessor.PadPkcs1Signature(hashAlgorithm, hash, encodedBytes);
                 }
                 else if (padding.Mode == RSASignaturePaddingMode.Pss)
                 {
-                    processor.EncodePss(hash, encodedBytes, KeySize);
+                    RsaPaddingProcessor.EncodePss(hashAlgorithm, hash, encodedBytes, KeySize);
                 }
                 else
                 {
@@ -803,44 +765,36 @@ namespace System.Security.Cryptography
                 HashAlgorithmName hashAlgorithm,
                 RSASignaturePadding padding)
             {
-                if (hash == null)
-                {
-                    throw new ArgumentNullException(nameof(hash));
-                }
-                if (signature == null)
-                {
-                    throw new ArgumentNullException(nameof(signature));
-                }
+                ArgumentNullException.ThrowIfNull(hash);
+                ArgumentNullException.ThrowIfNull(signature);
 
                 return VerifyHash(new ReadOnlySpan<byte>(hash), new ReadOnlySpan<byte>(signature), hashAlgorithm, padding);
             }
 
             public override bool VerifyHash(ReadOnlySpan<byte> hash, ReadOnlySpan<byte> signature, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
             {
-                if (string.IsNullOrEmpty(hashAlgorithm.Name))
-                {
-                    throw HashAlgorithmNameNullOrEmpty();
-                }
-                if (padding == null)
-                {
-                    throw new ArgumentNullException(nameof(padding));
-                }
+                ArgumentException.ThrowIfNullOrEmpty(hashAlgorithm.Name, nameof(hashAlgorithm));
+                ArgumentNullException.ThrowIfNull(padding);
                 if (padding != RSASignaturePadding.Pkcs1 && padding != RSASignaturePadding.Pss)
                 {
                     throw PaddingModeNotSupported();
                 }
 
-                RsaPaddingProcessor processor = RsaPaddingProcessor.OpenProcessor(hashAlgorithm);
                 SafeRsaHandle rsa = GetKey();
 
-                int requiredBytes = Interop.AndroidCrypto.RsaSize(rsa);
+                int requiredBytes;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    requiredBytes = Interop.AndroidCrypto.RsaSize(rsa);
+                }
 
                 if (signature.Length != requiredBytes)
                 {
                     return false;
                 }
 
-                if (hash.Length != processor.HashLength)
+                if (hash.Length != RsaPaddingProcessor.HashLength(hashAlgorithm))
                 {
                     return false;
                 }
@@ -867,14 +821,14 @@ namespace System.Security.Cryptography
                     {
                         byte[] repadRent = CryptoPool.Rent(unwrapped.Length);
                         Span<byte> repadded = repadRent.AsSpan(0, requiredBytes);
-                        processor.PadPkcs1Signature(hash, repadded);
+                        RsaPaddingProcessor.PadPkcs1Signature(hashAlgorithm, hash, repadded);
                         bool valid = CryptographicOperations.FixedTimeEquals(repadded, unwrapped);
                         CryptoPool.Return(repadRent, requiredBytes);
                         return valid;
                     }
                     else if (padding == RSASignaturePadding.Pss)
                     {
-                        return processor.VerifyPss(hash, unwrapped, KeySize);
+                        return RsaPaddingProcessor.VerifyPss(hashAlgorithm, hash, unwrapped, KeySize);
                     }
                     else
                     {
@@ -890,13 +844,14 @@ namespace System.Security.Cryptography
                 throw PaddingModeNotSupported();
             }
 
-            internal SafeRsaHandle DuplicateKeyHandle() => _key.Value.DuplicateHandle();
+            internal SafeRsaHandle DuplicateKeyHandle()
+            {
+                ThrowIfDisposed();
+                return _key.Value.DuplicateHandle();
+            }
 
-            private static Exception PaddingModeNotSupported() =>
+            private static CryptographicException PaddingModeNotSupported() =>
                 new CryptographicException(SR.Cryptography_InvalidPaddingMode);
-
-            private static Exception HashAlgorithmNameNullOrEmpty() =>
-                new ArgumentException(SR.Cryptography_HashAlgorithmNameNullOrEmpty, "hashAlgorithm");
         }
     }
 }

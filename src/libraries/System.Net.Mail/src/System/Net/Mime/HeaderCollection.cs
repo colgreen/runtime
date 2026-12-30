@@ -22,15 +22,7 @@ namespace System.Net.Mime
         public override void Remove(string name)
 #pragma warning restore CS8765
         {
-            if (name == null)
-            {
-                throw new ArgumentNullException(nameof(name));
-            }
-
-            if (name.Length == 0)
-            {
-                throw new ArgumentException(SR.Format(SR.net_emptystringcall, nameof(name)), nameof(name));
-            }
+            ArgumentException.ThrowIfNullOrEmpty(name);
 
             base.Remove(name);
         }
@@ -40,15 +32,7 @@ namespace System.Net.Mime
         public override string? Get(string name)
 #pragma warning restore CS8765
         {
-            if (name == null)
-            {
-                throw new ArgumentNullException(nameof(name));
-            }
-
-            if (name.Length == 0)
-            {
-                throw new ArgumentException(SR.Format(SR.net_emptystringcall, nameof(name)), nameof(name));
-            }
+            ArgumentException.ThrowIfNullOrEmpty(name);
 
             return base.Get(name);
         }
@@ -57,15 +41,7 @@ namespace System.Net.Mime
         public override string[]? GetValues(string name)
 #pragma warning restore CS8765
         {
-            if (name == null)
-            {
-                throw new ArgumentNullException(nameof(name));
-            }
-
-            if (name.Length == 0)
-            {
-                throw new ArgumentException(SR.Format(SR.net_emptystringcall, nameof(name)), nameof(name));
-            }
+            ArgumentException.ThrowIfNullOrEmpty(name);
 
             return base.GetValues(name);
         }
@@ -93,30 +69,15 @@ namespace System.Net.Mime
         public override void Set(string name, string value)
 #pragma warning restore CS8765
         {
-            if (name == null)
-            {
-                throw new ArgumentNullException(nameof(name));
-            }
-
-            if (value == null)
-            {
-                throw new ArgumentNullException(nameof(value));
-            }
-
-            if (name.Length == 0)
-            {
-                throw new ArgumentException(SR.Format(SR.net_emptystringcall, nameof(name)), nameof(name));
-            }
-
-            if (value.Length == 0)
-            {
-                throw new ArgumentException(SR.Format(SR.net_emptystringcall, nameof(value)), nameof(value));
-            }
+            ArgumentException.ThrowIfNullOrEmpty(name);
+            ArgumentException.ThrowIfNullOrEmpty(value);
 
             if (!MimeBasePart.IsAscii(name, false))
             {
                 throw new FormatException(SR.InvalidHeaderName);
             }
+
+            ValidateHeaderValue(name, value);
 
             // normalize the case of well known headers
             name = MailHeaderInfo.NormalizeCase(name);
@@ -131,24 +92,11 @@ namespace System.Net.Mime
         public override void Add(string name, string value)
 #pragma warning restore CS8765
         {
-            if (name == null)
-            {
-                throw new ArgumentNullException(nameof(name));
-            }
-            if (value == null)
-            {
-                throw new ArgumentNullException(nameof(value));
-            }
-            if (name.Length == 0)
-            {
-                throw new ArgumentException(SR.Format(SR.net_emptystringcall, nameof(name)), nameof(name));
-            }
-            if (value.Length == 0)
-            {
-                throw new ArgumentException(SR.Format(SR.net_emptystringcall, nameof(value)), nameof(value));
-            }
+            ArgumentException.ThrowIfNullOrEmpty(name);
+            ArgumentException.ThrowIfNullOrEmpty(value);
 
             MailBnfHelper.ValidateHeaderName(name);
+            ValidateHeaderValue(name, value);
 
             // normalize the case of well known headers
             name = MailHeaderInfo.NormalizeCase(name);
@@ -156,6 +104,22 @@ namespace System.Net.Mime
             value = value.Normalize(NormalizationForm.FormC);
 
             InternalAdd(name, value);
+        }
+
+        /// <summary>Validates header values on a best-effort basis.</summary>
+        private static void ValidateHeaderValue(string name, string value)
+        {
+            // User-settable headers are encoded before sending, so they're excluded from this check.
+            // Most other well-known headers (e.g. Subject, From, To) are overwritten or removed before sending,
+            // and may legitimately contain folded values (e.g. when copying headers from a sent message).
+            // The headers below can be written verbatim, so they must not contain new lines.
+            if (MailBnfHelper.HasCROrLF(value) &&
+                MailHeaderInfo.GetID(name) is
+                    MailHeaderID.ContentID or MailHeaderID.ContentLocation or MailHeaderID.ContentTransferEncoding or
+                    MailHeaderID.Priority or MailHeaderID.Importance or MailHeaderID.XPriority)
+            {
+                throw new ArgumentException(SR.MailHeaderInvalid, nameof(value));
+            }
         }
     }
 }

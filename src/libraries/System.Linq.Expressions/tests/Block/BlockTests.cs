@@ -122,7 +122,7 @@ namespace System.Linq.Expressions.Tests
         }
 
         [Fact]
-        public static void VisitChangingOnlyParmeters()
+        public static void VisitChangingOnlyParameters()
         {
             BlockExpression block = Expression.Block(
                 new[] { Expression.Parameter(typeof(int)), Expression.Parameter(typeof(string)) },
@@ -132,7 +132,7 @@ namespace System.Linq.Expressions.Tests
         }
 
         [Fact]
-        public static void VisitChangingOnlyParmetersMultiStatementBody()
+        public static void VisitChangingOnlyParametersMultiStatementBody()
         {
             BlockExpression block = Expression.Block(
                 new[] { Expression.Parameter(typeof(int)), Expression.Parameter(typeof(string)) },
@@ -143,7 +143,7 @@ namespace System.Linq.Expressions.Tests
         }
 
         [Fact]
-        public static void VisitChangingOnlyParmetersTyped()
+        public static void VisitChangingOnlyParametersTyped()
         {
             BlockExpression block = Expression.Block(
                 typeof(object),
@@ -226,7 +226,6 @@ namespace System.Linq.Expressions.Tests
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/mono/mono/issues/14919", TestRuntimes.Mono)]
         public static void InsignificantBlock()
         {
             Expression<Action> nop = Expression.Lambda<Action>(

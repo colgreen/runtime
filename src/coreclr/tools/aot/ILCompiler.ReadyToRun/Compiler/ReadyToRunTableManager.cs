@@ -7,7 +7,7 @@ using System.Reflection.Metadata;
 
 using ILCompiler.DependencyAnalysis;
 using ILCompiler.DependencyAnalysisFramework;
-
+using ILCompiler.ReadyToRun.TypeSystem;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
@@ -53,17 +53,19 @@ namespace ILCompiler
         private Dictionary<EcmaModule, PerModuleMethodsGenerated> _methodsGenerated = new Dictionary<EcmaModule, PerModuleMethodsGenerated>();
         private List<IMethodNode> _completeSortedMethods = new List<IMethodNode>();
         private List<IMethodNode> _completeSortedGenericMethods = new List<IMethodNode>();
+        private NodeFactory _factory;
 
-        private bool _sortedMethods = false;
+        private bool _sortedMethods;
 
         public MetadataManager(CompilerTypeSystemContext context)
         {
             _typeSystemContext = context;
         }
 
-        public void AttachToDependencyGraph(DependencyAnalyzerBase<NodeFactory> graph)
+        public void AttachToDependencyGraph(DependencyAnalyzerBase<NodeFactory> graph, NodeFactory factory)
         {
             graph.NewMarkedNode += Graph_NewMarkedNode;
+            _factory = factory;
         }
 
         protected virtual void Graph_NewMarkedNode(DependencyNodeCore<NodeFactory> obj)
@@ -77,13 +79,14 @@ namespace ILCompiler
                 {
                     Debug.Assert(!_sortedMethods);
                     MethodDesc method = methodNode.Method;
-                    EcmaModule module = (EcmaModule)((EcmaMethod)method.GetTypicalMethodDefinition()).Module;
+                    EcmaModule module = (EcmaModule)((EcmaMethod)method.GetPrimaryMethodDesc().GetTypicalMethodDefinition()).Module;
                     if (!_methodsGenerated.TryGetValue(module, out var perModuleData))
                     {
                         perModuleData = new PerModuleMethodsGenerated(module);
                         _methodsGenerated[module] = perModuleData;
                     }
-                    if (method.HasInstantiation || method.OwningType.HasInstantiation)
+                    if (method.HasInstantiation || method.OwningType.HasInstantiation || method.IsAsyncVariant() || method is AsyncResumptionStub ||
+                        ((CompilerTypeSystemContext)method.Context).IsUnboxingThunk(method))
                     {
                         perModuleData.GenericMethodsGenerated.Add(methodNode);
                     }
@@ -101,22 +104,40 @@ namespace ILCompiler
             {
                 if (!_sortedMethods)
                 {
-                    TypeSystemComparer comparer = new TypeSystemComparer();
-                    Comparison<IMethodNode> sortHelper = (x, y) => comparer.Compare(x.Method, y.Method);
+                    CompilerComparer comparer = CompilerComparer.Instance;
+                    SortableDependencyNode.ObjectNodeComparer objectNodeComparer = new SortableDependencyNode.ObjectNodeComparer(comparer);
+                    Comparison<IMethodNode> sortHelper = (x, y) =>
+                    {
+                        int nodeComparerResult = objectNodeComparer.Compare((SortableDependencyNode)x, (SortableDependencyNode)y);
+#if DEBUG
+                        int methodOnlyResult = comparer.Compare(x.Method, y.Method);
+
+                        // Assert the two sorting techniques produce the same result unless there is a CustomSort applied
+                        // or MethodWithGCInfo ordering is keeping async resumption stubs next to their target methods.
+                        Debug.Assert((nodeComparerResult == methodOnlyResult) ||
+                            x.Method is AsyncResumptionStub ||
+                            y.Method is AsyncResumptionStub ||
+                            ((x is SortableDependencyNode sortableX && sortableX.CustomSort != int.MaxValue) ||
+                             (y is SortableDependencyNode sortableY && sortableY.CustomSort != int.MaxValue)));
+#endif
+                        return nodeComparerResult;
+                    };
+                    Comparison<IMethodNode> sortHelperNoCustomSort = comparer.Compare;
 
                     List<PerModuleMethodsGenerated> perModuleDatas = new List<PerModuleMethodsGenerated>(_methodsGenerated.Values);
                     perModuleDatas.Sort((x, y) => x.Module.CompareTo(y.Module));
 
                     foreach (var perModuleData in perModuleDatas)
                     {
-                        perModuleData.MethodsGenerated.MergeSort(sortHelper);
-                        perModuleData.GenericMethodsGenerated.MergeSort(sortHelper);
+                        perModuleData.MethodsGenerated.MergeSort(sortHelperNoCustomSort);
+                        perModuleData.GenericMethodsGenerated.MergeSort(sortHelperNoCustomSort);
                         _completeSortedMethods.AddRange(perModuleData.MethodsGenerated);
                         _completeSortedMethods.AddRange(perModuleData.GenericMethodsGenerated);
                         _completeSortedGenericMethods.AddRange(perModuleData.GenericMethodsGenerated);
                     }
                     _completeSortedMethods.MergeSort(sortHelper);
                     _completeSortedGenericMethods.MergeSort(sortHelper);
+
                     _sortedMethods = true;
                 }
             }
@@ -133,7 +154,7 @@ namespace ILCompiler
                 else
                 {
                     // This isn't expected to be needed, and thus isn't implemented
-                    throw new ArgumentException();
+                    throw new ArgumentException(null, nameof(methodCategory));
                 }
             }
             else if (_methodsGenerated.TryGetValue(moduleToEnumerate, out var perModuleData))

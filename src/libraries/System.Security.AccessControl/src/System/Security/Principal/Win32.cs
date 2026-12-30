@@ -3,13 +3,13 @@
 
 //
 
-using Microsoft.Win32;
-using Microsoft.Win32.SafeHandles;
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Runtime.Versioning;
+using System.Text;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 namespace System.Security.Principal
 {
@@ -22,30 +22,44 @@ namespace System.Security.Principal
             if (dwOpenAs == WinSecurityContext.Thread)
                 openAsSelf = false;
 
-            if (!Interop.Advapi32.OpenThreadToken((IntPtr)(-2), dwDesiredAccess, openAsSelf, out phThreadToken))
+            // SAFETY: To be audited
+            unsafe
             {
-                if (dwOpenAs == WinSecurityContext.Both)
+                if (!Interop.Advapi32.OpenThreadToken((IntPtr)(-2), dwDesiredAccess, openAsSelf, out phThreadToken))
                 {
-                    openAsSelf = false;
-                    hr = 0;
-                    if (!Interop.Advapi32.OpenThreadToken((IntPtr)(-2), dwDesiredAccess, openAsSelf, out phThreadToken))
+                    if (dwOpenAs == WinSecurityContext.Both)
+                    {
+                        openAsSelf = false;
+                        hr = 0;
+                        phThreadToken.Dispose();
+                        if (!Interop.Advapi32.OpenThreadToken((IntPtr)(-2), dwDesiredAccess, openAsSelf, out phThreadToken))
+                            hr = Marshal.GetHRForLastWin32Error();
+                    }
+                    else
+                    {
                         hr = Marshal.GetHRForLastWin32Error();
-                }
-                else
-                {
-                    hr = Marshal.GetHRForLastWin32Error();
+                    }
                 }
             }
-            if (hr != 0) phThreadToken = null;
+            if (hr != 0)
+            {
+                phThreadToken.Dispose();
+                phThreadToken = null;
+            }
+
             return hr;
         }
 
         internal static int SetThreadToken(SafeTokenHandle? hToken)
         {
             int hr = 0;
-            if (!Interop.Advapi32.SetThreadToken(IntPtr.Zero, hToken))
+            // SAFETY: To be audited
+            unsafe
             {
-                hr = Marshal.GetHRForLastWin32Error();
+                if (!Interop.Advapi32.SetThreadToken(IntPtr.Zero, hToken))
+                {
+                    hr = Marshal.GetHRForLastWin32Error();
+                }
             }
             return hr;
         }

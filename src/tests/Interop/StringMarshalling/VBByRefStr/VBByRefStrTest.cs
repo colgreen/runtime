@@ -5,14 +5,17 @@ using System.Runtime.InteropServices;
 using System;
 using System.Reflection;
 using System.Text;
+using Xunit;
 using TestLibrary;
 
 #pragma warning disable CS0612, CS0618
 
-class Test
+public class Test
 {
-
-    public static int Main(string[] args)
+    [Fact]
+    [ActiveIssue("https://github.com/dotnet/runtimelab/issues/179", typeof(TestLibrary.Utilities), nameof(TestLibrary.Utilities.IsNativeAot))]
+    [PlatformSpecific(TestPlatforms.Windows)]
+    public static int TestEntryPoint()
     {
         try
         {
@@ -21,12 +24,12 @@ class Test
             string newValue = "zyxwvut\0";
 
             actual = expected;
-            Assert.IsTrue(VBByRefStrNative.Marshal_Ansi(expected, ref actual, newValue));
-            Assert.AreEqual(newValue, actual);
+            Assert.True(VBByRefStrNative.Marshal_Ansi(expected, ref actual, newValue));
+            Assert.Equal(newValue, actual);
 
             actual = expected;
-            Assert.IsTrue(VBByRefStrNative.Marshal_Unicode(expected, ref actual, newValue));
-            Assert.AreEqual(newValue, actual);
+            Assert.True(VBByRefStrNative.Marshal_Unicode(expected, ref actual, newValue));
+            Assert.Equal(newValue, actual);
 
             StringBuilder builder = new StringBuilder();
 

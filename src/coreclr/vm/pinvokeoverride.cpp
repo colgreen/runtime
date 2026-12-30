@@ -27,10 +27,12 @@ namespace
 // here we handle PInvokes whose implementation is always statically linked (even in .so/.dll case)
 static const void* DefaultResolveDllImport(const char* libraryName, const char* entrypointName)
 {
+#ifndef TARGET_WASMARCH
     if (strcmp(libraryName, GLOBALIZATION_DLL_NAME) == 0)
     {
         return GlobalizationResolveDllImport(entrypointName);
     }
+#endif // TARGET_WASMARCH
 
     return nullptr;
 }
@@ -46,7 +48,7 @@ const void* PInvokeOverride::GetMethodImpl(const char* libraryName, const char* 
 {
     if (s_hasOverrides)
     {
-        for (size_t i = 0; i < _countof(s_overrideImpls); ++i)
+        for (size_t i = 0; i < ARRAY_SIZE(s_overrideImpls); ++i)
         {
             PInvokeOverrideFn* overrideImpl = s_overrideImpls[i];
             if (overrideImpl == nullptr)
@@ -55,7 +57,7 @@ const void* PInvokeOverride::GetMethodImpl(const char* libraryName, const char* 
             const void* result = overrideImpl(libraryName, entrypointName);
             if (result != nullptr)
             {
-                LOG((LF_INTEROP, LL_INFO1000, "PInvoke overriden for: lib: %s, entry: %s \n", libraryName, entrypointName));
+                LOG((LF_INTEROP, LL_INFO1000, "PInvoke overridden for: lib: %s, entry: %s \n", libraryName, entrypointName));
                 return result;
             }
         }

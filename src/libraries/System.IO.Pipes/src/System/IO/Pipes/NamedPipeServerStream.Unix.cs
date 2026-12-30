@@ -1,14 +1,13 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Microsoft.Win32.SafeHandles;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
-using System.Security;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 
 namespace System.IO.Pipes
 {
@@ -20,13 +19,13 @@ namespace System.IO.Pipes
         private int _inBufferSize;
         private int _outBufferSize;
         private HandleInheritability _inheritability;
-        private CancellationTokenSource _internalTokenSource = new CancellationTokenSource();
+        private readonly CancellationTokenSource _internalTokenSource = new CancellationTokenSource();
 
         private void Create(string pipeName, PipeDirection direction, int maxNumberOfServerInstances,
                 PipeTransmissionMode transmissionMode, PipeOptions options, int inBufferSize, int outBufferSize,
                 HandleInheritability inheritability)
         {
-            Debug.Assert(pipeName != null && pipeName.Length != 0, "fullPipeName is null or empty");
+            Debug.Assert(!string.IsNullOrEmpty(pipeName), "fullPipeName is null or empty");
             Debug.Assert(direction >= PipeDirection.In && direction <= PipeDirection.InOut, "invalid pipe direction");
             Debug.Assert(inBufferSize >= 0, "inBufferSize is negative");
             Debug.Assert(outBufferSize >= 0, "outBufferSize is negative");
@@ -43,7 +42,7 @@ namespace System.IO.Pipes
             // in that the second process to come along and create a stream will find the pipe already in existence and will fail.
             _instance = SharedServer.Get(
                 GetPipePath(".", pipeName),
-                (maxNumberOfServerInstances == MaxAllowedServerInstances) ? int.MaxValue : maxNumberOfServerInstances);
+                (maxNumberOfServerInstances == MaxAllowedServerInstances) ? int.MaxValue : maxNumberOfServerInstances, options);
 
             _direction = direction;
             _options = options;
@@ -101,18 +100,25 @@ namespace System.IO.Pipes
 
         private void HandleAcceptedSocket(Socket acceptedSocket)
         {
-            var serverHandle = new SafePipeHandle(acceptedSocket);
-
             try
             {
                 if (IsCurrentUserOnly)
                 {
-                    uint serverEUID = Interop.Sys.GetEUid();
+                    uint serverEUID;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        serverEUID = Interop.Sys.GetEUid();
+                    }
 
                     uint peerID;
-                    if (Interop.Sys.GetPeerID(serverHandle, out peerID) == -1)
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        throw CreateExceptionForLastError(_instance?.PipeName);
+                        if (Interop.Sys.GetPeerID(acceptedSocket.SafeHandle, out peerID) == -1)
+                        {
+                            throw CreateExceptionForLastError(_instance?.PipeName);
+                        }
                     }
 
                     if (serverEUID != peerID)
@@ -121,14 +127,15 @@ namespace System.IO.Pipes
                     }
                 }
 
-                ConfigureSocket(acceptedSocket, serverHandle, _direction, _inBufferSize, _outBufferSize, _inheritability);
+                ConfigureSocket(acceptedSocket, _direction, _inBufferSize, _outBufferSize, _inheritability);
             }
             catch
             {
-                serverHandle.Dispose();
                 acceptedSocket.Dispose();
                 throw;
             }
+
+            var serverHandle = new SafePipeHandle(acceptedSocket);
 
             InitializeHandle(serverHandle, isExposed: false, isAsync: (_options & PipeOptions.Asynchronous) != 0);
             State = PipeState.Connected;
@@ -140,10 +147,7 @@ namespace System.IO.Pipes
 
             if (disposing)
             {
-                if (State != PipeState.Closed)
-                {
-                    _internalTokenSource.Cancel();
-                }
+                _internalTokenSource.Cancel();
             }
         }
 
@@ -162,19 +166,23 @@ namespace System.IO.Pipes
         {
             CheckWriteOperations();
 
-            SafeHandle? handle = InternalHandle?.PipeSocketHandle;
+            SafeHandle? handle = InternalHandle;
             if (handle == null)
             {
                 throw new InvalidOperationException(SR.InvalidOperation_PipeHandleNotSet);
             }
 
-            string name = Interop.Sys.GetPeerUserName(handle);
-            if (name != null)
+            uint peerID;
+            // SAFETY: To be audited
+            unsafe
             {
-                return name;
+                if (Interop.Sys.GetPeerID(handle, out peerID) == -1)
+                {
+                    throw CreateExceptionForLastError(_instance?.PipeName);
+                }
             }
 
-            throw CreateExceptionForLastError(_instance?.PipeName);
+            return Interop.Sys.GetUserNameFromPasswd(peerID);
         }
 
         public override int InBufferSize
@@ -183,7 +191,7 @@ namespace System.IO.Pipes
             {
                 CheckPipePropertyOperations();
                 if (!CanRead) throw new NotSupportedException(SR.NotSupported_UnreadableStream);
-                return InternalHandle?.PipeSocket.ReceiveBufferSize ?? _inBufferSize;
+                return InternalHandle?.GetSocketBufferSize(SocketOptionName.ReceiveBuffer) ?? _inBufferSize;
             }
         }
 
@@ -193,7 +201,7 @@ namespace System.IO.Pipes
             {
                 CheckPipePropertyOperations();
                 if (!CanWrite) throw new NotSupportedException(SR.NotSupported_UnwritableStream);
-                return InternalHandle?.PipeSocket.SendBufferSize ?? _outBufferSize;
+                return InternalHandle?.GetSocketBufferSize(SocketOptionName.SendBuffer) ?? _outBufferSize;
             }
         }
 
@@ -201,25 +209,34 @@ namespace System.IO.Pipes
         public void RunAsClient(PipeStreamImpersonationWorker impersonationWorker)
         {
             CheckWriteOperations();
-            SafeHandle? handle = InternalHandle?.PipeSocketHandle;
+            SafeHandle? handle = InternalHandle;
             if (handle == null)
             {
                 throw new InvalidOperationException(SR.InvalidOperation_PipeHandleNotSet);
             }
             // Get the current effective ID to fallback to after the impersonationWorker is run
-            uint currentEUID = Interop.Sys.GetEUid();
+            uint currentEUID;
+            // SAFETY: To be audited
+            unsafe
+            {
+                currentEUID = Interop.Sys.GetEUid();
+            }
 
             // Get the userid of the client process at the end of the pipe
             uint peerID;
-            if (Interop.Sys.GetPeerID(handle, out peerID) == -1)
+            // SAFETY: To be audited
+            unsafe
             {
-                throw CreateExceptionForLastError(_instance?.PipeName);
-            }
+                if (Interop.Sys.GetPeerID(handle, out peerID) == -1)
+                {
+                    throw CreateExceptionForLastError(_instance?.PipeName);
+                }
 
-            // set the effective userid of the current (server) process to the clientid
-            if (Interop.Sys.SetEUid(peerID) == -1)
-            {
-                throw CreateExceptionForLastError(_instance?.PipeName);
+                // set the effective userid of the current (server) process to the clientid
+                if (Interop.Sys.SetEUid(peerID) == -1)
+                {
+                    throw CreateExceptionForLastError(_instance?.PipeName);
+                }
             }
 
             try
@@ -229,7 +246,11 @@ namespace System.IO.Pipes
             finally
             {
                 // set the userid of the current (server) process back to its original value
-                Interop.Sys.SetEUid(currentEUID);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Interop.Sys.SetEUid(currentEUID);
+                }
             }
         }
 
@@ -248,16 +269,19 @@ namespace System.IO.Pipes
             private readonly int _maxCount;
             /// <summary>The concurrent number of concurrent streams using this instance.</summary>
             private int _currentCount;
+            /// <summary>Whether the socket file mode has been tightened to current-user-only (0600).</summary>
+            private bool _isCurrentUserOnly;
 
-            internal static SharedServer Get(string path, int maxCount)
+            internal static SharedServer Get(string path, int maxCount, PipeOptions pipeOptions)
             {
                 Debug.Assert(!string.IsNullOrEmpty(path));
                 Debug.Assert(maxCount >= 1);
 
                 lock (s_servers)
                 {
-                    SharedServer? server;
-                    if (s_servers.TryGetValue(path, out server))
+                    bool isFirstPipeInstance = (pipeOptions & PipeOptions.FirstPipeInstance) != 0;
+                    bool isCurrentUserOnly = (pipeOptions & PipeOptions.CurrentUserOnly) != 0;
+                    if (s_servers.TryGetValue(path, out SharedServer? server))
                     {
                         // On Windows, if a subsequent server stream is created for the same pipe and with a different
                         // max count, the subsequent count is largely ignored in that it doesn't change the number of
@@ -268,15 +292,25 @@ namespace System.IO.Pipes
                         {
                             throw new IOException(SR.IO_AllPipeInstancesAreBusy);
                         }
-                        else if (server._currentCount == maxCount)
+                        else if (server._currentCount == maxCount || isFirstPipeInstance)
                         {
                             throw new UnauthorizedAccessException(SR.Format(SR.UnauthorizedAccess_IODenied_Path, path));
+                        }
+
+                        // Ratchet to current-user-only if requested. We never loosen, even if a later
+                        // instance for the same path does not request CurrentUserOnly: silently downgrading
+                        // a security choice another caller made would be worse than the order-dependent
+                        // surprise of a non-CurrentUserOnly server inheriting a 0600 socket.
+                        if (isCurrentUserOnly && !server._isCurrentUserOnly)
+                        {
+                            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                            server._isCurrentUserOnly = true;
                         }
                     }
                     else
                     {
                         // No instance exists yet for this path. Create one a new.
-                        server = new SharedServer(path, maxCount);
+                        server = new SharedServer(path, maxCount, isFirstPipeInstance, isCurrentUserOnly);
                         s_servers.Add(path, server);
                     }
 
@@ -297,7 +331,11 @@ namespace System.IO.Pipes
                         bool removed = s_servers.Remove(PipeName);
                         Debug.Assert(removed);
 
-                        Interop.Sys.Unlink(PipeName); // ignore any failures
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Interop.Sys.Unlink(PipeName); // ignore any failures
+                        }
 
                         if (disposing)
                         {
@@ -311,22 +349,51 @@ namespace System.IO.Pipes
                 }
             }
 
-            private SharedServer(string path, int maxCount)
+            private SharedServer(string path, int maxCount, bool isFirstPipeInstance, bool isCurrentUserOnly)
             {
-                // Binding to an existing path fails, so we need to remove anything left over at this location.
-                // There's of course a race condition here, where it could be recreated by someone else between this
-                // deletion and the bind below, in which case we'll simply let the bind fail and throw.
-                Interop.Sys.Unlink(path); // ignore any failures
+                if (!isFirstPipeInstance)
+                {
+                    // Binding to an existing path fails, so we need to remove anything left over at this location.
+                    // There's of course a race condition here, where it could be recreated by someone else between this
+                    // deletion and the bind below, in which case we'll simply let the bind fail and throw.
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Interop.Sys.Unlink(path); // ignore any failures
+                    }
+                }
 
+                bool isSocketBound = false;
                 // Start listening for connections on the path.
                 var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
                 try
                 {
                     socket.Bind(new UnixDomainSocketEndPoint(path));
+                    isSocketBound = true;
+
+                    _isCurrentUserOnly = isCurrentUserOnly;
+                    if (_isCurrentUserOnly)
+                    {
+                        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    }
+
                     socket.Listen(int.MaxValue);
+                }
+                catch (SocketException) when (isFirstPipeInstance && !isSocketBound)
+                {
+                    socket.Dispose();
+                    throw new UnauthorizedAccessException(SR.Format(SR.UnauthorizedAccess_IODenied_Path, path));
                 }
                 catch
                 {
+                    if (isSocketBound)
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Interop.Sys.Unlink(path); // ignore any failures
+                        }
+                    }
                     socket.Dispose();
                     throw;
                 }

@@ -2,7 +2,10 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using Microsoft.DotNet.RemoteExecutor;
 using Xunit;
 
 namespace System.Reflection.Emit.Tests
@@ -23,6 +26,21 @@ namespace System.Reflection.Emit.Tests
 
     public class AssemblyTests
     {
+        // The ECMA replacement key for the Microsoft implementation of the CLR.
+        private static readonly byte[] TheKey =
+        {
+            0x00,0x24,0x00,0x00,0x04,0x80,0x00,0x00,0x94,0x00,0x00,0x00,0x06,0x02,0x00,0x00,
+            0x00,0x24,0x00,0x00,0x52,0x53,0x41,0x31,0x00,0x04,0x00,0x00,0x01,0x00,0x01,0x00,
+            0x07,0xd1,0xfa,0x57,0xc4,0xae,0xd9,0xf0,0xa3,0x2e,0x84,0xaa,0x0f,0xae,0xfd,0x0d,
+            0xe9,0xe8,0xfd,0x6a,0xec,0x8f,0x87,0xfb,0x03,0x76,0x6c,0x83,0x4c,0x99,0x92,0x1e,
+            0xb2,0x3b,0xe7,0x9a,0xd9,0xd5,0xdc,0xc1,0xdd,0x9a,0xd2,0x36,0x13,0x21,0x02,0x90,
+            0x0b,0x72,0x3c,0xf9,0x80,0x95,0x7f,0xc4,0xe1,0x77,0x10,0x8f,0xc6,0x07,0x77,0x4f,
+            0x29,0xe8,0x32,0x0e,0x92,0xea,0x05,0xec,0xe4,0xe8,0x21,0xc0,0xa5,0xef,0xe8,0xf1,
+            0x64,0x5c,0x4c,0x0c,0x93,0xc1,0xab,0x99,0x28,0x5d,0x62,0x2c,0xaa,0x65,0x2c,0x1d,
+            0xfa,0xd6,0x3d,0x74,0x5d,0x6f,0x2d,0xe5,0xf1,0x7e,0x5e,0xaf,0x0f,0xc4,0x96,0x3d,
+            0x26,0x1c,0x8a,0x12,0x43,0x65,0x18,0x20,0x6d,0xc0,0x93,0x34,0x4d,0x5a,0xd2,0x93
+        };
+
         public static IEnumerable<object[]> DefineDynamicAssembly_TestData()
         {
             foreach (AssemblyBuilderAccess access in new AssemblyBuilderAccess[] { AssemblyBuilderAccess.Run, AssemblyBuilderAccess.RunAndCollect })
@@ -31,11 +49,15 @@ namespace System.Reflection.Emit.Tests
                 yield return new object[] { new AssemblyName("testname") { Version = new Version(1, 2, 3, 4) }, access };
                 yield return new object[] { new AssemblyName("class") { Version = new Version(0, 0, 0, 0) }, access };
                 yield return new object[] { new AssemblyName("\uD800\uDC00") { Version = new Version(0, 0, 0, 0) }, access };
+
+                AssemblyName testPublicKey = new AssemblyName("TestPublicKey") { Version = new Version(0, 0, 0, 0) };
+                testPublicKey.CultureInfo = CultureInfo.InvariantCulture;
+                testPublicKey.SetPublicKey(TheKey);
+                yield return new object[] { testPublicKey, access };
             }
         }
 
         [Theory]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         [MemberData(nameof(DefineDynamicAssembly_TestData))]
         public void DefineDynamicAssembly_AssemblyName_AssemblyBuilderAccess(AssemblyName name, AssemblyBuilderAccess access)
         {
@@ -56,7 +78,6 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Theory]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         [MemberData(nameof(DefineDynamicAssembly_CustomAttributes_TestData))]
         public void DefineDynamicAssembly_AssemblyName_AssemblyBuilderAccess_CustomAttributeBuilder(AssemblyName name, AssemblyBuilderAccess access, IEnumerable<CustomAttributeBuilder> attributes)
         {
@@ -72,7 +93,6 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Theory]
-        [SkipOnTargetFramework(TargetFrameworkMonikers.NetFramework, "The coreclr doesn't support Save or ReflectionOnly AssemblyBuilders.")]
         [InlineData((AssemblyBuilderAccess)2)] // Save (not supported)
         [InlineData((AssemblyBuilderAccess)2 | AssemblyBuilderAccess.Run)] // RunAndSave (not supported)
         [InlineData((AssemblyBuilderAccess)6)] // ReflectionOnly (not supported)
@@ -113,7 +133,6 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Theory]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         [MemberData(nameof(DefineDynamicModule_TestData))]
         public void DefineDynamicModule(string name)
         {
@@ -126,14 +145,7 @@ namespace System.Reflection.Emit.Tests
             Assert.Equal("<In Memory Module>", module.Name);
 
             // The coreclr ignores the name passed to AssemblyBuilder.DefineDynamicModule
-            if (PlatformDetection.IsNetFramework)
-            {
-                Assert.Equal(name, module.FullyQualifiedName);
-            }
-            else
-            {
-                Assert.Equal("RefEmit_InMemoryManifestModule", module.FullyQualifiedName);
-            }
+            Assert.Equal("RefEmit_InMemoryManifestModule", module.FullyQualifiedName);
 
             Assert.Equal(module, assembly.GetDynamicModule(module.FullyQualifiedName));
         }
@@ -155,18 +167,7 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Fact]
-        [SkipOnTargetFramework(~TargetFrameworkMonikers.NetFramework, "The coreclr only supports AssemblyBuilders with one module.")]
-        public void DefineDynamicModule_NetFxModuleAlreadyDefined_ThrowsInvalidOperationException()
-        {
-            AssemblyBuilder assembly = Helpers.DynamicAssembly();
-            assembly.DefineDynamicModule("module1");
-            assembly.DefineDynamicModule("module2");
-            AssertExtensions.Throws<ArgumentException>(null, () => assembly.DefineDynamicModule("module1"));
-        }
-
-        [Fact]
-        [SkipOnTargetFramework(TargetFrameworkMonikers.NetFramework, "The coreclr only supports AssemblyBuilders with one module.")]
-        public void DefineDynamicModule_CoreFxModuleAlreadyDefined_ThrowsInvalidOperationException()
+        public void DefineDynamicModule_ModuleAlreadyDefined_ThrowsInvalidOperationException()
         {
             AssemblyBuilder assembly = Helpers.DynamicAssembly();
             assembly.DefineDynamicModule("module1");
@@ -225,7 +226,7 @@ namespace System.Reflection.Emit.Tests
         [Theory]
         [InlineData(AssemblyBuilderAccess.Run)]
         [InlineData(AssemblyBuilderAccess.RunAndCollect)]
-        public void SetCustomAttribute_ConstructorBuidler_ByteArray(AssemblyBuilderAccess access)
+        public void SetCustomAttribute_ConstructorBuilder_ByteArray(AssemblyBuilderAccess access)
         {
             AssemblyBuilder assembly = Helpers.DynamicAssembly(access: access);
             ConstructorInfo constructor = typeof(BoolAllAttribute).GetConstructor(new Type[] { typeof(bool) });
@@ -236,18 +237,95 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Fact]
-        public void SetCustomAttribute_ConstructorBuidler_ByteArray_NullConstructorBuilder_ThrowsArgumentNullException()
+        public void SetCustomAttribute_ConstructorBuildler_ByteArray_NullConstructorBuilder_ThrowsArgumentNullException()
         {
             AssemblyBuilder assembly = Helpers.DynamicAssembly();
             AssertExtensions.Throws<ArgumentNullException>("con", () => assembly.SetCustomAttribute(null, new byte[0]));
         }
 
         [Fact]
-        public void SetCustomAttribute_ConstructorBuidler_ByteArray_NullByteArray_ThrowsArgumentNullException()
+        public void SetCustomAttribute_ConstructorBuildler_ByteArray_NullByteArray_ThrowsArgumentNullException()
         {
             AssemblyBuilder assembly = Helpers.DynamicAssembly();
             ConstructorInfo constructor = typeof(IntAllAttribute).GetConstructor(new Type[] { typeof(int) });
             AssertExtensions.Throws<ArgumentNullException>("binaryAttribute", () => assembly.SetCustomAttribute(constructor, null));
+        }
+
+        [Fact]
+        public void SetCustomAttribute_ConstructorInfo_ByteArray_DuplicateNamedField_LastAssignmentWins()
+        {
+            AssemblyBuilder assembly = Helpers.DynamicAssembly();
+            ConstructorInfo constructor = typeof(IntAllAttribute).GetConstructor(new Type[] { typeof(int) });
+
+            // Two named "Field _i" entries with different values. C# cannot express a duplicate named
+            // attribute argument (CS0643 at compile time), so this can only be built as a raw blob.
+            byte[] blob = CustomAttributeBlob.Concat(
+                CustomAttributeBlob.Prolog,
+                CustomAttributeBlob.I4(1),
+                CustomAttributeBlob.U2(2),
+                new byte[] { CustomAttributeBlob.TagField, CustomAttributeBlob.TagInt32 }, CustomAttributeBlob.PackedString("_i"), CustomAttributeBlob.I4(10),
+                new byte[] { CustomAttributeBlob.TagField, CustomAttributeBlob.TagInt32 }, CustomAttributeBlob.PackedString("_i"), CustomAttributeBlob.I4(20));
+            assembly.SetCustomAttribute(constructor, blob);
+
+            IntAllAttribute attribute = (IntAllAttribute)assembly.GetCustomAttributes().Single();
+            Assert.Equal(20, attribute._i);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(127)]
+        [InlineData(128)]
+        [InlineData(16383)]
+        [InlineData(16384)]
+        public void SetCustomAttribute_PackedStringBoundaries(int length)
+        {
+            string expected = new string('x', length);
+            AssemblyBuilder assembly = Helpers.DynamicAssembly();
+            assembly.SetCustomAttribute(typeof(ObjectAllAttribute).GetConstructor(new[] { typeof(object) }),
+                CustomAttributeBlob.Concat(CustomAttributeBlob.Prolog, new[] { CustomAttributeBlob.TagString },
+                    CustomAttributeBlob.PackedString(expected), CustomAttributeBlob.U2(0)));
+
+            ObjectAllAttribute attribute = Assert.IsType<ObjectAllAttribute>(assembly.GetCustomAttributes().Single());
+            Assert.Equal(expected, attribute._o);
+        }
+
+        [Theory]
+        [InlineData(true, 0x80000000L)]
+        [InlineData(true, 0x7fc01234L)]
+        [InlineData(true, 0x7f800000L)]
+        [InlineData(false, long.MinValue)]
+        [InlineData(false, 0x7ff8000000001234L)]
+        [InlineData(false, 0x7ff0000000000000L)]
+        public void SetCustomAttribute_FloatingPointBits(bool single, long bits)
+        {
+            AssemblyBuilder assembly = Helpers.DynamicAssembly();
+            byte tag = single ? CustomAttributeBlob.TagFloat : CustomAttributeBlob.TagDouble;
+            byte[] value = single ? CustomAttributeBlob.I4(unchecked((int)bits)) : CustomAttributeBlob.U8(unchecked((ulong)bits));
+            assembly.SetCustomAttribute(typeof(ObjectAllAttribute).GetConstructor(new[] { typeof(object) }),
+                CustomAttributeBlob.Concat(CustomAttributeBlob.Prolog, new[] { tag }, value, CustomAttributeBlob.U2(0)));
+
+            object actual = Assert.IsType<ObjectAllAttribute>(assembly.GetCustomAttributes().Single())._o;
+            if (single)
+            {
+                Assert.Equal(unchecked((int)bits), BitConverter.SingleToInt32Bits(Assert.IsType<float>(actual)));
+            }
+            else
+            {
+                Assert.Equal(bits, BitConverter.DoubleToInt64Bits(Assert.IsType<double>(actual)));
+            }
+        }
+
+        [Fact]
+        public void SetCustomAttribute_InvalidUtf8String()
+        {
+            AssemblyBuilder assembly = Helpers.DynamicAssembly();
+            assembly.SetCustomAttribute(typeof(ObjectAllAttribute).GetConstructor(new[] { typeof(object) }),
+                CustomAttributeBlob.Concat(CustomAttributeBlob.Prolog,
+                    new[] { CustomAttributeBlob.TagString, (byte)1, (byte)0xff },
+                    CustomAttributeBlob.U2(0)));
+
+            ObjectAllAttribute attribute = Assert.IsType<ObjectAllAttribute>(assembly.GetCustomAttributes().Single());
+            Assert.Equal("\ufffd", attribute._o);
         }
 
         [Theory]
@@ -269,6 +347,76 @@ namespace System.Reflection.Emit.Tests
         {
             AssemblyBuilder assembly = Helpers.DynamicAssembly();
             AssertExtensions.Throws<ArgumentNullException>("customBuilder", () => assembly.SetCustomAttribute(null));
+        }
+
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsReflectionEmitSupported))]
+        public void SetCustomAttribute_GetCustomAttributesData_NonPublicVisibility_DefinedInternally()
+        {
+            AssemblyBuilder assembly = Helpers.DynamicAssembly();
+            ModuleBuilder module = assembly.DefineDynamicModule("DynamicModule");
+
+            TypeBuilder internalAttributeType = module.DefineType("DynamicInternalAttribute", TypeAttributes.NotPublic, typeof(Attribute));
+            ConstructorBuilder internalAttributeCtor = internalAttributeType.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, new Type[0]);
+            internalAttributeCtor.GetILGenerator().Emit(OpCodes.Ret);
+
+            ConstructorInfo internalAttributeCtorInfo = internalAttributeType.CreateTypeInfo().GetConstructor(Array.Empty<Type>());
+            CustomAttributeBuilder customAttribute = new CustomAttributeBuilder(internalAttributeCtorInfo, Array.Empty<object>());
+
+            assembly.SetCustomAttribute(customAttribute);
+            Assert.Single(assembly.GetCustomAttributesData());
+        }
+
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsReflectionEmitSupported))]
+        public void SetCustomAttribute_GetCustomAttributes_NonPublicVisibility_DefinedInternally()
+        {
+            AssemblyBuilder assembly = Helpers.DynamicAssembly();
+            ModuleBuilder module = assembly.DefineDynamicModule("DynamicModule");
+
+            TypeBuilder internalAttributeType = module.DefineType("DynamicInternalAttribute", TypeAttributes.NotPublic, typeof(Attribute));
+            ConstructorBuilder internalAttributeCtor = internalAttributeType.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, new Type[0]);
+            internalAttributeCtor.GetILGenerator().Emit(OpCodes.Ret);
+
+            ConstructorInfo internalAttributeCtorInfo = internalAttributeType.CreateTypeInfo().GetConstructor(Array.Empty<Type>());
+            CustomAttributeBuilder customAttribute = new CustomAttributeBuilder(internalAttributeCtorInfo, Array.Empty<object>());
+
+            assembly.SetCustomAttribute(customAttribute);
+            Assert.Single(assembly.GetCustomAttributes(false));
+        }
+
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsReflectionEmitSupported))]
+        public void SetCustomAttribute_GetCustomAttributesData_NonPublicVisibility_DefinedExternally()
+        {
+            AssemblyBuilder assembly1 = Helpers.DynamicAssembly();
+            ModuleBuilder module1 = assembly1.DefineDynamicModule("DynamicModule");
+            AssemblyBuilder assembly2 = Helpers.DynamicAssembly("AnotherTestAssembly");
+
+            TypeBuilder internalAttributeType = module1.DefineType("DynamicInternalAttribute", TypeAttributes.NotPublic, typeof(Attribute));
+            ConstructorBuilder internalAttributeCtor = internalAttributeType.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, new Type[0]);
+            internalAttributeCtor.GetILGenerator().Emit(OpCodes.Ret);
+
+            ConstructorInfo internalAttributeCtorInfo = internalAttributeType.CreateTypeInfo().GetConstructor(Array.Empty<Type>());
+            CustomAttributeBuilder customAttribute = new CustomAttributeBuilder(internalAttributeCtorInfo, Array.Empty<object>());
+
+            assembly2.SetCustomAttribute(customAttribute);
+            Assert.Single(assembly2.GetCustomAttributesData());
+        }
+
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsReflectionEmitSupported))]
+        public void SetCustomAttribute_GetCustomAttributes_NonPublicVisibility_DefinedExternally()
+        {
+            AssemblyBuilder assembly1 = Helpers.DynamicAssembly();
+            ModuleBuilder module1 = assembly1.DefineDynamicModule("DynamicModule");
+            AssemblyBuilder assembly2 = Helpers.DynamicAssembly("AnotherTestAssembly");
+
+            TypeBuilder internalAttributeType = module1.DefineType("DynamicInternalAttribute", TypeAttributes.NotPublic, typeof(Attribute));
+            ConstructorBuilder internalAttributeCtor = internalAttributeType.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, new Type[0]);
+            internalAttributeCtor.GetILGenerator().Emit(OpCodes.Ret);
+
+            ConstructorInfo internalAttributeCtorInfo = internalAttributeType.CreateTypeInfo().GetConstructor(Array.Empty<Type>());
+            CustomAttributeBuilder customAttribute = new CustomAttributeBuilder(internalAttributeCtorInfo, Array.Empty<object>());
+
+            assembly2.SetCustomAttribute(customAttribute);
+            Assert.Empty(assembly2.GetCustomAttributes(false));
         }
 
         public static IEnumerable<object[]> Equals_TestData()
@@ -340,100 +488,121 @@ namespace System.Reflection.Emit.Tests
             Assert.Empty(assembly.GetTypes());
         }
 
-	private static void SamplePrivateMethod ()
-	{
-	}
+        private static void SamplePrivateMethod()
+        {
+        }
 
-	internal static void SampleInternalMethod ()
-	{
-	}
+        internal static void SampleInternalMethod()
+        {
+        }
 
-	[Fact]
-	void Invoke_Private_CrossAssembly_ThrowsMethodAccessException()
-	{
-	    TypeBuilder tb = Helpers.DynamicType(TypeAttributes.Public);
-	    var mb = tb.DefineMethod ("MyMethod", MethodAttributes.Public | MethodAttributes.Static, typeof(void), new Type[] {  });
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsReflectionEmitSupported))]
+        void Invoke_Private_CrossAssembly_ThrowsMethodAccessException()
+        {
+            TypeBuilder tb = Helpers.DynamicType(TypeAttributes.Public);
+            var mb = tb.DefineMethod("MyMethod", MethodAttributes.Public | MethodAttributes.Static, typeof(void), new Type[] { });
 
-	    var ilg = mb.GetILGenerator ();
+            var ilg = mb.GetILGenerator();
 
-	    var callee = typeof (AssemblyTests).GetMethod ("SamplePrivateMethod", BindingFlags.Static | BindingFlags.NonPublic);
+            var callee = typeof(AssemblyTests).GetMethod("SamplePrivateMethod", BindingFlags.Static | BindingFlags.NonPublic);
 
-	    ilg.Emit (OpCodes.Call, callee);
-	    ilg.Emit (OpCodes.Ret);
+            ilg.Emit(OpCodes.Call, callee);
+            ilg.Emit(OpCodes.Ret);
 
-	    var ty = tb.CreateType ();
+            var ty = tb.CreateType();
 
-	    var mi = ty.GetMethod ("MyMethod", BindingFlags.Static | BindingFlags.Public);
+            var mi = ty.GetMethod("MyMethod", BindingFlags.Static | BindingFlags.Public);
 
-	    var d = (Action) mi.CreateDelegate (typeof(Action));
+            var d = (Action)mi.CreateDelegate(typeof(Action));
 
-	    Assert.Throws<MethodAccessException>(() => d ());
-	}
+            Assert.Throws<MethodAccessException>(() => d());
+        }
 
-	[Fact]
-	void Invoke_Internal_CrossAssembly_ThrowsMethodAccessException()
-	{
-	    TypeBuilder tb = Helpers.DynamicType(TypeAttributes.Public);
-	    var mb = tb.DefineMethod ("MyMethod", MethodAttributes.Public | MethodAttributes.Static, typeof(void), new Type[] {  });
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsReflectionEmitSupported))]
+        void Invoke_Internal_CrossAssembly_ThrowsMethodAccessException()
+        {
+            TypeBuilder tb = Helpers.DynamicType(TypeAttributes.Public);
+            var mb = tb.DefineMethod("MyMethod", MethodAttributes.Public | MethodAttributes.Static, typeof(void), new Type[] { });
 
-	    var ilg = mb.GetILGenerator ();
+            var ilg = mb.GetILGenerator();
 
-	    var callee = typeof (AssemblyTests).GetMethod ("SampleInternalMethod", BindingFlags.Static | BindingFlags.NonPublic);
+            var callee = typeof(AssemblyTests).GetMethod("SampleInternalMethod", BindingFlags.Static | BindingFlags.NonPublic);
 
-	    ilg.Emit (OpCodes.Call, callee);
-	    ilg.Emit (OpCodes.Ret);
+            ilg.Emit(OpCodes.Call, callee);
+            ilg.Emit(OpCodes.Ret);
 
-	    var ty = tb.CreateType ();
+            var ty = tb.CreateType();
 
-	    var mi = ty.GetMethod ("MyMethod", BindingFlags.Static | BindingFlags.Public);
+            var mi = ty.GetMethod("MyMethod", BindingFlags.Static | BindingFlags.Public);
 
-	    var d = (Action) mi.CreateDelegate (typeof(Action));
+            var d = (Action)mi.CreateDelegate(typeof(Action));
 
-	    Assert.Throws<MethodAccessException>(() => d ());
-	}
-	
-	[Fact]
-	void Invoke_Private_SameAssembly_ThrowsMethodAccessException()
-	{
-	    ModuleBuilder modb = Helpers.DynamicModule();
-	    
-	    string calleeName = "PrivateMethod";
+            Assert.Throws<MethodAccessException>(() => d());
+        }
 
-	    TypeBuilder tbCalled = modb.DefineType ("CalledClass", TypeAttributes.Public);
-	    var mbCalled = tbCalled.DefineMethod (calleeName, MethodAttributes.Private | MethodAttributes.Static);
-	    mbCalled.GetILGenerator().Emit (OpCodes.Ret);
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsReflectionEmitSupported))]
+        void Invoke_Private_SameAssembly_ThrowsMethodAccessException()
+        {
+            ModuleBuilder modb = Helpers.DynamicModule();
 
-	    var tyCalled = tbCalled.CreateType();
-	    var callee = tyCalled.GetMethod (calleeName, BindingFlags.NonPublic | BindingFlags.Static);
+            string calleeName = "PrivateMethod";
 
-	    TypeBuilder tb = modb.DefineType("CallerClass", TypeAttributes.Public);
-	    var mb = tb.DefineMethod ("MyMethod", MethodAttributes.Public | MethodAttributes.Static, typeof(void), new Type[] {  });
+            TypeBuilder tbCalled = modb.DefineType("CalledClass", TypeAttributes.Public);
+            var mbCalled = tbCalled.DefineMethod(calleeName, MethodAttributes.Private | MethodAttributes.Static);
+            mbCalled.GetILGenerator().Emit(OpCodes.Ret);
 
-	    var ilg = mb.GetILGenerator ();
+            var tyCalled = tbCalled.CreateType();
+            var callee = tyCalled.GetMethod(calleeName, BindingFlags.NonPublic | BindingFlags.Static);
 
-	    ilg.Emit (OpCodes.Call, callee);
-	    ilg.Emit (OpCodes.Ret);
+            TypeBuilder tb = modb.DefineType("CallerClass", TypeAttributes.Public);
+            var mb = tb.DefineMethod("MyMethod", MethodAttributes.Public | MethodAttributes.Static, typeof(void), new Type[] { });
 
-	    var ty = tb.CreateType ();
+            var ilg = mb.GetILGenerator();
 
-	    var mi = ty.GetMethod ("MyMethod", BindingFlags.Static | BindingFlags.Public);
+            ilg.Emit(OpCodes.Call, callee);
+            ilg.Emit(OpCodes.Ret);
 
-	    var d = (Action) mi.CreateDelegate (typeof(Action));
+            var ty = tb.CreateType();
 
-	    Assert.Throws<MethodAccessException>(() => d ());
-	}
+            var mi = ty.GetMethod("MyMethod", BindingFlags.Static | BindingFlags.Public);
 
-    [Fact]
-    public void DefineDynamicAssembly_AssemblyBuilderLocationIsEmpty_InternalAssemblyBuilderLocationIsEmpty()
-    {
-        AssemblyBuilder assembly = Helpers.DynamicAssembly(nameof(DefineDynamicAssembly_AssemblyBuilderLocationIsEmpty_InternalAssemblyBuilderLocationIsEmpty));
-        Assembly internalAssemblyBuilder  = AppDomain.CurrentDomain.GetAssemblies()
-                .FirstOrDefault(a => a.FullName == assembly.FullName);
+            var d = (Action)mi.CreateDelegate(typeof(Action));
 
-        Assert.Empty(assembly.Location);
-        Assert.NotNull(internalAssemblyBuilder);
-        Assert.Empty(internalAssemblyBuilder.Location);
+            Assert.Throws<MethodAccessException>(() => d());
+        }
+
+        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
+        public static void ThrowsWhenDynamicCodeNotSupported()
+        {
+            RemoteInvokeOptions options = new RemoteInvokeOptions();
+            options.RuntimeConfigurationOptions.Add("System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", false.ToString());
+
+            using RemoteInvokeHandle remoteHandle = RemoteExecutor.Invoke(static () =>
+            {
+                var assemblyName = new AssemblyName("TestName");
+                AssemblyBuilderAccess access = AssemblyBuilderAccess.Run;
+
+                Assert.Throws<PlatformNotSupportedException>(() => AssemblyBuilder.DefineDynamicAssembly(assemblyName, access));
+                Assert.Throws<PlatformNotSupportedException>(() => AssemblyBuilder.DefineDynamicAssembly(assemblyName, access, assemblyAttributes: null));
+            }, options);
+        }
     }
 
+    // AppDomain.GetAssemblies() holds strong references to every loaded assembly, which can keep
+    // collectible assemblies created by tests running in parallel alive.
+    [Collection(nameof(DisableParallelization))]
+    public class AssemblyTestsDisableParallelization
+    {
+        [Fact]
+        public void DefineDynamicAssembly_AssemblyBuilderLocationIsEmpty_InternalAssemblyBuilderLocationIsEmpty()
+        {
+            AssemblyBuilder assembly = Helpers.DynamicAssembly(nameof(DefineDynamicAssembly_AssemblyBuilderLocationIsEmpty_InternalAssemblyBuilderLocationIsEmpty));
+            Assembly internalAssemblyBuilder = AppDomain.CurrentDomain.GetAssemblies()
+                    .FirstOrDefault(a => a.FullName == assembly.FullName);
+
+            Assert.Empty(assembly.Location);
+            Assert.NotNull(internalAssemblyBuilder);
+            Assert.Empty(internalAssemblyBuilder.Location);
+        }
     }
 }

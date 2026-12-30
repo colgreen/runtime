@@ -1,8 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
@@ -11,19 +11,23 @@ using System.Text;
 namespace System.Reflection.Internal
 {
     [DebuggerDisplay("{GetDebuggerDisplay(),nq}")]
-    internal readonly unsafe struct MemoryBlock
+    internal readonly struct MemoryBlock
     {
-        internal readonly byte* Pointer;
+        internal readonly unsafe byte* Pointer;
         internal readonly int Length;
 
-        internal MemoryBlock(byte* buffer, int length)
+        internal unsafe MemoryBlock(byte* buffer, int length)
         {
             Debug.Assert(length >= 0 && (buffer != null || length == 0));
-            this.Pointer = buffer;
+            // SAFETY: To be audited
+            unsafe
+            {
+                this.Pointer = buffer;
+            }
             this.Length = length;
         }
 
-        internal static MemoryBlock CreateChecked(byte* buffer, int length)
+        internal static unsafe MemoryBlock CreateChecked(byte* buffer, int length)
         {
             if (length < 0)
             {
@@ -32,10 +36,14 @@ namespace System.Reflection.Internal
 
             if (buffer == null && length != 0)
             {
-                throw new ArgumentNullException(nameof(buffer));
+                Throw.ArgumentNull(nameof(buffer));
             }
 
-            return new MemoryBlock(buffer, length);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return new MemoryBlock(buffer, length);
+            }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -49,18 +57,25 @@ namespace System.Reflection.Internal
 
         internal byte[]? ToArray()
         {
-            return Pointer == null ? null : PeekBytes(0, Length);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return Pointer == null ? null : PeekBytes(0, Length);
+            }
         }
 
         private string GetDebuggerDisplay()
         {
-            if (Pointer == null)
+            // SAFETY: To be audited
+            unsafe
             {
-                return "<null>";
+                if (Pointer == null)
+                {
+                    return "<null>";
+                }
             }
 
-            int displayedBytes;
-            return GetDebuggerDisplay(out displayedBytes);
+            return GetDebuggerDisplay(out _);
         }
 
         internal string GetDebuggerDisplay(out int displayedBytes)
@@ -77,9 +92,13 @@ namespace System.Reflection.Internal
 
         internal string GetDebuggerDisplay(int offset)
         {
-            if (Pointer == null)
+            // SAFETY: To be audited
+            unsafe
             {
-                return "<null>";
+                if (Pointer == null)
+                {
+                    return "<null>";
+                }
             }
 
             int displayedBytes;
@@ -103,13 +122,21 @@ namespace System.Reflection.Internal
         internal MemoryBlock GetMemoryBlockAt(int offset, int length)
         {
             CheckBounds(offset, length);
-            return new MemoryBlock(Pointer + offset, length);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return new MemoryBlock(Pointer + offset, length);
+            }
         }
 
         internal byte PeekByte(int offset)
         {
             CheckBounds(offset, sizeof(byte));
-            return Pointer[offset];
+            // SAFETY: To be audited
+            unsafe
+            {
+                return Pointer[offset];
+            }
         }
 
         internal int PeekInt32(int offset)
@@ -128,11 +155,13 @@ namespace System.Reflection.Internal
         {
             CheckBounds(offset, sizeof(uint));
 
-            unchecked
+            uint result;
+            // SAFETY: To be audited
+            unsafe
             {
-                byte* ptr = Pointer + offset;
-                return (uint)(ptr[0] | (ptr[1] << 8) | (ptr[2] << 16) | (ptr[3] << 24));
+                result = Unsafe.ReadUnaligned<uint>(Pointer + offset);
             }
+            return BitConverter.IsLittleEndian ? result : BinaryPrimitives.ReverseEndianness(result);
         }
 
         /// <summary>
@@ -148,7 +177,12 @@ namespace System.Reflection.Internal
         {
             CheckBounds(offset, 0);
 
-            byte* ptr = Pointer + offset;
+            byte* ptr;
+            // SAFETY: To be audited
+            unsafe
+            {
+                ptr = Pointer + offset;
+            }
             long limit = Length - offset;
 
             if (limit == 0)
@@ -157,7 +191,12 @@ namespace System.Reflection.Internal
                 return BlobReader.InvalidCompressedInteger;
             }
 
-            byte headerByte = ptr[0];
+            byte headerByte;
+            // SAFETY: To be audited
+            unsafe
+            {
+                headerByte = ptr[0];
+            }
             if ((headerByte & 0x80) == 0)
             {
                 numberOfBytesRead = 1;
@@ -168,7 +207,11 @@ namespace System.Reflection.Internal
                 if (limit >= 2)
                 {
                     numberOfBytesRead = 2;
-                    return ((headerByte & 0x3f) << 8) | ptr[1];
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        return ((headerByte & 0x3f) << 8) | ptr[1];
+                    }
                 }
             }
             else if ((headerByte & 0x20) == 0)
@@ -176,7 +219,11 @@ namespace System.Reflection.Internal
                 if (limit >= 4)
                 {
                     numberOfBytesRead = 4;
-                    return ((headerByte & 0x1f) << 24) | (ptr[1] << 16) | (ptr[2] << 8) | ptr[3];
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        return ((headerByte & 0x1f) << 24) | (ptr[1] << 16) | (ptr[2] << 8) | ptr[3];
+                    }
                 }
             }
 
@@ -189,11 +236,13 @@ namespace System.Reflection.Internal
         {
             CheckBounds(offset, sizeof(ushort));
 
-            unchecked
+            ushort result;
+            // SAFETY: To be audited
+            unsafe
             {
-                byte* ptr = Pointer + offset;
-                return (ushort)(ptr[0] | (ptr[1] << 8));
+                result = Unsafe.ReadUnaligned<ushort>(Pointer + offset);
             }
+            return BitConverter.IsLittleEndian ? result : BinaryPrimitives.ReverseEndianness(result);
         }
 
         // When reference has tag bits.
@@ -249,20 +298,33 @@ namespace System.Reflection.Internal
         {
             CheckBounds(offset, sizeof(Guid));
 
-            byte* ptr = Pointer + offset;
+            byte* ptr;
+            // SAFETY: To be audited
+            unsafe
+            {
+                ptr = Pointer + offset;
+            }
             if (BitConverter.IsLittleEndian)
             {
-                return *(Guid*)ptr;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return Unsafe.ReadUnaligned<Guid>(ptr);
+                }
             }
             else
             {
                 unchecked
                 {
-                    return new Guid(
-                        (int)(ptr[0] | (ptr[1] << 8) | (ptr[2] << 16) | (ptr[3] << 24)),
-                        (short)(ptr[4] | (ptr[5] << 8)),
-                        (short)(ptr[6] | (ptr[7] << 8)),
-                        ptr[8], ptr[9], ptr[10], ptr[11], ptr[12], ptr[13], ptr[14], ptr[15]);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        return new Guid(
+                            (int)(ptr[0] | (ptr[1] << 8) | (ptr[2] << 16) | (ptr[3] << 24)),
+                            (short)(ptr[4] | (ptr[5] << 8)),
+                            (short)(ptr[6] | (ptr[7] << 8)),
+                            ptr[8], ptr[9], ptr[10], ptr[11], ptr[12], ptr[13], ptr[14], ptr[15]);
+                    }
                 }
             }
         }
@@ -271,30 +333,47 @@ namespace System.Reflection.Internal
         {
             CheckBounds(offset, byteCount);
 
-            byte* ptr = Pointer + offset;
+            byte* ptr;
+            // SAFETY: To be audited
+            unsafe
+            {
+                ptr = Pointer + offset;
+            }
             if (BitConverter.IsLittleEndian)
             {
                 // doesn't allocate a new string if byteCount == 0
-                return new string((char*)ptr, 0, byteCount / sizeof(char));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return new string((char*)ptr, 0, byteCount / sizeof(char));
+                }
             }
             else
             {
-                return Encoding.Unicode.GetString(ptr, byteCount);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return Encoding.Unicode.GetString(ptr, byteCount);
+                }
             }
         }
 
         internal string PeekUtf8(int offset, int byteCount)
         {
             CheckBounds(offset, byteCount);
-            return Encoding.UTF8.GetString(Pointer + offset, byteCount);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return Encoding.UTF8.GetString(Pointer + offset, byteCount);
+            }
         }
 
         /// <summary>
-        /// Read UTF8 at the given offset up to the given terminator, null terminator, or end-of-block.
+        /// Read UTF-8 at the given offset up to the given terminator, null terminator, or end-of-block.
         /// </summary>
-        /// <param name="offset">Offset in to the block where the UTF8 bytes start.</param>
-        /// <param name="prefix">UTF8 encoded prefix to prepend to the bytes at the offset before decoding.</param>
-        /// <param name="utf8Decoder">The UTF8 decoder to use that allows user to adjust fallback and/or reuse existing strings without allocating a new one.</param>
+        /// <param name="offset">Offset in to the block where the UTF-8 bytes start.</param>
+        /// <param name="prefix">UTF-8 encoded prefix to prepend to the bytes at the offset before decoding.</param>
+        /// <param name="utf8Decoder">The UTF-8 decoder to use that allows user to adjust fallback and/or reuse existing strings without allocating a new one.</param>
         /// <param name="numberOfBytesRead">The number of bytes read, which includes the terminator if we did not hit the end of the block.</param>
         /// <param name="terminator">A character in the ASCII range that marks the end of the string.
         /// If a value other than '\0' is passed we still stop at the null terminator if encountered first.</param>
@@ -304,45 +383,44 @@ namespace System.Reflection.Internal
             Debug.Assert(terminator <= 0x7F);
             CheckBounds(offset, 0);
             int length = GetUtf8NullTerminatedLength(offset, out numberOfBytesRead, terminator);
-            return EncodingHelper.DecodeUtf8(Pointer + offset, length, prefix, utf8Decoder);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return EncodingHelper.DecodeUtf8(Pointer + offset, length, prefix, utf8Decoder);
+            }
         }
 
         /// <summary>
         /// Get number of bytes from offset to given terminator, null terminator, or end-of-block (whichever comes first).
         /// Returned length does not include the terminator, but numberOfBytesRead out parameter does.
         /// </summary>
-        /// <param name="offset">Offset in to the block where the UTF8 bytes start.</param>
+        /// <param name="offset">Offset in to the block where the UTF-8 bytes start.</param>
         /// <param name="terminator">A character in the ASCII range that marks the end of the string.
         /// If a value other than '\0' is passed we still stop at the null terminator if encountered first.</param>
         /// <param name="numberOfBytesRead">The number of bytes read, which includes the terminator if we did not hit the end of the block.</param>
         /// <returns>Length (byte count) not including terminator.</returns>
-        internal int GetUtf8NullTerminatedLength(int offset, out int numberOfBytesRead, char terminator = '\0')
+        internal int GetUtf8NullTerminatedLength(int offset, out int numberOfBytesRead, char terminator)
         {
             CheckBounds(offset, 0);
 
             Debug.Assert(terminator <= 0x7f);
 
-            byte* start = Pointer + offset;
-            byte* end = Pointer + Length;
-            byte* current = start;
-
-            while (current < end)
+            int length;
+            // SAFETY: To be audited
+            unsafe
             {
-                byte b = *current;
-                if (b == 0 || b == terminator)
+                ReadOnlySpan<byte> span = new ReadOnlySpan<byte>(Pointer + offset, Length - offset);
+                length = terminator != '\0' ?
+                    span.IndexOfAny((byte)0, (byte)terminator) :
+                    span.IndexOf((byte)0);
+                if (length >= 0)
                 {
-                    break;
+                    numberOfBytesRead = length + 1; // we also read the terminator
                 }
-
-                current++;
-            }
-
-            int length = (int)(current - start);
-            numberOfBytesRead = length;
-            if (current < end)
-            {
-                // we also read the terminator
-                numberOfBytesRead++;
+                else
+                {
+                    numberOfBytesRead = length = span.Length;
+                }
             }
 
             return length;
@@ -354,34 +432,25 @@ namespace System.Reflection.Internal
 
             Debug.Assert(asciiChar != 0 && asciiChar <= 0x7f);
 
-            for (int i = startOffset; i < Length; i++)
+            // SAFETY: To be audited
+            unsafe
             {
-                byte b = Pointer[i];
-
-                if (b == 0)
-                {
-                    break;
-                }
-
-                if (b == asciiChar)
-                {
-                    return i;
-                }
+                ReadOnlySpan<byte> span = new ReadOnlySpan<byte>(Pointer + startOffset, Length - startOffset);
+                int i = span.IndexOfAny((byte)asciiChar, (byte)0);
+                return i >= 0 && span[i] == asciiChar ?
+                    startOffset + i :
+                    -1;
             }
-
-            return -1;
         }
 
         // comparison stops at null terminator, terminator parameter, or end-of-block -- whichever comes first.
         internal bool Utf8NullTerminatedEquals(int offset, string text, MetadataStringDecoder utf8Decoder, char terminator, bool ignoreCase)
         {
-            int firstDifference;
-            FastComparisonResult result = Utf8NullTerminatedFastCompare(offset, text, 0, out firstDifference, terminator, ignoreCase);
+            FastComparisonResult result = Utf8NullTerminatedFastCompare(offset, text, 0, out _, terminator, ignoreCase);
 
             if (result == FastComparisonResult.Inconclusive)
             {
-                int bytesRead;
-                string decoded = PeekUtf8NullTerminated(offset, null, utf8Decoder, out bytesRead, terminator);
+                string decoded = PeekUtf8NullTerminated(offset, null, utf8Decoder, out _, terminator);
                 return decoded.Equals(text, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
             }
 
@@ -391,8 +460,7 @@ namespace System.Reflection.Internal
         // comparison stops at null terminator, terminator parameter, or end-of-block -- whichever comes first.
         internal bool Utf8NullTerminatedStartsWith(int offset, string text, MetadataStringDecoder utf8Decoder, char terminator, bool ignoreCase)
         {
-            int endIndex;
-            FastComparisonResult result = Utf8NullTerminatedFastCompare(offset, text, 0, out endIndex, terminator, ignoreCase);
+            FastComparisonResult result = Utf8NullTerminatedFastCompare(offset, text, 0, out _, terminator, ignoreCase);
 
             switch (result)
             {
@@ -406,8 +474,7 @@ namespace System.Reflection.Internal
 
                 default:
                     Debug.Assert(result == FastComparisonResult.Inconclusive);
-                    int bytesRead;
-                    string decoded = PeekUtf8NullTerminated(offset, null, utf8Decoder, out bytesRead, terminator);
+                    string decoded = PeekUtf8NullTerminated(offset, null, utf8Decoder, out _, terminator);
                     return decoded.StartsWith(text, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
             }
         }
@@ -428,15 +495,26 @@ namespace System.Reflection.Internal
 
             Debug.Assert(terminator <= 0x7F);
 
-            byte* startPointer = Pointer + offset;
-            byte* endPointer = Pointer + Length;
+            byte* startPointer;
+            byte* endPointer;
+            // SAFETY: To be audited
+            unsafe
+            {
+                startPointer = Pointer + offset;
+                endPointer = Pointer + Length;
+            }
             byte* currentPointer = startPointer;
 
             int ignoreCaseMask = StringUtils.IgnoreCaseMask(ignoreCase);
             int currentIndex = textStart;
             while (currentIndex < text.Length && currentPointer != endPointer)
             {
-                byte currentByte = *currentPointer;
+                byte currentByte;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    currentByte = *currentPointer;
+                }
 
                 // note that terminator is not compared case-insensitively even if ignore case is true
                 if (currentByte == 0 || currentByte == terminator)
@@ -462,7 +540,12 @@ namespace System.Reflection.Internal
             firstDifferenceIndex = currentIndex;
 
             bool textTerminated = currentIndex == text.Length;
-            bool bytesTerminated = currentPointer == endPointer || *currentPointer == 0 || *currentPointer == terminator;
+            bool bytesTerminated;
+            // SAFETY: To be audited
+            unsafe
+            {
+                bytesTerminated = currentPointer == endPointer || *currentPointer == 0 || *currentPointer == terminator;
+            }
 
             if (textTerminated && bytesTerminated)
             {
@@ -485,15 +568,24 @@ namespace System.Reflection.Internal
                 return false;
             }
 
-            byte* p = Pointer + offset;
+            byte* p;
+            // SAFETY: To be audited
+            unsafe
+            {
+                p = Pointer + offset;
+            }
 
             for (int i = 0; i < asciiPrefix.Length; i++)
             {
                 Debug.Assert(asciiPrefix[i] > 0 && asciiPrefix[i] <= 0x7f);
 
-                if (asciiPrefix[i] != *p)
+                // SAFETY: To be audited
+                unsafe
                 {
-                    return false;
+                    if (asciiPrefix[i] != *p)
+                    {
+                        return false;
+                    }
                 }
 
                 p++;
@@ -508,7 +600,12 @@ namespace System.Reflection.Internal
 
             CheckBounds(offset, 0);
 
-            byte* p = Pointer + offset;
+            byte* p;
+            // SAFETY: To be audited
+            unsafe
+            {
+                p = Pointer + offset;
+            }
             int limit = Length - offset;
 
             for (int i = 0; i < asciiString.Length; i++)
@@ -521,11 +618,15 @@ namespace System.Reflection.Internal
                     return -1;
                 }
 
-                if (*p != asciiString[i])
+                // SAFETY: To be audited
+                unsafe
                 {
-                    // If we hit the end of the heap value (*p == 0)
-                    // the heap value is shorter than the string, so we return negative value.
-                    return *p - asciiString[i];
+                    if (*p != asciiString[i])
+                    {
+                        // If we hit the end of the heap value (*p == 0)
+                        // the heap value is shorter than the string, so we return negative value.
+                        return *p - asciiString[i];
+                    }
                 }
 
                 p++;
@@ -533,13 +634,21 @@ namespace System.Reflection.Internal
 
             // Either the heap value name matches exactly the given string or
             // it is longer so it is considered "greater".
-            return (*p == 0) ? 0 : +1;
+            // SAFETY: To be audited
+            unsafe
+            {
+                return (*p == 0) ? 0 : +1;
+            }
         }
 
         internal byte[] PeekBytes(int offset, int byteCount)
         {
             CheckBounds(offset, byteCount);
-            return BlobUtilities.ReadBytes(Pointer + offset, byteCount);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return new ReadOnlySpan<byte>(Pointer + offset, byteCount).ToArray();
+            }
         }
 
         internal int IndexOf(byte b, int start)
@@ -550,19 +659,15 @@ namespace System.Reflection.Internal
 
         internal int IndexOfUnchecked(byte b, int start)
         {
-            byte* p = Pointer + start;
-            byte* end = Pointer + Length;
-            while (p < end)
+            int i;
+            // SAFETY: To be audited
+            unsafe
             {
-                if (*p == b)
-                {
-                    return (int)(p - Pointer);
-                }
-
-                p++;
+                i = new ReadOnlySpan<byte>(Pointer + start, Length - start).IndexOf(b);
             }
-
-            return -1;
+            return i >= 0 ?
+                i + start :
+                -1;
         }
 
         // same as Array.BinarySearch, but without using IComparer

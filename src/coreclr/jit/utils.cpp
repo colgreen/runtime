@@ -1,4 +1,4 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 // ===================================================================================================
@@ -22,19 +22,11 @@ XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
 #endif
 
 #include "opcode.h"
+#include "jitstd/algorithm.h"
+#include "minipal/time.h"
+#include "minipal/utf8.h"
 
-/*****************************************************************************/
-// Define the string platform name based on compilation #ifdefs. This is the
-// same code for all platforms, hence it is here instead of in the targetXXX.cpp
-// files.
-
-#ifdef TARGET_UNIX
-// Should we distinguish Mac? Can we?
-// Should we distinguish flavors of Unix? Can we?
-const char* Target::g_tgtPlatformName = "Unix";
-#else  // !TARGET_UNIX
-const char* Target::g_tgtPlatformName = "Windows";
-#endif // !TARGET_UNIX
+#include <time.h> // For CLOCK_THREAD_CPUTIME_ID
 
 /*****************************************************************************/
 
@@ -92,7 +84,13 @@ const signed char       opcodeSizes[] =
 // clang-format on
 
 const BYTE varTypeClassification[] = {
-#define DEF_TP(tn, nm, jitType, verType, sz, sze, asze, st, al, tf, howUsed) tf,
+#define DEF_TP(tn, nm, jitType, sz, sze, asze, st, al, regTyp, regFld, csr, ctr, tf) tf,
+#include "typelist.h"
+#undef DEF_TP
+};
+
+const BYTE varTypeRegister[] = {
+#define DEF_TP(tn, nm, jitType, sz, sze, asze, st, al, regTyp, regFld, csr, ctr, tf) regTyp,
 #include "typelist.h"
 #undef DEF_TP
 };
@@ -118,23 +116,23 @@ extern const BYTE opcodeArgKinds[] = {
 const char* varTypeName(var_types vt)
 {
     static const char* const varTypeNames[] = {
-#define DEF_TP(tn, nm, jitType, verType, sz, sze, asze, st, al, tf, howUsed) nm,
+#define DEF_TP(tn, nm, jitType, sz, sze, asze, st, al, regTyp, regFld, csr, ctr, tf) nm,
 #include "typelist.h"
 #undef DEF_TP
     };
 
-    assert((unsigned)vt < _countof(varTypeNames));
+    assert((unsigned)vt < ArrLen(varTypeNames));
 
     return varTypeNames[vt];
 }
 
-#if defined(DEBUG) || defined(LATE_DISASM) || DUMP_GC_TABLES
+#if HAS_FIXED_REGISTER_SET
 /*****************************************************************************
  *
  *  Return the name of the given register.
  */
 
-const char* getRegName(regNumber reg, bool isFloat)
+const char* getRegName(regNumber reg)
 {
     // Special-case REG_NA; it's not in the regNames array, but we might want to print it.
     if (reg == REG_NA)
@@ -142,29 +140,23 @@ const char* getRegName(regNumber reg, bool isFloat)
         return "NA";
     }
 
+    static const char* const regNames[] = {
 #if defined(TARGET_ARM64)
-    static const char* const regNames[] = {
 #define REGDEF(name, rnum, mask, xname, wname) xname,
-#include "register.h"
-    };
-    assert(reg < ArrLen(regNames));
-    return regNames[reg];
 #else
-    static const char* const regNames[] = {
 #define REGDEF(name, rnum, mask, sname) sname,
+#endif
 #include "register.h"
     };
     assert(reg < ArrLen(regNames));
     return regNames[reg];
-#endif
 }
+#endif // HAS_FIXED_REGISTER_SET
 
-const char* getRegName(unsigned reg,
-                       bool     isFloat) // this is for gcencode.cpp and disasm.cpp that dont use the regNumber type
+const char* getRegName(unsigned reg) // this is for gcencode.cpp and disasm.cpp that dont use the regNumber type
 {
-    return getRegName((regNumber)reg, isFloat);
+    return getRegName((regNumber)reg);
 }
-#endif // defined(DEBUG) || defined(LATE_DISASM) || DUMP_GC_TABLES
 
 #if defined(DEBUG)
 
@@ -246,6 +238,17 @@ const char* getRegNameFloat(regNumber reg, var_types type)
 
     return regNamesFloat[reg];
 
+#elif defined(TARGET_LOONGARCH64)
+
+    static const char* regNamesFloat[] = {
+#define REGDEF(name, rnum, mask, sname) sname,
+#include "register.h"
+    };
+
+    assert((unsigned)reg < ArrLen(regNamesFloat));
+
+    return regNamesFloat[reg];
+
 #else
     static const char* regNamesFloat[] = {
 #define REGDEF(name, rnum, mask, sname) "x" sname,
@@ -256,15 +259,23 @@ const char* getRegNameFloat(regNumber reg, var_types type)
 #define REGDEF(name, rnum, mask, sname) "y" sname,
 #include "register.h"
     };
+    static const char* regNamesZMM[] = {
+#define REGDEF(name, rnum, mask, sname) "z" sname,
+#include "register.h"
+    };
 #endif // FEATURE_SIMD
     assert((unsigned)reg < ArrLen(regNamesFloat));
 
-#ifdef FEATURE_SIMD
-    if (type == TYP_SIMD32)
+#if defined(FEATURE_SIMD) && defined(TARGET_XARCH)
+    if (type == TYP_SIMD64)
+    {
+        return regNamesZMM[reg];
+    }
+    else if (type == TYP_SIMD32)
     {
         return regNamesYMM[reg];
     }
-#endif // FEATURE_SIMD
+#endif // FEATURE_SIMD && TARGET_XARCH
 
     return regNamesFloat[reg];
 #endif
@@ -272,30 +283,42 @@ const char* getRegNameFloat(regNumber reg, var_types type)
 
 /*****************************************************************************
  *
- *  Displays a register set.
- *  TODO-ARM64-Cleanup: don't allow ip0, ip1 as part of a range.
+ *  Displays a range of registers
+ *   -- This is a helper used by dspRegMask
  */
-
-void dspRegMask(regMaskTP regMask, size_t minSiz)
+const char* dspRegRange(regMaskTP regMask, size_t& minSiz, const char* sep, regNumber regFirst, regNumber regLast)
 {
-    const char* sep = "";
+#if HAS_FIXED_REGISTER_SET
+#ifdef FEATURE_MASKED_HW_INTRINSICS
+    assert(((regFirst == REG_INT_FIRST) && (regLast == REG_INT_LAST)) ||
+           ((regFirst == REG_FP_FIRST) && (regLast == REG_FP_LAST)) ||
+           ((regFirst == REG_MASK_FIRST) && (regLast == REG_MASK_LAST)));
+#else
+    assert(((regFirst == REG_INT_FIRST) && (regLast == REG_INT_LAST)) ||
+           ((regFirst == REG_FP_FIRST) && (regLast == REG_FP_LAST)));
+#endif // FEATURE_MASKED_HW_INTRINSICS
 
-    printf("[");
+    if (strlen(sep) > 0)
+    {
+        // We've already printed something.
+        sep = " ";
+    }
 
     bool      inRegRange = false;
     regNumber regPrev    = REG_NA;
     regNumber regHead    = REG_NA; // When we start a range, remember the first register of the range, so we don't use
                                    // range notation if the range contains just a single register.
-    for (regNumber regNum = REG_INT_FIRST; regNum <= REG_INT_LAST; regNum = REG_NEXT(regNum))
+
+    for (regNumber regNum = regFirst; regNum <= regLast; regNum = REG_NEXT(regNum))
     {
         regMaskTP regBit = genRegMask(regNum);
 
-        if ((regMask & regBit) != 0)
+        if ((regMask & regBit).IsNonEmpty())
         {
             // We have a register to display. It gets displayed now if:
             // 1. This is the first register to display of a new range of registers (possibly because
             //    no register has ever been displayed).
-            // 2. This is the last register of an acceptable range (either the last integer register,
+            // 2. This is the last register of an acceptable range (either the last register of a type,
             //    or the last of a range that is displayed with range notation).
             if (!inRegRange)
             {
@@ -304,131 +327,124 @@ void dspRegMask(regMaskTP regMask, size_t minSiz)
                 printf("%s%s", sep, nam);
                 minSiz -= strlen(sep) + strlen(nam);
 
-                // By default, we're not starting a potential register range.
-                sep = " ";
-
                 // What kind of separator should we use for this range (if it is indeed going to be a range)?
-                CLANG_FORMAT_COMMENT_ANCHOR;
+
+                if (genIsValidIntReg(regNum))
+                {
+                    // By default, we're not starting a potential register range.
+                    sep = " ";
 
 #if defined(TARGET_AMD64)
-                // For AMD64, create ranges for int registers R8 through R15, but not the "old" registers.
-                if (regNum >= REG_R8)
-                {
-                    regHead    = regNum;
-                    inRegRange = true;
-                    sep        = "-";
-                }
+                    // For AMD64, create ranges for int registers R8 through R15, but not the "old" registers.
+                    if (regNum >= REG_R8)
+                    {
+                        regHead    = regNum;
+                        inRegRange = true;
+                        sep        = "-";
+                    }
 #elif defined(TARGET_ARM64)
-                // R17 and R28 can't be the start of a range, since the range would include TEB or FP
-                if ((regNum < REG_R17) || ((REG_R19 <= regNum) && (regNum < REG_R28)))
-                {
-                    regHead    = regNum;
-                    inRegRange = true;
-                    sep        = "-";
-                }
+                    // R17 and R28 can't be the start of a range, since the range would include TEB or FP
+                    if ((regNum < REG_R17) || ((REG_R19 <= regNum) && (regNum < REG_R28)))
+                    {
+                        regHead    = regNum;
+                        inRegRange = true;
+                        sep        = "-";
+                    }
 #elif defined(TARGET_ARM)
-                if (regNum < REG_R12)
-                {
-                    regHead    = regNum;
-                    inRegRange = true;
-                    sep        = "-";
-                }
+                    if (regNum < REG_R12)
+                    {
+                        regHead    = regNum;
+                        inRegRange = true;
+                        sep        = "-";
+                    }
 #elif defined(TARGET_X86)
-// No register ranges
+                    // No register ranges
+#elif defined(TARGET_LOONGARCH64)
+                    if (REG_A0 <= regNum && regNum <= REG_T8)
+                    {
+                        regHead    = regNum;
+                        inRegRange = true;
+                        sep        = "-";
+                    }
+#elif defined(TARGET_RISCV64)
+                    if ((REG_A0 <= regNum && REG_A7 >= regNum) || REG_T0 == regNum || REG_T1 == regNum ||
+                        (REG_T2 <= regNum && REG_T6 >= regNum))
+                    {
+                        regHead    = regNum;
+                        inRegRange = true;
+                        sep        = "-";
+                    }
 #else // TARGET*
 #error Unsupported or unset target architecture
 #endif // TARGET*
+                }
+                else
+                {
+                    regHead    = regNum;
+                    inRegRange = true;
+                    sep        = "-";
+                }
             }
-
 #if defined(TARGET_ARM64)
-            // We've already printed a register. Is this the end of a range?
-            else if ((regNum == REG_INT_LAST) || (regNum == REG_R17) // last register before TEB
-                     || (regNum == REG_R28))                         // last register before FP
-#else                                                                // TARGET_ARM64
-            // We've already printed a register. Is this the end of a range?
-            else if (regNum == REG_INT_LAST)
-#endif                                                               // TARGET_ARM64
+            else if ((regNum == regLast) || (regNum == REG_R17) // last register before TEB
+                     || (regNum == REG_R28))                    // last register before FP
+#elif defined(TARGET_LOONGARCH64)
+            else if ((regNum == regLast) || (regNum == REG_A7) || (regNum == REG_T8))
+#else
+            else if (regNum == regLast)
+#endif
             {
+                // We've already printed a register and hit the end of a range
+
                 const char* nam = getRegName(regNum);
                 printf("%s%s", sep, nam);
                 minSiz -= strlen(sep) + strlen(nam);
+
+                regHead    = REG_NA;
                 inRegRange = false; // No longer in the middle of a register range
-                regHead    = REG_NA;
                 sep        = " ";
             }
         }
-        else // ((regMask & regBit) == 0)
+        else if (inRegRange)
         {
-            if (inRegRange)
+            assert(regHead != REG_NA);
+
+            if (regPrev != regHead)
             {
-                assert(regHead != REG_NA);
-                if (regPrev != regHead)
-                {
-                    // Close out the previous range, if it included more than one register.
-                    const char* nam = getRegName(regPrev);
-                    printf("%s%s", sep, nam);
-                    minSiz -= strlen(sep) + strlen(nam);
-                }
-                sep        = " ";
-                inRegRange = false;
-                regHead    = REG_NA;
-            }
-        }
-
-        if (regBit > regMask)
-        {
-            break;
-        }
-
-        regPrev = regNum;
-    }
-
-    if (strlen(sep) > 0)
-    {
-        // We've already printed something.
-        sep = " ";
-    }
-    inRegRange = false;
-    regPrev    = REG_NA;
-    regHead    = REG_NA;
-    for (regNumber regNum = REG_FP_FIRST; regNum <= REG_FP_LAST; regNum = REG_NEXT(regNum))
-    {
-        regMaskTP regBit = genRegMask(regNum);
-
-        if (regMask & regBit)
-        {
-            if (!inRegRange || (regNum == REG_FP_LAST))
-            {
-                const char* nam = getRegName(regNum);
+                // Close out the previous range, if it included more than one register.
+                const char* nam = getRegName(regPrev);
                 printf("%s%s", sep, nam);
-                minSiz -= strlen(sep) + strlen(nam);
-                sep     = "-";
-                regHead = regNum;
+                minSiz -= (strlen(sep) + strlen(nam));
             }
-            inRegRange = true;
-        }
-        else
-        {
-            if (inRegRange)
-            {
-                if (regPrev != regHead)
-                {
-                    const char* nam = getRegName(regPrev);
-                    printf("%s%s", sep, nam);
-                    minSiz -= (strlen(sep) + strlen(nam));
-                }
-                sep = " ";
-            }
-            inRegRange = false;
-        }
 
-        if (regBit > regMask)
-        {
-            break;
+            regHead    = REG_NA;
+            inRegRange = false;
+            sep        = " ";
         }
 
         regPrev = regNum;
     }
+
+#endif // HAS_FIXED_REGISTER_SET
+    return sep;
+}
+
+/*****************************************************************************
+ *
+ *  Displays a register set.
+ *  TODO-ARM64-Cleanup: don't allow ip0, ip1 as part of a range.
+ */
+void dspRegMask(regMaskTP regMask, size_t minSiz)
+{
+    const char* sep = "";
+
+    printf("[");
+
+    sep = dspRegRange(regMask, minSiz, sep, REG_INT_FIRST, REG_INT_LAST);
+    sep = dspRegRange(regMask, minSiz, sep, REG_FP_FIRST, REG_FP_LAST);
+#ifdef FEATURE_MASKED_HW_INTRINSICS
+    sep = dspRegRange(regMask, minSiz, sep, REG_MASK_FIRST, REG_MASK_LAST);
+#endif // FEATURE_MASKED_HW_INTRINSICS
 
     printf("]");
 
@@ -469,17 +485,20 @@ void dumpILBytes(const BYTE* const codeAddr,
 //
 // Arguments:
 //    codeAddr  - Base pointer to a stream of IL instructions.
+//    codeSize  - Size of the IL instruction stream, in bytes.
 //    offs      - Offset from codeAddr of the IL instruction to display.
 //    prefix    - Optional string to prefix the IL instruction with (if nullptr, no prefix is output).
 //
 // Return Value:
 //    Size of the displayed IL instruction in the instruction stream, in bytes. (Add this to 'offs' to
-//    get to the next instruction.)
+//    get to the next instruction.) If truncated, consumes the remaining bytes in the stream.
 //
-unsigned dumpSingleInstr(const BYTE* const codeAddr, IL_OFFSET offs, const char* prefix)
+unsigned dumpSingleInstr(const BYTE* const codeAddr, unsigned codeSize, IL_OFFSET offs, const char* prefix)
 {
+    assert(offs <= codeSize);
     const BYTE*    opcodePtr      = codeAddr + offs;
     const BYTE*    startOpcodePtr = opcodePtr;
+    const BYTE*    codeEnd        = codeAddr + codeSize;
     const unsigned ALIGN_WIDTH    = 3 * 6; // assume 3 characters * (1 byte opcode + 4 bytes data + 1 prefix byte) for
                                            // most things
 
@@ -488,8 +507,19 @@ unsigned dumpSingleInstr(const BYTE* const codeAddr, IL_OFFSET offs, const char*
         printf("%s", prefix);
     }
 
+#define CHECK_IL_SIZE(count, size)                                                                                     \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if ((count) > static_cast<size_t>(codeEnd - opcodePtr) / (size))                                               \
+        {                                                                                                              \
+            printf("(truncated)\n");                                                                                   \
+            return codeSize - offs;                                                                                    \
+        }                                                                                                              \
+    } while (0)
+
+    CHECK_IL_SIZE(1, sizeof(int8_t));
     OPCODE opcode = (OPCODE)getU1LittleEndian(opcodePtr);
-    opcodePtr += sizeof(__int8);
+    opcodePtr += sizeof(int8_t);
 
 DECODE_OPCODE:
 
@@ -509,17 +539,19 @@ DECODE_OPCODE:
     switch (opcode)
     {
         case CEE_PREFIX1:
+            CHECK_IL_SIZE(1, sizeof(int8_t));
             opcode = OPCODE(getU1LittleEndian(opcodePtr) + 256);
-            opcodePtr += sizeof(__int8);
+            opcodePtr += sizeof(int8_t);
             goto DECODE_OPCODE;
 
         default:
         {
-            __int64 iOp;
+            int64_t iOp;
             double  dOp;
             int     jOp;
             DWORD   jOp2;
 
+            CHECK_IL_SIZE(sz, 1);
             switch (argKind)
             {
                 case InlineNone:
@@ -547,16 +579,16 @@ DECODE_OPCODE:
                     goto INT_OP;
                 case InlineI8:
                     iOp = getU4LittleEndian(opcodePtr);
-                    iOp |= (__int64)getU4LittleEndian(opcodePtr + 4) << 32;
+                    iOp |= (int64_t)getU4LittleEndian(opcodePtr + 4) << 32;
                     goto INT_OP;
 
                 INT_OP:
                     dumpILBytes(startOpcodePtr, (unsigned)((opcodePtr - startOpcodePtr) + sz), ALIGN_WIDTH);
-                    printf(" %-12s 0x%X", opcodeNames[opcode], iOp);
+                    printf(" %-12s 0x%llX", opcodeNames[opcode], (unsigned long long)iOp);
                     break;
 
                 case ShortInlineR:
-                    dOp = getR4LittleEndian(opcodePtr);
+                    dOp = FloatingPointUtils::convertToDouble(getR4LittleEndian(opcodePtr));
                     goto FLT_OP;
                 case InlineR:
                     dOp = getR8LittleEndian(opcodePtr);
@@ -580,16 +612,20 @@ DECODE_OPCODE:
                     break;
 
                 case InlineSwitch:
+                    CHECK_IL_SIZE(1, sizeof(uint32_t));
                     jOp2 = getU4LittleEndian(opcodePtr);
                     opcodePtr += 4;
+                    CHECK_IL_SIZE(jOp2, sizeof(uint32_t));
                     opcodePtr += jOp2 * 4; // Jump over the table
                     dumpILBytes(startOpcodePtr, (unsigned)(opcodePtr - startOpcodePtr), ALIGN_WIDTH);
                     printf(" %-12s", opcodeNames[opcode]);
                     break;
 
                 case InlinePhi:
+                    CHECK_IL_SIZE(1, sizeof(uint8_t));
                     jOp2 = getU1LittleEndian(opcodePtr);
                     opcodePtr += 1;
+                    CHECK_IL_SIZE(jOp2, sizeof(uint16_t));
                     opcodePtr += jOp2 * 2; // Jump over the table
                     dumpILBytes(startOpcodePtr, (unsigned)(opcodePtr - startOpcodePtr), ALIGN_WIDTH);
                     printf(" %-12s", opcodeNames[opcode]);
@@ -603,6 +639,8 @@ DECODE_OPCODE:
             break;
         }
     }
+
+#undef CHECK_IL_SIZE
 
     printf("\n");
     return (IL_OFFSET)(opcodePtr - startOpcodePtr);
@@ -620,8 +658,8 @@ void dumpILRange(const BYTE* const codeAddr, unsigned codeSize) // in bytes
     for (IL_OFFSET offs = 0; offs < codeSize;)
     {
         char prefix[100];
-        sprintf_s(prefix, _countof(prefix), "IL_%04x ", offs);
-        unsigned codeBytesDumped = dumpSingleInstr(codeAddr, offs, prefix);
+        sprintf_s(prefix, ArrLen(prefix), "IL_%04x ", offs);
+        unsigned codeBytesDumped = dumpSingleInstr(codeAddr, codeSize, offs, prefix);
         offs += codeBytesDumped;
     }
 }
@@ -646,7 +684,17 @@ const char* genES2str(BitVecTraits* traits, EXPSET_TP set)
     return temp;
 }
 
-const char* refCntWtd2str(BasicBlock::weight_t refCntWtd)
+//------------------------------------------------------------------------
+// refCntWtd2str: Return a string representation of a weighted ref count
+//
+// Arguments:
+//    refCntWtd - weight to format
+//    padForDecimalPlaces - (default: false) If true, pad any integral or non-numeric
+//                          output on the right with three spaces, representing space
+//                          for ".00". This makes "1" line up with "2.34" at the "2" column.
+//                          This is used for formatting the BasicBlock list.
+//
+const char* refCntWtd2str(weight_t refCntWtd, bool padForDecimalPlaces)
 {
     const int    bufSize = 17;
     static char  num1[bufSize];
@@ -655,18 +703,24 @@ const char* refCntWtd2str(BasicBlock::weight_t refCntWtd)
 
     char* temp = nump;
 
+    const char* strDecimalPaddingString = "";
+    if (padForDecimalPlaces)
+    {
+        strDecimalPaddingString = "   ";
+    }
+
     nump = (nump == num1) ? num2 : num1;
 
     if (refCntWtd >= BB_MAX_WEIGHT)
     {
-        sprintf_s(temp, bufSize, "MAX   ");
+        sprintf_s(temp, bufSize, "MAX%s", strDecimalPaddingString);
     }
     else
     {
-        float scaledWeight = refCntWtd / BB_UNITY_WEIGHT;
-        float intPart      = (float)floor(scaledWeight);
-        bool  isLarge      = intPart > 1e9;
-        bool  isSmall      = (intPart < 1e-2) && (intPart != 0);
+        weight_t scaledWeight = refCntWtd / BB_UNITY_WEIGHT;
+        weight_t intPart      = (weight_t)floor(scaledWeight);
+        bool     isLarge      = intPart > 1e9;
+        bool     isSmall      = (intPart < 1e-2) && (intPart != 0);
 
         // Use g format for high dynamic range counts.
         //
@@ -678,7 +732,7 @@ const char* refCntWtd2str(BasicBlock::weight_t refCntWtd)
         {
             if (intPart == scaledWeight)
             {
-                sprintf_s(temp, bufSize, "%lld   ", (long long)intPart);
+                sprintf_s(temp, bufSize, "%lld%s", (long long)intPart, strDecimalPaddingString);
             }
             else
             {
@@ -691,7 +745,7 @@ const char* refCntWtd2str(BasicBlock::weight_t refCntWtd)
 
 #endif // DEBUG
 
-#if defined(DEBUG) || defined(INLINE_DATA)
+#if defined(DEBUG)
 
 //------------------------------------------------------------------------
 // Contains: check if the range includes a particular hash
@@ -733,7 +787,7 @@ bool ConfigMethodRange::Contains(unsigned hash)
 //    because of bad characters or too many entries, or had values
 //    that were too large to represent.
 
-void ConfigMethodRange::InitRanges(const WCHAR* rangeStr, unsigned capacity)
+void ConfigMethodRange::InitRanges(const char* rangeStr, unsigned capacity)
 {
     // Make sure that the memory was zero initialized
     assert(m_inited == 0 || m_inited == 1);
@@ -755,34 +809,34 @@ void ConfigMethodRange::InitRanges(const WCHAR* rangeStr, unsigned capacity)
     m_ranges             = (Range*)jitHost->allocateMemory(capacity * sizeof(Range));
     m_entries            = capacity;
 
-    const WCHAR* p           = rangeStr;
-    unsigned     lastRange   = 0;
-    bool         setHighPart = false;
+    const char* p           = rangeStr;
+    unsigned    lastRange   = 0;
+    bool        setHighPart = false;
 
     while ((*p != 0) && (lastRange < m_entries))
     {
-        while ((*p == L' ') || (*p == L','))
+        while ((*p == ' ') || (*p == ','))
         {
             p++;
         }
 
         int i = 0;
 
-        while (((L'0' <= *p) && (*p <= L'9')) || ((L'A' <= *p) && (*p <= L'F')) || ((L'a' <= *p) && (*p <= L'f')))
+        while ((('0' <= *p) && (*p <= '9')) || (('A' <= *p) && (*p <= 'F')) || (('a' <= *p) && (*p <= 'f')))
         {
             int n = 0;
 
-            if ((L'0' <= *p) && (*p <= L'9'))
+            if (('0' <= *p) && (*p <= '9'))
             {
-                n = (*p++) - L'0';
+                n = (*p++) - '0';
             }
-            else if ((L'A' <= *p) && (*p <= L'F'))
+            else if (('A' <= *p) && (*p <= 'F'))
             {
-                n = (*p++) - L'A' + 10;
+                n = (*p++) - 'A' + 10;
             }
-            else if ((L'a' <= *p) && (*p <= L'f'))
+            else if (('a' <= *p) && (*p <= 'f'))
             {
-                n = (*p++) - L'a' + 10;
+                n = (*p++) - 'a' + 10;
             }
 
             int j = 16 * i + n;
@@ -816,13 +870,13 @@ void ConfigMethodRange::InitRanges(const WCHAR* rangeStr, unsigned capacity)
         // Must have been looking for the low part of a range
         m_ranges[lastRange].m_low = i;
 
-        while (*p == L' ')
+        while (*p == ' ')
         {
             p++;
         }
 
         // Was that the low part of a low-high pair?
-        if (*p == L'-')
+        if (*p == '-')
         {
             // Yep, skip the dash and set high part next time around.
             p++;
@@ -885,83 +939,277 @@ void ConfigMethodRange::Dump()
     }
 }
 
-#endif // defined(DEBUG) || defined(INLINE_DATA)
-
-#if CALL_ARG_STATS || COUNT_BASIC_BLOCKS || COUNT_LOOPS || EMITTER_STATS || MEASURE_NODE_SIZE || MEASURE_MEM_ALLOC
-
-/*****************************************************************************
- *  Histogram class.
- */
-
-Histogram::Histogram(const unsigned* const sizeTable) : m_sizeTable(sizeTable)
+//------------------------------------------------------------------------
+// Init: parse a string to set up a ConfigIntArray
+//
+// Arguments:
+//    str -- string to parse (may be nullptr)
+//
+// Notes:
+//    Values are separated decimal with no whitespace.
+//    Separators are any digit not '-' or '0-9'
+//
+void ConfigIntArray::Init(const char* str)
 {
-    unsigned sizeCount = 0;
-    do
+    // Count the number of values
+    //
+    const char* p         = str;
+    unsigned    numValues = 0;
+    while (*p != 0)
     {
-        sizeCount++;
-    } while ((sizeTable[sizeCount] != 0) && (sizeCount < 1000));
-
-    assert(sizeCount < HISTOGRAM_MAX_SIZE_COUNT - 1);
-
-    m_sizeCount = sizeCount;
-
-    memset(m_counts, 0, (m_sizeCount + 1) * sizeof(*m_counts));
-}
-
-void Histogram::dump(FILE* output)
-{
-    unsigned t = 0;
-    for (unsigned i = 0; i < m_sizeCount; i++)
-    {
-        t += m_counts[i];
-    }
-
-    for (unsigned c = 0, i = 0; i <= m_sizeCount; i++)
-    {
-        if (i == m_sizeCount)
+        if ((*p == '-') || (('0' <= *p) && (*p <= '9')))
         {
-            if (m_counts[i] == 0)
+            if (*p == '-')
             {
-                break;
+                p++;
             }
 
-            fprintf(output, "      >    %7u", m_sizeTable[i - 1]);
+            while (('0' <= *p) && (*p <= '9'))
+            {
+                p++;
+            }
+
+            numValues++;
         }
         else
         {
-            if (i == 0)
-            {
-                fprintf(output, "     <=    ");
-            }
-            else
-            {
-                fprintf(output, "%7u .. ", m_sizeTable[i - 1] + 1);
-            }
-
-            fprintf(output, "%7u", m_sizeTable[i]);
+            p++;
         }
+    }
 
-        c += m_counts[i];
+    m_length = numValues;
+    m_values = (int*)g_jitHost->allocateMemory(numValues * sizeof(int));
 
-        fprintf(output, " ===> %7u count (%3u%% of total)\n", m_counts[i], (int)(100.0 * c / t));
+    numValues         = 0;
+    p                 = str;
+    int  currentValue = 0;
+    bool isNegative   = false;
+    while (*p != 0)
+    {
+        if ((*p == '-') || (('0' <= *p) && (*p <= '9')))
+        {
+            if (*p == '-')
+            {
+                isNegative = true;
+                p++;
+            }
+
+            while (('0' <= *p) && (*p <= '9'))
+            {
+                currentValue = currentValue * 10 + (*p++) - '0';
+            }
+
+            if (isNegative)
+            {
+                currentValue = -currentValue;
+            }
+
+            m_values[numValues++] = currentValue;
+            currentValue          = 0;
+        }
+        else
+        {
+            p++;
+        }
     }
 }
 
-void Histogram::record(unsigned size)
+//------------------------------------------------------------------------
+// Dump: dump config array to stdout
+//
+void ConfigIntArray::Dump()
 {
-    unsigned i;
-    for (i = 0; i < m_sizeCount; i++)
+    if (m_values == nullptr)
     {
-        if (m_sizeTable[i] >= size)
+        printf("<uninitialized config int array>\n");
+        return;
+    }
+
+    if (m_length == 0)
+    {
+        printf("<empty config int array>\n");
+        return;
+    }
+
+    for (unsigned i = 0; i < m_length; i++)
+    {
+        printf("%s%i", i == 0 ? "" : ", ", m_values[i]);
+    }
+}
+
+//------------------------------------------------------------------------
+// Init: parse a string to set up a ConfigDoubleArray
+//
+// Arguments:
+//    str -- string to parse (may be nullptr)
+//
+// Notes:
+//    Values are comma, tab or space separated.
+//    Consecutive separators are ignored
+//
+void ConfigDoubleArray::Init(const char* str)
+{
+    // Count the number of values
+    //
+    const char* p         = str;
+    unsigned    numValues = 0;
+    while (*p != 0)
+    {
+        if (*p == ',')
+        {
+            p++;
+            continue;
+        }
+        char* pNext = nullptr;
+        strtod(p, &pNext);
+        if (errno == 0)
+        {
+            numValues++;
+        }
+        p = pNext;
+    }
+
+    m_length  = numValues;
+    m_values  = (double*)g_jitHost->allocateMemory(numValues * sizeof(double));
+    p         = str;
+    numValues = 0;
+    while (*p != 0)
+    {
+        if (*p == ',')
+        {
+            p++;
+            continue;
+        }
+
+        char*  pNext = nullptr;
+        double val   = strtod(p, &pNext);
+        if (errno == 0)
+        {
+            m_values[numValues++] = val;
+        }
+        p = pNext;
+    }
+}
+
+//------------------------------------------------------------------------
+// Dump: dump config array to stdout
+//
+void ConfigDoubleArray::Dump()
+{
+    if (m_values == nullptr)
+    {
+        printf("<uninitialized config double array>\n");
+        return;
+    }
+
+    if (m_length == 0)
+    {
+        printf("<empty config double array>\n");
+        return;
+    }
+
+    for (unsigned i = 0; i < m_length; i++)
+    {
+        printf("%s%f ", i == 0 ? "" : ",", m_values[i]);
+    }
+}
+
+#endif // defined(DEBUG)
+
+#if CALL_ARG_STATS || COUNT_BASIC_BLOCKS || EMITTER_STATS || MEASURE_NODE_SIZE || MEASURE_MEM_ALLOC
+
+void Counter::dump(FILE* output) const
+{
+    fprintf(output, "%lld\n", (long long)Value);
+}
+
+void NodeCounts::dump(FILE* output) const
+{
+    struct Entry
+    {
+        genTreeOps oper;
+        unsigned   count;
+    };
+
+    Entry sorted[GT_COUNT];
+    for (int i = 0; i < GT_COUNT; i++)
+    {
+        sorted[i].oper  = static_cast<genTreeOps>(i);
+        sorted[i].count = static_cast<unsigned>(m_counts[i]);
+    }
+
+    jitstd::sort(sorted, sorted + ArrLen(sorted), [](const Entry& lhs, const Entry& rhs) {
+        if (lhs.count > rhs.count)
+        {
+            return true;
+        }
+
+        if (lhs.count < rhs.count)
+        {
+            return false;
+        }
+
+        return static_cast<unsigned>(lhs.oper) < static_cast<unsigned>(rhs.oper);
+    });
+
+    for (const Entry& entry : sorted)
+    {
+        if (entry.count == 0)
         {
             break;
         }
-    }
 
-    m_counts[i]++;
+        fprintf(output, "%-20s : %7u\n", GenTree::OpName(entry.oper), entry.count);
+    }
 }
 
-#endif // CALL_ARG_STATS || COUNT_BASIC_BLOCKS || COUNT_LOOPS || EMITTER_STATS || MEASURE_NODE_SIZE
+void NodeCounts::record(genTreeOps oper)
+{
+    assert(oper < GT_COUNT);
+    InterlockedAdd(&m_counts[oper], 1);
+}
+
+struct DumpOnShutdownEntry
+{
+    const char*           Name;
+    const class Dumpable* Dumpable;
+};
+
+static DumpOnShutdownEntry s_dumpOnShutdown[16];
+
+DumpOnShutdown::DumpOnShutdown(const char* name, const Dumpable* dumpable)
+{
+    for (DumpOnShutdownEntry& entry : s_dumpOnShutdown)
+    {
+        if ((entry.Name == nullptr) && (entry.Dumpable == nullptr))
+        {
+            entry.Name     = name;
+            entry.Dumpable = dumpable;
+            return;
+        }
+    }
+
+    assert(!"No space left in table");
+}
+
+void DumpOnShutdown::DumpAll()
+{
+    for (const DumpOnShutdownEntry& entry : s_dumpOnShutdown)
+    {
+        if (entry.Name != nullptr)
+        {
+            jitprintf("%s\n", entry.Name);
+        }
+
+        if (entry.Dumpable != nullptr)
+        {
+            entry.Dumpable->dump(jitstdout());
+            jitprintf("\n");
+        }
+    }
+}
+
+#endif // CALL_ARG_STATS || COUNT_BASIC_BLOCKS || EMITTER_STATS || MEASURE_NODE_SIZE
 
 /*****************************************************************************
  * Fixed bit vector class
@@ -1014,6 +1262,19 @@ void FixedBitVect::bitVectSet(UINT bitNum)
     bitNum -= index * bitChunkSize();
 
     bitVect[index] |= bitNumToBit(bitNum);
+}
+
+// bitVectClear() - Clears the given bit
+void FixedBitVect::bitVectClear(UINT bitNum)
+{
+    UINT index;
+
+    assert(bitNum <= bitVectSize);
+
+    index = bitNum / bitChunkSize();
+    bitNum -= index * bitChunkSize();
+
+    bitVect[index] &= ~bitNumToBit(bitNum);
 }
 
 // bitVectTest() - Tests the given bit
@@ -1096,7 +1357,7 @@ UINT FixedBitVect::bitVectGetNext(UINT bitNumPrev)
 
         if (bitChunk != 0)
         {
-            BitScanForward((ULONG*)&bitNum, bitChunk);
+            minipal_bit_scan_forward(&bitNum, bitChunk);
             break;
         }
 
@@ -1129,7 +1390,7 @@ UINT FixedBitVect::bitVectGetNextAndClear()
     {
         if (bitVect[i] != 0)
         {
-            BitScanForward((ULONG*)&bitNum, bitVect[i]);
+            minipal_bit_scan_forward(&bitNum, bitVect[i]);
             break;
         }
     }
@@ -1150,10 +1411,10 @@ UINT FixedBitVect::bitVectGetNextAndClear()
     return bitNum;
 }
 
-int SimpleSprintf_s(__in_ecount(cbBufSize - (pWriteStart - pBufStart)) char* pWriteStart,
-                    __in_ecount(cbBufSize) char*                             pBufStart,
-                    size_t                                                   cbBufSize,
-                    __in_z const char*                                       fmt,
+int SimpleSprintf_s(_In_reads_(cbBufSize - (pWriteStart - pBufStart)) char* pWriteStart,
+                    _In_reads_(cbBufSize) char*                             pBufStart,
+                    size_t                                                  cbBufSize,
+                    _In_z_ const char*                                      fmt,
                     ...)
 {
     assert(fmt);
@@ -1181,28 +1442,19 @@ int SimpleSprintf_s(__in_ecount(cbBufSize - (pWriteStart - pBufStart)) char* pWr
 
 #ifdef DEBUG
 
-void hexDump(FILE* dmpf, const char* name, BYTE* addr, size_t size)
+void hexDump(FILE* dmpf, BYTE* addr, size_t size)
 {
-    if (!size)
+    if (size == 0)
     {
         return;
     }
 
-    assert(addr);
+    assert(addr != nullptr);
 
-    fprintf(dmpf, "Hex dump of %s:\n", name);
-
-    for (unsigned i = 0; i < size; i++)
+    for (size_t i = 0; i < size; i++)
     {
-        if ((i % 16) == 0)
-        {
-            fprintf(dmpf, "\n    %04X: ", i);
-        }
-
-        fprintf(dmpf, "%02X ", *addr++);
+        fprintf(dmpf, "%02X", *addr++);
     }
-
-    fprintf(dmpf, "\n\n");
 }
 
 #endif // DEBUG
@@ -1215,13 +1467,15 @@ void HelperCallProperties::init()
     {
         // Generally you want initialize these to their most typical/safest result
         //
-        bool isPure        = false; // true if the result only depends upon input args and not any global state
-        bool noThrow       = false; // true if the helper will never throw
-        bool alwaysThrow   = false; // true if the helper will always throw
-        bool nonNullReturn = false; // true if the result will never be null or zero
-        bool isAllocator   = false; // true if the result is usually a newly created heap item, or may throw OutOfMemory
-        bool mutatesHeap   = false; // true if any previous heap objects [are|can be] modified
-        bool mayRunCctor   = false; // true if the helper call may cause a static constructor to be run.
+        bool              isPure = false; // true if the result only depends upon input args and not any global state
+        ExceptionSetFlags exceptions    = ExceptionSetFlags::UnknownException; // Exceptions the helper may throw
+        bool              alwaysThrow   = false;                               // true if the helper will always throw
+        bool              nonNullReturn = false; // true if the result will never be null or zero
+        bool isAllocator = false; // true if the result is usually a newly created heap item, or may throw OutOfMemory
+        bool mutatesHeap = false; // true if any previous heap objects [are|can be] modified
+        bool mayRunCctor = false; // true if the helper call may cause a static constructor to be run.
+        bool isNoEscape  = false; // true if none of the GC ref arguments can escape
+        bool isNoGC      = false; // true if the helper cannot trigger GC
 
         switch (helper)
         {
@@ -1229,28 +1483,19 @@ void HelperCallProperties::init()
             case CORINFO_HELP_LLSH:
             case CORINFO_HELP_LRSH:
             case CORINFO_HELP_LRSZ:
+                isNoGC = true;
+                FALLTHROUGH;
             case CORINFO_HELP_LMUL:
+            case CORINFO_HELP_LNG2FLT:
             case CORINFO_HELP_LNG2DBL:
+            case CORINFO_HELP_ULNG2FLT:
             case CORINFO_HELP_ULNG2DBL:
-            case CORINFO_HELP_DBL2INT:
             case CORINFO_HELP_DBL2LNG:
-            case CORINFO_HELP_DBL2UINT:
             case CORINFO_HELP_DBL2ULNG:
             case CORINFO_HELP_FLTREM:
             case CORINFO_HELP_DBLREM:
-            case CORINFO_HELP_FLTROUND:
-            case CORINFO_HELP_DBLROUND:
-
-                isPure  = true;
-                noThrow = true;
-                break;
-
-            // Arithmetic helpers that *can* throw.
-
-            // This (or these) are not pure, in that they have "VM side effects"...but they don't mutate the heap.
-            case CORINFO_HELP_ENDCATCH:
-
-                noThrow = true;
+                isPure     = true;
+                exceptions = ExceptionSetFlags::None;
                 break;
 
             // Arithmetic helpers that may throw
@@ -1280,6 +1525,7 @@ void HelperCallProperties::init()
             case CORINFO_HELP_NEWSFAST_ALIGN8:
             case CORINFO_HELP_NEWSFAST_ALIGN8_VC:
             case CORINFO_HELP_NEWFAST:
+            case CORINFO_HELP_NEWFAST_MAYBEFROZEN:
             case CORINFO_HELP_NEWSFAST_FINALIZE:
             case CORINFO_HELP_NEWSFAST_ALIGN8_FINALIZE:
             case CORINFO_HELP_READYTORUN_NEW:
@@ -1287,7 +1533,7 @@ void HelperCallProperties::init()
 
                 isAllocator   = true;
                 nonNullReturn = true;
-                noThrow       = true; // only can throw OutOfMemory
+                exceptions    = ExceptionSetFlags::None; // only can throw OutOfMemory
                 break;
 
             // These allocation helpers do some checks on the size (and lower bound) inputs,
@@ -1295,21 +1541,14 @@ void HelperCallProperties::init()
             case CORINFO_HELP_NEWARR_1_VC:
             case CORINFO_HELP_NEWARR_1_ALIGN8:
             case CORINFO_HELP_NEW_MDARR:
+            case CORINFO_HELP_NEW_MDARR_RARE:
             case CORINFO_HELP_NEWARR_1_DIRECT:
-            case CORINFO_HELP_NEWARR_1_OBJ:
+            case CORINFO_HELP_NEWARR_1_MAYBEFROZEN:
+            case CORINFO_HELP_NEWARR_1_PTR:
             case CORINFO_HELP_READYTORUN_NEWARR_1:
 
                 isAllocator   = true;
                 nonNullReturn = true;
-                break;
-
-            // Heap Allocation helpers that are also pure
-            case CORINFO_HELP_STRCNS:
-
-                isPure        = true;
-                isAllocator   = true;
-                nonNullReturn = true;
-                noThrow       = true; // only can throw OutOfMemory
                 break;
 
             case CORINFO_HELP_BOX_NULLABLE:
@@ -1320,17 +1559,20 @@ void HelperCallProperties::init()
                 // will produce different results when the contents of the memory pointed to by the Byref changes
                 //
                 isAllocator = true;
-                noThrow     = true; // only can throw OutOfMemory
+                exceptions  = ExceptionSetFlags::None; // only can throw OutOfMemory
                 break;
 
             case CORINFO_HELP_RUNTIMEHANDLE_METHOD:
             case CORINFO_HELP_RUNTIMEHANDLE_CLASS:
-            case CORINFO_HELP_RUNTIMEHANDLE_METHOD_LOG:
-            case CORINFO_HELP_RUNTIMEHANDLE_CLASS_LOG:
-            case CORINFO_HELP_READYTORUN_GENERIC_HANDLE:
                 // logging helpers are not technically pure but can be optimized away
                 isPure        = true;
-                noThrow       = true;
+                exceptions    = ExceptionSetFlags::None;
+                nonNullReturn = true;
+                break;
+
+            case CORINFO_HELP_READYTORUN_GENERIC_HANDLE:
+                isPure        = true;
+                exceptions    = ExceptionSetFlags::None;
                 nonNullReturn = true;
                 break;
 
@@ -1340,17 +1582,23 @@ void HelperCallProperties::init()
             case CORINFO_HELP_ISINSTANCEOFCLASS:
             case CORINFO_HELP_ISINSTANCEOFANY:
             case CORINFO_HELP_READYTORUN_ISINSTANCEOF:
-            case CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPE:
             case CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPEHANDLE:
 
-                isPure  = true;
-                noThrow = true; // These return null for a failing cast
+                isPure     = true;
+                exceptions = ExceptionSetFlags::None; // These return null for a failing cast
                 break;
 
-            case CORINFO_HELP_ARE_TYPES_EQUIVALENT:
+            case CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPE:
+                // Public default-handle null handling bypasses this internal, non-null-returning helper.
+                isPure        = true;
+                exceptions    = ExceptionSetFlags::None;
+                nonNullReturn = true;
+                break;
+
             case CORINFO_HELP_GETCURRENTMANAGEDTHREADID:
-                isPure  = true;
-                noThrow = true;
+                // In runtime async methods, execution may resume on a different thread after suspension.
+                // So managed thread ID is not a constant/pure value, but the helper is still no-throw.
+                exceptions = ExceptionSetFlags::None;
                 break;
 
             // type casting helpers that throw
@@ -1360,6 +1608,7 @@ void HelperCallProperties::init()
             case CORINFO_HELP_CHKCASTANY:
             case CORINFO_HELP_CHKCASTCLASS_SPECIAL:
             case CORINFO_HELP_READYTORUN_CHKCAST:
+            case CORINFO_HELP_UNBOX_TYPETEST:
 
                 // These throw for a failing cast
                 // But if given a null input arg will return null
@@ -1368,39 +1617,63 @@ void HelperCallProperties::init()
 
             // helpers returning addresses, these can also throw
             case CORINFO_HELP_UNBOX:
-            case CORINFO_HELP_GETREFANY:
-            case CORINFO_HELP_LDELEMA_REF:
+                isNoEscape = true;
+                isPure     = true;
+                break;
 
+            case CORINFO_HELP_MEMCPY:
+            case CORINFO_HELP_MEMZERO:
+            case CORINFO_HELP_MEMSET:
+            case CORINFO_HELP_NATIVE_MEMSET:
+                isNoEscape  = true;
+                mutatesHeap = true;
+                break;
+
+            case CORINFO_HELP_LDELEMA_REF:
+                // The returned slot address cannot be null; the object stored there can be.
+                isPure        = true;
+                nonNullReturn = true;
+                break;
+
+            // GETREFANY is pure up to the value of the struct argument. We
+            // only support that when it is not an implicit byref. The
+            // TypedReference struct (two pointers) is passed by implicit
+            // byref on win-x64 and on wasm (the wasm ABI passes any struct
+            // without a single scalar lowering by reference).
+            case CORINFO_HELP_GETREFANY:
+#if !defined(WINDOWS_AMD64_ABI) && !defined(TARGET_WASMARCH)
                 isPure = true;
+#endif
                 break;
 
             // helpers that return internal handle
             case CORINFO_HELP_GETCLASSFROMMETHODPARAM:
             case CORINFO_HELP_GETSYNCFROMCLASSHANDLE:
 
-                isPure  = true;
-                noThrow = true;
+                isPure     = true;
+                exceptions = ExceptionSetFlags::None;
                 break;
 
             // Helpers that load the base address for static variables.
             // We divide these between those that may and may not invoke
             // static class constructors.
-            case CORINFO_HELP_GETSHARED_GCSTATIC_BASE:
-            case CORINFO_HELP_GETSHARED_NONGCSTATIC_BASE:
-            case CORINFO_HELP_GETSHARED_GCSTATIC_BASE_DYNAMICCLASS:
-            case CORINFO_HELP_GETSHARED_NONGCSTATIC_BASE_DYNAMICCLASS:
-            case CORINFO_HELP_GETGENERICS_GCTHREADSTATIC_BASE:
-            case CORINFO_HELP_GETGENERICS_NONGCTHREADSTATIC_BASE:
-            case CORINFO_HELP_GETSHARED_GCTHREADSTATIC_BASE:
-            case CORINFO_HELP_GETSHARED_NONGCTHREADSTATIC_BASE:
-            case CORINFO_HELP_CLASSINIT_SHARED_DYNAMICCLASS:
-            case CORINFO_HELP_GETSHARED_GCTHREADSTATIC_BASE_DYNAMICCLASS:
-            case CORINFO_HELP_GETSHARED_NONGCTHREADSTATIC_BASE_DYNAMICCLASS:
-            case CORINFO_HELP_GETSTATICFIELDADDR_CONTEXT:
+            case CORINFO_HELP_GET_GCSTATIC_BASE:
+            case CORINFO_HELP_GET_NONGCSTATIC_BASE:
+            case CORINFO_HELP_GETDYNAMIC_GCSTATIC_BASE:
+            case CORINFO_HELP_GETDYNAMIC_NONGCSTATIC_BASE:
+            case CORINFO_HELP_GETPINNED_GCSTATIC_BASE:
+            case CORINFO_HELP_GETPINNED_NONGCSTATIC_BASE:
+            case CORINFO_HELP_GET_GCTHREADSTATIC_BASE:
+            case CORINFO_HELP_GET_NONGCTHREADSTATIC_BASE:
+            case CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE:
+            case CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE:
+            case CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE_OPTIMIZED:
+            case CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_OPTIMIZED:
             case CORINFO_HELP_GETSTATICFIELDADDR_TLS:
-            case CORINFO_HELP_GETGENERICS_GCSTATIC_BASE:
-            case CORINFO_HELP_GETGENERICS_NONGCSTATIC_BASE:
-            case CORINFO_HELP_READYTORUN_STATIC_BASE:
+            case CORINFO_HELP_READYTORUN_GCSTATIC_BASE:
+            case CORINFO_HELP_READYTORUN_NONGCSTATIC_BASE:
+            case CORINFO_HELP_READYTORUN_THREADSTATIC_BASE:
+            case CORINFO_HELP_READYTORUN_NONGCTHREADSTATIC_BASE:
             case CORINFO_HELP_READYTORUN_GENERIC_STATIC_BASE:
 
                 // These may invoke static class constructors
@@ -1411,42 +1684,72 @@ void HelperCallProperties::init()
                 mayRunCctor   = true;
                 break;
 
-            case CORINFO_HELP_GETSHARED_GCSTATIC_BASE_NOCTOR:
-            case CORINFO_HELP_GETSHARED_NONGCSTATIC_BASE_NOCTOR:
-            case CORINFO_HELP_GETSHARED_GCTHREADSTATIC_BASE_NOCTOR:
-            case CORINFO_HELP_GETSHARED_NONGCTHREADSTATIC_BASE_NOCTOR:
+            case CORINFO_HELP_INITCLASS:
+            case CORINFO_HELP_INITINSTCLASS:
+                mutatesHeap = true;
+                mayRunCctor = true;
+                break;
+
+            case CORINFO_HELP_GET_GCSTATIC_BASE_NOCTOR:
+            case CORINFO_HELP_GET_NONGCSTATIC_BASE_NOCTOR:
+                isNoGC = true;
+                FALLTHROUGH;
+            case CORINFO_HELP_GETDYNAMIC_GCSTATIC_BASE_NOCTOR:
+            case CORINFO_HELP_GETDYNAMIC_NONGCSTATIC_BASE_NOCTOR:
+            case CORINFO_HELP_GETPINNED_GCSTATIC_BASE_NOCTOR:
+            case CORINFO_HELP_GETPINNED_NONGCSTATIC_BASE_NOCTOR:
+            case CORINFO_HELP_GET_GCTHREADSTATIC_BASE_NOCTOR:
+            case CORINFO_HELP_GET_NONGCTHREADSTATIC_BASE_NOCTOR:
+            case CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE_NOCTOR:
+            case CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR:
+            case CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED:
+            case CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED:
+            case CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED2:
+            case CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED2_NOJITOPT:
+            case CORINFO_HELP_READYTORUN_THREADSTATIC_BASE_NOCTOR:
 
                 // These do not invoke static class constructors
                 //
                 isPure        = true;
-                noThrow       = true;
+                exceptions    = ExceptionSetFlags::None;
                 nonNullReturn = true;
                 break;
 
+#ifdef TARGET_X86
+            case CORINFO_HELP_ASSIGN_REF_EAX:
+            case CORINFO_HELP_ASSIGN_REF_ECX:
+            case CORINFO_HELP_ASSIGN_REF_EBX:
+            case CORINFO_HELP_ASSIGN_REF_EBP:
+            case CORINFO_HELP_ASSIGN_REF_ESI:
+            case CORINFO_HELP_ASSIGN_REF_EDI:
+            case CORINFO_HELP_CHECKED_ASSIGN_REF_EAX:
+            case CORINFO_HELP_CHECKED_ASSIGN_REF_ECX:
+            case CORINFO_HELP_CHECKED_ASSIGN_REF_EBX:
+            case CORINFO_HELP_CHECKED_ASSIGN_REF_EBP:
+            case CORINFO_HELP_CHECKED_ASSIGN_REF_ESI:
+            case CORINFO_HELP_CHECKED_ASSIGN_REF_EDI:
+#endif
             // GC Write barrier support
-            // TODO-ARM64-Bug?: Can these throw or not?
             case CORINFO_HELP_ASSIGN_REF:
             case CORINFO_HELP_CHECKED_ASSIGN_REF:
-            case CORINFO_HELP_ASSIGN_REF_ENSURE_NONHEAP:
-            case CORINFO_HELP_ASSIGN_BYREF:
-            case CORINFO_HELP_ASSIGN_STRUCT:
+            case CORINFO_HELP_BULK_WRITEBARRIER_SMALL:
+                isNoGC      = true;
+                mutatesHeap = true;
+                break;
 
+            case CORINFO_HELP_BULK_WRITEBARRIER:
                 mutatesHeap = true;
                 break;
 
             // Accessing fields (write)
-            case CORINFO_HELP_SETFIELD32:
-            case CORINFO_HELP_SETFIELD64:
-            case CORINFO_HELP_SETFIELDOBJ:
-            case CORINFO_HELP_SETFIELDSTRUCT:
-            case CORINFO_HELP_SETFIELDFLOAT:
-            case CORINFO_HELP_SETFIELDDOUBLE:
             case CORINFO_HELP_ARRADDR_ST:
-
                 mutatesHeap = true;
                 break;
 
             // These helper calls always throw an exception
+            case CORINFO_HELP_FAIL_FAST:
+                isNoGC = true;
+                FALLTHROUGH;
             case CORINFO_HELP_OVERFLOW:
             case CORINFO_HELP_VERIFICATION:
             case CORINFO_HELP_RNGCHKFAIL:
@@ -1459,56 +1762,86 @@ void HelperCallProperties::init()
             case CORINFO_HELP_THROW_NOT_IMPLEMENTED:
             case CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED:
             case CORINFO_HELP_THROW_TYPE_NOT_SUPPORTED:
-            case CORINFO_HELP_FAIL_FAST:
             case CORINFO_HELP_METHOD_ACCESS_EXCEPTION:
             case CORINFO_HELP_FIELD_ACCESS_EXCEPTION:
             case CORINFO_HELP_CLASS_ACCESS_EXCEPTION:
-
                 alwaysThrow = true;
-                break;
-
-            // These helper calls may throw an exception
-            case CORINFO_HELP_MON_EXIT_STATIC:
-
                 break;
 
             // This is a debugging aid; it simply returns a constant address.
             case CORINFO_HELP_LOOP_CLONE_CHOICE_ADDR:
-                isPure  = true;
-                noThrow = true;
+                isPure     = true;
+                exceptions = ExceptionSetFlags::None;
                 break;
 
-            case CORINFO_HELP_DBG_IS_JUST_MY_CODE:
-            case CORINFO_HELP_BBT_FCN_ENTER:
-            case CORINFO_HELP_POLL_GC:
-            case CORINFO_HELP_MON_ENTER:
-            case CORINFO_HELP_MON_EXIT:
-            case CORINFO_HELP_MON_ENTER_STATIC:
-            case CORINFO_HELP_JIT_REVERSE_PINVOKE_ENTER:
-            case CORINFO_HELP_JIT_REVERSE_PINVOKE_EXIT:
-            case CORINFO_HELP_GETFIELDADDR:
             case CORINFO_HELP_INIT_PINVOKE_FRAME:
+            case CORINFO_HELP_JIT_REVERSE_PINVOKE_ENTER: // Never present on stack at the time of GC.
+            case CORINFO_HELP_JIT_REVERSE_PINVOKE_ENTER_TRACK_TRANSITIONS:
+                isNoGC = true;
+                FALLTHROUGH;
+            case CORINFO_HELP_DBG_IS_JUST_MY_CODE:
+            case CORINFO_HELP_POLL_GC:
+            case CORINFO_HELP_JIT_REVERSE_PINVOKE_EXIT:
             case CORINFO_HELP_JIT_PINVOKE_BEGIN:
             case CORINFO_HELP_JIT_PINVOKE_END:
-
-                noThrow = true;
+            case CORINFO_HELP_JIT_RESUME_AFTER_CATCH:
+                exceptions = ExceptionSetFlags::None;
                 break;
 
-            // Not sure how to handle optimization involving the rest of these  helpers
-            default:
+            case CORINFO_HELP_WASM_PROF_SAMPLEPOINT:
+                isNoGC     = true;
+                exceptions = ExceptionSetFlags::None;
+                break;
 
-                // The most pessimistic results are returned for these helpers
+            // Monitor enter/exit are full memory barriers and write *lockTaken.
+            case CORINFO_HELP_MON_ENTER:
+            case CORINFO_HELP_MON_EXIT:
+                exceptions  = ExceptionSetFlags::None;
+                mutatesHeap = true;
+                break;
+
+            case CORINFO_HELP_TAILCALL: // Never present on stack at the time of GC.
+            case CORINFO_HELP_STACK_PROBE:
+            case CORINFO_HELP_CHECK_OBJ:
+            case CORINFO_HELP_VALIDATE_INDIRECT_CALL:
+            case CORINFO_HELP_PROF_FCN_LEAVE:
+            case CORINFO_HELP_PROF_FCN_ENTER:
+            case CORINFO_HELP_PROF_FCN_TAILCALL:
+                isNoGC      = true;
+                mutatesHeap = true; // Conservatively.
+                break;
+
+            case CORINFO_HELP_VIRTUAL_FUNC_PTR:
+            case CORINFO_HELP_GVMLOOKUP_FOR_SLOT:
+            case CORINFO_HELP_INTERFACELOOKUP_FOR_SLOT:
+            case CORINFO_HELP_READYTORUN_VIRTUAL_FUNC_PTR:
+                mutatesHeap = false;
+                isPure      = true;
+                exceptions  = ExceptionSetFlags::NullReferenceException;
+                break;
+
+            case CORINFO_HELP_ALLOC_CONTINUATION:
+            case CORINFO_HELP_ALLOC_CONTINUATION_CLASS:
+            case CORINFO_HELP_ALLOC_CONTINUATION_METHOD:
+                mutatesHeap = true;
+                isAllocator = true;
+                break;
+
+            default:
+                // The most pessimistic results are returned for these helpers.
                 mutatesHeap = true;
                 break;
         }
 
         m_isPure[helper]        = isPure;
-        m_noThrow[helper]       = noThrow;
+        m_exceptions[helper]    = exceptions;
         m_alwaysThrow[helper]   = alwaysThrow;
         m_nonNullReturn[helper] = nonNullReturn;
         m_isAllocator[helper]   = isAllocator;
         m_mutatesHeap[helper]   = mutatesHeap;
         m_mayRunCctor[helper]   = mayRunCctor;
+        m_isNoEscape[helper]    = isNoEscape;
+        m_isNoGC[helper]        = isNoGC;
     }
 }
 
@@ -1521,17 +1854,18 @@ void HelperCallProperties::init()
 //
 // You must use ';' as a separator; whitespace no longer works
 
-AssemblyNamesList2::AssemblyNamesList2(const WCHAR* list, HostAllocator alloc) : m_alloc(alloc)
+AssemblyNamesList2::AssemblyNamesList2(const char* list, HostAllocator alloc)
+    : m_alloc(alloc)
 {
-    WCHAR          prevChar   = '?';     // dummy
-    LPWSTR         nameStart  = nullptr; // start of the name currently being processed. nullptr if no current name
+    char           prevChar   = '?';     // dummy
+    const char*    nameStart  = nullptr; // start of the name currently being processed. nullptr if no current name
     AssemblyName** ppPrevLink = &m_pNames;
 
-    for (LPWSTR listWalk = const_cast<LPWSTR>(list); prevChar != '\0'; prevChar = *listWalk, listWalk++)
+    for (const char* listWalk = list; prevChar != '\0'; prevChar = *listWalk, listWalk++)
     {
-        WCHAR curChar = *listWalk;
+        char curChar = *listWalk;
 
-        if (curChar == W(';') || curChar == W('\0'))
+        if (curChar == ';' || curChar == '\0')
         {
             // Found separator or end of string
             if (nameStart)
@@ -1540,29 +1874,15 @@ AssemblyNamesList2::AssemblyNamesList2(const WCHAR* list, HostAllocator alloc) :
 
                 AssemblyName* newName = new (m_alloc) AssemblyName();
 
-                // Null out the current character so we can do zero-terminated string work; we'll restore it later.
-                *listWalk = W('\0');
+                ptrdiff_t nameLen       = listWalk - nameStart;
+                newName->m_assemblyName = new (m_alloc) char[nameLen + 1];
+                memcpy(newName->m_assemblyName, nameStart, nameLen * sizeof(char));
+                newName->m_assemblyName[nameLen] = '\0';
 
-                // How much space do we need?
-                int convertedNameLenBytes =
-                    WszWideCharToMultiByte(CP_UTF8, 0, nameStart, -1, nullptr, 0, nullptr, nullptr);
-                newName->m_assemblyName = new (m_alloc) char[convertedNameLenBytes]; // convertedNameLenBytes includes
-                                                                                     // the trailing null character
-                if (WszWideCharToMultiByte(CP_UTF8, 0, nameStart, -1, newName->m_assemblyName, convertedNameLenBytes,
-                                           nullptr, nullptr) != 0)
-                {
-                    *ppPrevLink = newName;
-                    ppPrevLink  = &newName->m_next;
-                }
-                else
-                {
-                    // Failed to convert the string. Ignore this string (and leak the memory).
-                }
+                *ppPrevLink = newName;
+                ppPrevLink  = &newName->m_next;
 
                 nameStart = nullptr;
-
-                // Restore the current character.
-                *listWalk = curChar;
             }
         }
         else if (!nameStart)
@@ -1608,9 +1928,11 @@ bool AssemblyNamesList2::IsInList(const char* assemblyName)
 // MethodSet
 //=============================================================================
 
-MethodSet::MethodSet(const WCHAR* filename, HostAllocator alloc) : m_pInfos(nullptr), m_alloc(alloc)
+MethodSet::MethodSet(const char* filename, HostAllocator alloc)
+    : m_pInfos(nullptr)
+    , m_alloc(alloc)
 {
-    FILE* methodSetFile = _wfopen(filename, W("r"));
+    FILE* methodSetFile = fopen_utf8(filename, "r");
     if (methodSetFile == nullptr)
     {
         return;
@@ -1628,7 +1950,7 @@ MethodSet::MethodSet(const WCHAR* filename, HostAllocator alloc) : m_pInfos(null
         }
 
         // Ignore lines starting with leading ";" "#" "//".
-        if ((0 == _strnicmp(buffer, ";", 1)) || (0 == _strnicmp(buffer, "#", 1)) || (0 == _strnicmp(buffer, "//", 2)))
+        if ((0 == strncmp(buffer, ";", 1)) || (0 == strncmp(buffer, "#", 1)) || (0 == strncmp(buffer, "//", 2)))
         {
             continue;
         }
@@ -1709,16 +2031,16 @@ MethodSet::MethodSet(const WCHAR* filename, HostAllocator alloc) : m_pInfos(null
 
     if (fclose(methodSetFile))
     {
-        JITDUMP("Unable to close %ws\n", filename);
+        JITDUMP("Unable to close %s\n", filename);
     }
 
     if (m_pInfos == nullptr)
     {
-        JITDUMP("No methods read from %ws\n", filename);
+        JITDUMP("No methods read from %s\n", filename);
     }
     else
     {
-        JITDUMP("Methods read from %ws:\n", filename);
+        JITDUMP("Methods read from %s:\n", filename);
 
         int methodCount = 0;
         for (MethodInfo* pInfo = m_pInfos; pInfo != nullptr; pInfo = pInfo->m_next)
@@ -1797,6 +2119,59 @@ bool MethodSet::IsActiveMethod(const char* methodName, int methodHash)
     return false;
 }
 
+bool CycleTimer::GetThreadCyclesS(uint64_t* cycles)
+{
+#ifdef HOST_UNIX
+#ifdef CLOCK_THREAD_CPUTIME_ID
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
+    {
+        return false;
+    }
+
+    *cycles = (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
+    return true;
+#else  // CLOCK_THREAD_CPUTIME_ID
+    return false;
+#endif // CLOCK_THREAD_CPUTIME_ID
+#else  // HOST_UNIX
+    return QueryThreadCycleTime(GetCurrentThread(), cycles) != FALSE;
+#endif // HOST_UNIX
+}
+
+double CycleTimer::CyclesPerSecond()
+{
+    // Windows does not provide a way of converting cycles to time -- reasonably enough,
+    // since the frequency of a machine may vary, due, e.g., to power management.
+    // Windows *does* allow you to translate QueryPerformanceCounter counts into time,
+    // however. So we'll assume that the clock speed stayed constant, and measure both the
+    // QPC counts and cycles of a short loop, to get a conversion factor.
+    const int sampleLoopSize = 1000000;
+    int64_t   lpFrequency    = minipal_hires_tick_frequency();
+    int64_t   qpcStart       = minipal_hires_ticks();
+    uint64_t  cycleStart;
+    if (!GetThreadCyclesS(&cycleStart))
+    {
+        return 0.0;
+    }
+    volatile int sum = 0;
+    for (int k = 0; k < sampleLoopSize; k++)
+    {
+        sum += k;
+    }
+    int64_t  qpcEnd = minipal_hires_ticks();
+    uint64_t cycleEnd;
+    if (!GetThreadCyclesS(&cycleEnd))
+    {
+        return 0.0;
+    }
+
+    double qpcTicks = ((double)qpcEnd) - ((double)qpcStart);
+    double secs     = (qpcTicks / ((double)lpFrequency));
+    double cycles   = ((double)cycleEnd) - ((double)cycleStart);
+    return cycles / secs;
+}
+
 //------------------------------------------------------------------------
 // CachedCyclesPerSecond - Return the cached value of CycleTimer::CyclesPerSecond().
 //
@@ -1837,11 +2212,12 @@ double CachedCyclesPerSecond()
 }
 
 #ifdef FEATURE_JIT_METHOD_PERF
-CycleCount::CycleCount() : cps(CachedCyclesPerSecond())
+CycleCount::CycleCount()
+    : cps(CachedCyclesPerSecond())
 {
 }
 
-bool CycleCount::GetCycles(unsigned __int64* time)
+bool CycleCount::GetCycles(uint64_t* time)
 {
     return CycleTimer::GetThreadCyclesS(time);
 }
@@ -1853,29 +2229,22 @@ bool CycleCount::Start()
 
 double CycleCount::ElapsedTime()
 {
-    unsigned __int64 nowCycles;
+    uint64_t nowCycles;
     (void)GetCycles(&nowCycles);
     return ((double)(nowCycles - beginCycles) / cps) * 1000.0;
 }
 
 bool PerfCounter::Start()
 {
-    bool result = QueryPerformanceFrequency(&beg) != 0;
-    if (!result)
-    {
-        return result;
-    }
-    freq = (double)beg.QuadPart / 1000.0;
-    (void)QueryPerformanceCounter(&beg);
-    return result;
+    freq = (double)minipal_hires_tick_frequency() / 1000.0;
+    beg  = minipal_hires_ticks();
+    return true;
 }
 
 // Return elapsed time from Start() in millis.
 double PerfCounter::ElapsedTime()
 {
-    LARGE_INTEGER li;
-    (void)QueryPerformanceCounter(&li);
-    return (double)(li.QuadPart - beg.QuadPart) / freq;
+    return (double)(minipal_hires_ticks() - beg) / freq;
 }
 
 #endif
@@ -1898,7 +2267,7 @@ unsigned CountDigits(unsigned num, unsigned base /* = 10 */)
     return count;
 }
 
-unsigned CountDigits(float num, unsigned base /* = 10 */)
+unsigned CountDigits(double num, unsigned base /* = 10 */)
 {
     assert(2 <= base && base <= 16); // sanity check
     unsigned count = 1;
@@ -1912,79 +2281,83 @@ unsigned CountDigits(float num, unsigned base /* = 10 */)
 
 #endif // DEBUG
 
-double FloatingPointUtils::convertUInt64ToDouble(unsigned __int64 uIntVal)
+double FloatingPointUtils::convertUInt64ToDouble(uint64_t uIntVal)
 {
-    __int64 s64 = uIntVal;
-    double  d;
-    if (s64 < 0)
-    {
-#if defined(TARGET_XARCH)
-        // RyuJIT codegen and clang (or gcc) may produce different results for casting uint64 to
-        // double, and the clang result is more accurate. For example,
-        //    1) (double)0x84595161401484A0UL --> 43e08b2a2c280290  (RyuJIT codegen or VC++)
-        //    2) (double)0x84595161401484A0UL --> 43e08b2a2c280291  (clang or gcc)
-        // If the folding optimization below is implemented by simple casting of (double)uint64_val
-        // and it is compiled by clang, casting result can be inconsistent, depending on whether
-        // the folding optimization is triggered or the codegen generates instructions for casting. //
-        // The current solution is to force the same math as the codegen does, so that casting
-        // result is always consistent.
+    return (double)uIntVal;
+}
 
-        // d = (double)(int64_t)uint64 + 0x1p64
-        uint64_t adjHex = 0x43F0000000000000UL;
-        d               = (double)s64 + *(double*)&adjHex;
+float FloatingPointUtils::convertUInt64ToFloat(uint64_t u64)
+{
+    return (float)u64;
+}
+
+uint64_t FloatingPointUtils::convertDoubleToUInt64(double d)
+{
+    return (uint64_t)d;
+}
+
+//------------------------------------------------------------------------
+// convertToDouble: Convert a single to a double with platform independent
+// preservation of payload bits.
+//
+// Arguments:
+//   f - the single
+//
+// Return Value:
+//   A double.
+//
+// Remarks:
+//   All our host platforms except for RISCV-64 will preserve payload bits of
+//   NaNs. This function implements the conversion in software for RISCV-64 to
+//   mimic other platforms.
+//
+double FloatingPointUtils::convertToDouble(float f)
+{
+#ifdef HOST_RISCV64
+    if (f == f)
+    {
+        return f;
+    }
+
+    uint32_t bits    = BitOperations::SingleToUInt32Bits(f);
+    uint32_t payload = bits & ((1u << 23) - 1);
+    uint64_t newBits = ((uint64_t)(bits >> 31) << 63) | 0x7FF8000000000000ul | ((uint64_t)payload << 29);
+    return BitOperations::UInt64BitsToDouble(newBits);
 #else
-        d                             = (double)uIntVal;
+    return f;
 #endif
-    }
-    else
-    {
-        d = (double)uIntVal;
-    }
-    return d;
 }
 
-float FloatingPointUtils::convertUInt64ToFloat(unsigned __int64 u64)
+//------------------------------------------------------------------------
+// convertToSingle: Convert a double to a single with platform independent
+// preservation of payload bits.
+//
+// Arguments:
+//   d - the double
+//
+// Return Value:
+//   A float.
+//
+// Remarks:
+//   All our host platforms except for RISCV-64 will preserve payload bits of
+//   NaNs. This function implements the conversion in software for RISCV-64 to
+//   mimic other platforms.
+//
+float FloatingPointUtils::convertToSingle(double d)
 {
-    double d = convertUInt64ToDouble(u64);
-    return (float)d;
-}
-
-unsigned __int64 FloatingPointUtils::convertDoubleToUInt64(double d)
-{
-    unsigned __int64 u64;
-    if (d >= 0.0)
+#ifdef HOST_RISCV64
+    if (d == d)
     {
-        // Work around a C++ issue where it doesn't properly convert large positive doubles
-        const double two63 = 2147483648.0 * 4294967296.0;
-        if (d < two63)
-        {
-            u64 = UINT64(d);
-        }
-        else
-        {
-            // subtract 0x8000000000000000, do the convert then add it back again
-            u64 = INT64(d - two63) + I64(0x8000000000000000);
-        }
-        return u64;
+        return (float)d;
     }
 
-#ifdef TARGET_XARCH
-
-    // While the Ecma spec does not specifically call this out,
-    // the case of conversion from negative double to unsigned integer is
-    // effectively an overflow and therefore the result is unspecified.
-    // With MSVC for x86/x64, such a conversion results in the bit-equivalent
-    // unsigned value of the conversion to integer. Other compilers convert
-    // negative doubles to zero when the target is unsigned.
-    // To make the behavior consistent across OS's on TARGET_XARCH,
-    // this double cast is needed to conform MSVC behavior.
-
-    u64 = UINT64(INT64(d));
+    uint64_t bits       = BitOperations::DoubleToUInt64Bits(d);
+    uint32_t newPayload = (uint32_t)((bits >> 29) & ((1u << 23) - 1));
+    uint32_t newBits    = ((uint32_t)(bits >> 63) << 31) | 0x7F800000u | newPayload;
+    return BitOperations::UInt32BitsToSingle(newBits);
 #else
-    u64                               = UINT64(d);
-#endif // TARGET_XARCH
-
-    return u64;
+    return (float)d;
+#endif
 }
 
 // Rounds a double-precision floating-point value to the nearest integer,
@@ -1996,78 +2369,35 @@ double FloatingPointUtils::round(double x)
     //            MathF.Round(float), and FloatingPointUtils::round(float)
     // ************************************************************************************
 
-    // This is based on the 'Berkeley SoftFloat Release 3e' algorithm
+    // This represents the boundary at which point we can only represent whole integers
+    const double IntegerBoundary = 4503599627370496.0; // 2^52
 
-    uint64_t bits     = *reinterpret_cast<uint64_t*>(&x);
-    int32_t  exponent = (int32_t)(bits >> 52) & 0x07FF;
-
-    if (exponent <= 0x03FE)
+    if (fabs(x) >= IntegerBoundary)
     {
-        if ((bits << 1) == 0)
-        {
-            // Exactly +/- zero should return the original value
-            return x;
-        }
-
-        // Any value less than or equal to 0.5 will always round to exactly zero
-        // and any value greater than 0.5 will always round to exactly one. However,
-        // we need to preserve the original sign for IEEE compliance.
-
-        double result = ((exponent == 0x03FE) && ((bits & UI64(0x000FFFFFFFFFFFFF)) != 0)) ? 1.0 : 0.0;
-        return _copysign(result, x);
-    }
-
-    if (exponent >= 0x0433)
-    {
-        // Any value greater than or equal to 2^52 cannot have a fractional part,
-        // So it will always round to exactly itself.
-
+        // Values above this boundary don't have a fractional
+        // portion and so we can simply return them as-is.
         return x;
     }
 
-    // The absolute value should be greater than or equal to 1.0 and less than 2^52
-    assert((0x03FF <= exponent) && (exponent <= 0x0432));
+    // Otherwise, since floating-point takes the inputs, performs
+    // the computation as if to infinite precision and unbounded
+    // range, and then rounds to the nearest representable result
+    // using the current rounding mode, we can rely on this to
+    // cheaply round.
+    //
+    // In particular, .NET doesn't support changing the rounding
+    // mode and defaults to "round to nearest, ties to even", thus
+    // by adding the original value to the IntegerBoundary we get
+    // an exactly represented whole integer that is precisely the
+    // IntegerBoundary greater in magnitude than the answer we want.
+    //
+    // We can then simply remove that offset to get the correct answer,
+    // noting that we also need to copy back the original sign to
+    // correctly handle -0.0
 
-    // Determine the last bit that represents the integral portion of the value
-    // and the bits representing the fractional portion
-
-    uint64_t lastBitMask   = UI64(1) << (0x0433 - exponent);
-    uint64_t roundBitsMask = lastBitMask - 1;
-
-    // Increment the first fractional bit, which represents the midpoint between
-    // two integral values in the current window.
-
-    bits += lastBitMask >> 1;
-
-    if ((bits & roundBitsMask) == 0)
-    {
-        // If that overflowed and the rest of the fractional bits are zero
-        // then we were exactly x.5 and we want to round to the even result
-
-        bits &= ~lastBitMask;
-    }
-    else
-    {
-        // Otherwise, we just want to strip the fractional bits off, truncating
-        // to the current integer value.
-
-        bits &= ~roundBitsMask;
-    }
-
-    return *reinterpret_cast<double*>(&bits);
+    double temp = copysign(IntegerBoundary, x);
+    return copysign((x + temp) - temp, x);
 }
-
-// Windows x86 and Windows ARM/ARM64 may not define _copysignf() but they do define _copysign().
-// We will redirect the macro to this other functions if the macro is not defined for the platform.
-// This has the side effect of a possible implicit upcasting for arguments passed in and an explicit
-// downcasting for the _copysign() call.
-#if (defined(TARGET_X86) || defined(TARGET_ARM) || defined(TARGET_ARM64)) && !defined(TARGET_UNIX)
-
-#if !defined(_copysignf)
-#define _copysignf (float)_copysign
-#endif
-
-#endif
 
 // Rounds a single-precision floating-point value to the nearest integer,
 // and rounds midpoint values to the nearest even number.
@@ -2078,65 +2408,40 @@ float FloatingPointUtils::round(float x)
     //            Math.Round(double), and FloatingPointUtils::round(double)
     // ************************************************************************************
 
-    // This is based on the 'Berkeley SoftFloat Release 3e' algorithm
+    // This code is based on `nearbyint` from amd/aocl-libm-ose
+    // Copyright (C) 2008-2022 Advanced Micro Devices, Inc. All rights reserved.
+    //
+    // Licensed under the BSD 3-Clause "New" or "Revised" License
+    // See THIRD-PARTY-NOTICES.TXT for the full license text
 
-    uint32_t bits     = *reinterpret_cast<uint32_t*>(&x);
-    int32_t  exponent = (int32_t)(bits >> 23) & 0xFF;
+    // This represents the boundary at which point we can only represent whole integers
+    const float IntegerBoundary = 8388608.0f; // 2^23
 
-    if (exponent <= 0x7E)
+    if (fabsf(x) >= IntegerBoundary)
     {
-        if ((bits << 1) == 0)
-        {
-            // Exactly +/- zero should return the original value
-            return x;
-        }
-
-        // Any value less than or equal to 0.5 will always round to exactly zero
-        // and any value greater than 0.5 will always round to exactly one. However,
-        // we need to preserve the original sign for IEEE compliance.
-
-        float result = ((exponent == 0x7E) && ((bits & 0x007FFFFF) != 0)) ? 1.0f : 0.0f;
-        return _copysignf(result, x);
-    }
-
-    if (exponent >= 0x96)
-    {
-        // Any value greater than or equal to 2^52 cannot have a fractional part,
-        // So it will always round to exactly itself.
-
+        // Values above this boundary don't have a fractional
+        // portion and so we can simply return them as-is.
         return x;
     }
 
-    // The absolute value should be greater than or equal to 1.0 and less than 2^52
-    assert((0x7F <= exponent) && (exponent <= 0x95));
+    // Otherwise, since floating-point takes the inputs, performs
+    // the computation as if to infinite precision and unbounded
+    // range, and then rounds to the nearest representable result
+    // using the current rounding mode, we can rely on this to
+    // cheaply round.
+    //
+    // In particular, .NET doesn't support changing the rounding
+    // mode and defaults to "round to nearest, ties to even", thus
+    // by adding the original value to the IntegerBoundary we get
+    // an exactly represented whole integer that is precisely the
+    // IntegerBoundary greater in magnitude than the answer we want.
+    //
+    // We can then simply remove that offset to get the correct answer,
+    // noting that we also need to copy back the original sign to
+    // correctly handle -0.0
 
-    // Determine the last bit that represents the integral portion of the value
-    // and the bits representing the fractional portion
-
-    uint32_t lastBitMask   = 1U << (0x96 - exponent);
-    uint32_t roundBitsMask = lastBitMask - 1;
-
-    // Increment the first fractional bit, which represents the midpoint between
-    // two integral values in the current window.
-
-    bits += lastBitMask >> 1;
-
-    if ((bits & roundBitsMask) == 0)
-    {
-        // If that overflowed and the rest of the fractional bits are zero
-        // then we were exactly x.5 and we want to round to the even result
-
-        bits &= ~lastBitMask;
-    }
-    else
-    {
-        // Otherwise, we just want to strip the fractional bits off, truncating
-        // to the current integer value.
-
-        bits &= ~roundBitsMask;
-    }
-
-    return *reinterpret_cast<float*>(&bits);
+    float temp = copysignf(IntegerBoundary, x);
+    return copysignf((x + temp) - temp, x);
 }
 
 bool FloatingPointUtils::isNormal(double x)
@@ -2154,18 +2459,18 @@ bool FloatingPointUtils::isNormal(float x)
 }
 
 //------------------------------------------------------------------------
-// infinite_float: return an infinite float value
+// infinite_double: return an infinite double value
 //
 // Returns:
-//    Infinite float value.
+//    Infinite double value.
 //
 // Notes:
-//    This is the predefined constant HUGE_VALF on many platforms.
+//    This is the predefined constant HUGE_VAL on many platforms.
 //
-float FloatingPointUtils::infinite_float()
+double FloatingPointUtils::infinite_double()
 {
-    int32_t bits = 0x7F800000;
-    return *reinterpret_cast<float*>(&bits);
+    int64_t bits = 0x7FF0000000000000;
+    return *reinterpret_cast<double*>(&bits);
 }
 
 //------------------------------------------------------------------------
@@ -2214,6 +2519,925 @@ bool FloatingPointUtils::hasPreciseReciprocal(float x)
     uint32_t exponent = (i >> 23) & 0xFFu; // 0xFF mask drops the sign bit
     uint32_t mantissa = i & 0x7FFFFFu;     // 0x7FFFFF mask drops the sign + exponent bits
     return mantissa == 0 && exponent != 0 && exponent != 127;
+}
+
+//------------------------------------------------------------------------
+// isAllBitsSet: Determines whether the specified value is AllBitsSet
+//
+// Arguments:
+//    val - value to check for AllBitsSet
+//
+// Return Value:
+//    True if val is AllBitsSet
+//
+
+bool FloatingPointUtils::isAllBitsSet(float val)
+{
+    UINT32 bits = *reinterpret_cast<UINT32*>(&val);
+    return bits == 0xFFFFFFFFU;
+}
+
+//------------------------------------------------------------------------
+// isAllBitsSet: Determines whether the specified value is AllBitsSet
+//
+// Arguments:
+//    val - value to check for AllBitsSet
+//
+// Return Value:
+//    True if val is AllBitsSet
+//
+
+bool FloatingPointUtils::isAllBitsSet(double val)
+{
+    UINT64 bits = *reinterpret_cast<UINT64*>(&val);
+    return bits == 0xFFFFFFFFFFFFFFFFULL;
+}
+
+//------------------------------------------------------------------------
+// isFinite: Determines whether the specified value is finite
+//
+// Arguments:
+//    val - value to check is not NaN or infinity
+//
+// Return Value:
+//    True if val is finite
+//
+
+bool FloatingPointUtils::isFinite(float val)
+{
+    UINT32 bits = *reinterpret_cast<UINT32*>(&val);
+    return (~bits & 0x7F800000U) != 0;
+}
+
+//------------------------------------------------------------------------
+// isFinite: Determines whether the specified value is finite
+//
+// Arguments:
+//    val - value to check is not NaN or infinity
+//
+// Return Value:
+//    True if val is finite
+//
+
+bool FloatingPointUtils::isFinite(double val)
+{
+    UINT64 bits = *reinterpret_cast<UINT64*>(&val);
+    return (~bits & 0x7FF0000000000000ULL) != 0;
+}
+
+//------------------------------------------------------------------------
+// isNegative: Determines whether the specified value is negative
+//
+// Arguments:
+//    val - value to check
+//
+// Return Value:
+//    True if val is negative
+//
+
+bool FloatingPointUtils::isNegative(float val)
+{
+    return *reinterpret_cast<INT32*>(&val) < 0;
+}
+
+//------------------------------------------------------------------------
+// isNegative: Determines whether the specified value is negative
+//
+// Arguments:
+//    val - value to check
+//
+// Return Value:
+//    True if val is negative
+//
+
+bool FloatingPointUtils::isNegative(double val)
+{
+    return *reinterpret_cast<INT64*>(&val) < 0;
+}
+
+//------------------------------------------------------------------------
+// isNaN: Determines whether the specified value is NaN
+//
+// Arguments:
+//    val - value to check for NaN
+//
+// Return Value:
+//    True if val is NaN
+//
+
+bool FloatingPointUtils::isNaN(float val)
+{
+    UINT32 bits = *reinterpret_cast<UINT32*>(&val);
+    return (bits & 0x7FFFFFFFU) > 0x7F800000U;
+}
+
+//------------------------------------------------------------------------
+// isNaN: Determines whether the specified value is NaN
+//
+// Arguments:
+//    val - value to check for NaN
+//
+// Return Value:
+//    True if val is NaN
+//
+
+bool FloatingPointUtils::isNaN(double val)
+{
+    UINT64 bits = *reinterpret_cast<UINT64*>(&val);
+    return (bits & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL;
+}
+
+//------------------------------------------------------------------------
+// isNegativeZero: Determines whether the specified value is negative zero (-0.0)
+//
+// Arguments:
+//    val - value to check for (-0.0)
+//
+// Return Value:
+//    True if val is (-0.0)
+//
+
+bool FloatingPointUtils::isNegativeZero(double val)
+{
+    UINT64 bits = *reinterpret_cast<UINT64*>(&val);
+    return bits == 0x8000000000000000ULL;
+}
+
+//------------------------------------------------------------------------
+// isPositiveZero: Determines whether the specified value is positive zero (+0.0)
+//
+// Arguments:
+//    val - value to check for (+0.0)
+//
+// Return Value:
+//    True if val is (+0.0)
+//
+
+bool FloatingPointUtils::isPositiveZero(double val)
+{
+    UINT64 bits = *reinterpret_cast<UINT64*>(&val);
+    return bits == 0x0000000000000000ULL;
+}
+
+//------------------------------------------------------------------------
+// maximum: This matches the IEEE 754:2019 `maximum` function
+//
+// It propagates NaN inputs back to the caller and
+// otherwise returns the greater of the inputs. It
+// treats +0 as greater than -0 as per the specification.
+//
+// Arguments:
+//    val1 - left operand
+//    val2 - right operand
+//
+// Return Value:
+//    Either val1 or val2
+//
+double FloatingPointUtils::maximum(double val1, double val2)
+{
+    if (val1 != val2)
+    {
+        if (!isNaN(val1))
+        {
+            return val2 < val1 ? val1 : val2;
+        }
+
+        return val1;
+    }
+
+    return isNegative(val2) ? val1 : val2;
+}
+
+//------------------------------------------------------------------------
+// maximumNumber: This matches the IEEE 754:2019 `maximumNumber` function
+//
+// It does not propagate NaN inputs back to the caller and
+// otherwise returns the larger of the inputs. It
+// treats +0 as larger than -0 as per the specification.
+//
+// Arguments:
+//    x - left operand
+//    y - right operand
+//
+// Return Value:
+//    Either x or y
+//
+double FloatingPointUtils::maximumNumber(double x, double y)
+{
+    if (x != y)
+    {
+        if (!isNaN(y))
+        {
+            return y < x ? x : y;
+        }
+
+        return x;
+    }
+
+    return isNegative(y) ? x : y;
+}
+
+//------------------------------------------------------------------------
+// maximum: This matches the IEEE 754:2019 `maximum` function
+//
+// It propagates NaN inputs back to the caller and
+// otherwise returns the greater of the inputs. It
+// treats +0 as greater than -0 as per the specification.
+//
+// Arguments:
+//    val1 - left operand
+//    val2 - right operand
+//
+// Return Value:
+//    Either val1 or val2
+//
+float FloatingPointUtils::maximum(float val1, float val2)
+{
+    if (val1 != val2)
+    {
+        if (!isNaN(val1))
+        {
+            return val2 < val1 ? val1 : val2;
+        }
+
+        return val1;
+    }
+
+    return isNegative(val2) ? val1 : val2;
+}
+
+//------------------------------------------------------------------------
+// maximumNumber: This matches the IEEE 754:2019 `maximumNumber` function
+//
+// It does not propagate NaN inputs back to the caller and
+// otherwise returns the larger of the inputs. It
+// treats +0 as larger than -0 as per the specification.
+//
+// Arguments:
+//    x - left operand
+//    y - right operand
+//
+// Return Value:
+//    Either x or y
+//
+float FloatingPointUtils::maximumNumber(float x, float y)
+{
+    if (x != y)
+    {
+        if (!isNaN(y))
+        {
+            return y < x ? x : y;
+        }
+
+        return x;
+    }
+
+    return isNegative(y) ? x : y;
+}
+
+//------------------------------------------------------------------------
+// minimum: This matches the IEEE 754:2019 `minimum` function
+//
+// It propagates NaN inputs back to the caller and
+// otherwise returns the lesser of the inputs. It
+// treats +0 as greater than -0 as per the specification.
+//
+// Arguments:
+//    val1 - left operand
+//    val2 - right operand
+//
+// Return Value:
+//    Either val1 or val2
+//
+double FloatingPointUtils::minimum(double val1, double val2)
+{
+    if (val1 != val2)
+    {
+        if (!isNaN(val1))
+        {
+            return val1 < val2 ? val1 : val2;
+        }
+
+        return val1;
+    }
+
+    return isNegative(val1) ? val1 : val2;
+}
+
+//------------------------------------------------------------------------
+// minimumNumber: This matches the IEEE 754:2019 `minimumNumber` function
+//
+// It does not propagate NaN inputs back to the caller and
+// otherwise returns the larger of the inputs. It
+// treats +0 as larger than -0 as per the specification.
+//
+// Arguments:
+//    x - left operand
+//    y - right operand
+//
+// Return Value:
+//    Either x or y
+//
+double FloatingPointUtils::minimumNumber(double x, double y)
+{
+    if (x != y)
+    {
+        if (!isNaN(y))
+        {
+            return x < y ? x : y;
+        }
+
+        return x;
+    }
+
+    return isNegative(x) ? x : y;
+}
+
+//------------------------------------------------------------------------
+// minimum: This matches the IEEE 754:2019 `minimum` function
+//
+// It propagates NaN inputs back to the caller and
+// otherwise returns the lesser of the inputs. It
+// treats +0 as greater than -0 as per the specification.
+//
+// Arguments:
+//    val1 - left operand
+//    val2 - right operand
+//
+// Return Value:
+//    Either val1 or val2
+//
+float FloatingPointUtils::minimum(float val1, float val2)
+{
+    if (val1 != val2)
+    {
+        if (!isNaN(val1))
+        {
+            return val1 < val2 ? val1 : val2;
+        }
+
+        return val1;
+    }
+
+    return isNegative(val1) ? val1 : val2;
+}
+
+//------------------------------------------------------------------------
+// minimumNumber: This matches the IEEE 754:2019 `minimumNumber` function
+//
+// It does not propagate NaN inputs back to the caller and
+// otherwise returns the larger of the inputs. It
+// treats +0 as larger than -0 as per the specification.
+//
+// Arguments:
+//    x - left operand
+//    y - right operand
+//
+// Return Value:
+//    Either x or y
+//
+float FloatingPointUtils::minimumNumber(float x, float y)
+{
+    if (x != y)
+    {
+        if (!isNaN(y))
+        {
+            return x < y ? x : y;
+        }
+
+        return x;
+    }
+
+    return isNegative(x) ? x : y;
+}
+
+//------------------------------------------------------------------------
+// normalize: Normalize a floating point value.
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    Normalized value.
+//
+// Remarks:
+//   This is a no-op on all host platforms but x86. On x86 floats are returned on
+//   the x87 stack. Since `fld` will automatically quiet signalling NaNs this
+//   means that it is very easy for a float to nondeterministically change bit
+//   representation if it is a snan, depending on whether a function that
+//   returns the value is inlined or not by the C++ compiler. To get around the
+//   nondeterminism we quiet the NaNs ahead of time as a best-effort fix.
+//
+double FloatingPointUtils::normalize(double value)
+{
+#ifdef HOST_X86
+    if (!isNaN(value))
+    {
+        return value;
+    }
+
+    uint64_t bits;
+    static_assert(sizeof(bits) == sizeof(value));
+    memcpy(&bits, &value, sizeof(value));
+    bits |= 1ull << 51;
+    memcpy(&value, &bits, sizeof(bits));
+    return value;
+#else
+    return value;
+#endif
+}
+
+int FloatingPointUtils::ilogb(double value)
+{
+    if (value == 0.0)
+    {
+        return -2147483648;
+    }
+    else if (isNaN(value))
+    {
+        return 2147483647;
+    }
+    return ilogb(value);
+}
+
+int FloatingPointUtils::ilogb(float value)
+{
+    if (value == 0.0f)
+    {
+        return -2147483648;
+    }
+    else if (isNaN(value))
+    {
+        return 2147483647;
+    }
+    return ilogbf(value);
+}
+
+//------------------------------------------------------------------------
+// BitOperations::BitScanReverse: Search the mask data from most significant bit (MSB) to least significant bit
+// (LSB) for a set bit (1).
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    0 if the mask is zero; nonzero otherwise.
+//
+uint32_t BitOperations::BitScanReverse(uint32_t value)
+{
+    assert(value != 0);
+
+#if defined(_MSC_VER)
+    unsigned long result;
+    ::_BitScanReverse(&result, value);
+    return static_cast<uint32_t>(result);
+#else
+    // LZCNT returns index starting from MSB, whereas BSR gives the index from LSB.
+    // 31 ^ BSR here is equivalent to 31 - BSR since the BSR result is always between 0 and 31.
+    // This saves an instruction, as subtraction from constant requires either MOV/SUB or NEG/ADD.
+
+    int32_t result = __builtin_clz(value);
+    return static_cast<uint32_t>(31 ^ result);
+#endif
+}
+
+//------------------------------------------------------------------------
+// BitOperations::BitScanReverse: Search the mask data from most significant bit (MSB) to least significant bit
+// (LSB) for a set bit (1).
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    0 if the mask is zero; nonzero otherwise.
+//
+uint32_t BitOperations::BitScanReverse(uint64_t value)
+{
+    assert(value != 0);
+
+#if defined(_MSC_VER)
+#if defined(HOST_64BIT)
+    unsigned long result;
+    ::_BitScanReverse64(&result, value);
+    return static_cast<uint32_t>(result);
+#else
+    uint32_t upper = static_cast<uint32_t>(value >> 32);
+
+    if (upper == 0)
+    {
+        uint32_t lower = static_cast<uint32_t>(value);
+        return BitScanReverse(lower);
+    }
+
+    return 32 + BitScanReverse(upper);
+#endif // HOST_64BIT
+#else
+    // LZCNT returns index starting from MSB, whereas BSR gives the index from LSB.
+    // 63 ^ BSR here is equivalent to 63 - BSR since the BSR result is always between 0 and 63.
+    // This saves an instruction, as subtraction from constant requires either MOV/SUB or NEG/ADD.
+
+    int32_t result = __builtin_clzll(value);
+    return static_cast<uint32_t>(63 ^ result);
+#endif
+}
+
+//------------------------------------------------------------------------
+// BitOperations::DoubleToUInt64Bits: Gets the underlying bits for a double-precision floating-point value.
+//
+// Arguments:
+//    value - The number to convert
+//
+// Return Value:
+//    The underlying bits for value.
+//
+uint64_t BitOperations::DoubleToUInt64Bits(double value)
+{
+    uint64_t result;
+    memcpy(&result, &value, sizeof(double));
+    return result;
+}
+
+//------------------------------------------------------------------------
+// BitOperations::LeadingZeroCount: Count the number of leading zero bits in a mask.
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    The number of leading bits in value
+//
+uint32_t BitOperations::LeadingZeroCount(uint32_t value)
+{
+    if (value == 0)
+    {
+        return 32;
+    }
+
+#if defined(_MSC_VER)
+    // LZCNT returns index starting from MSB, whereas BSR gives the index from LSB.
+    // 31 ^ BSR here is equivalent to 31 - BSR since the BSR result is always between 0 and 31.
+    // This saves an instruction, as subtraction from constant requires either MOV/SUB or NEG/ADD.
+
+    uint32_t result = BitOperations::BitScanReverse(value);
+    return 31 ^ result;
+#else
+    int32_t result = __builtin_clz(value);
+    return static_cast<uint32_t>(result);
+#endif
+}
+
+//------------------------------------------------------------------------
+// BitOperations::LeadingZeroCount: Count the number of leading zero bits in a mask.
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    The number of leading bits in value
+//
+uint32_t BitOperations::LeadingZeroCount(uint64_t value)
+{
+    if (value == 0)
+    {
+        return 64;
+    }
+
+#if defined(_MSC_VER)
+    // LZCNT returns index starting from MSB, whereas BSR gives the index from LSB.
+    // 63 ^ BSR here is equivalent to 63 - BSR since the BSR result is always between 0 and 63.
+    // This saves an instruction, as subtraction from constant requires either MOV/SUB or NEG/ADD.
+
+    uint32_t result = BitOperations::BitScanReverse(value);
+    return 63 ^ result;
+#else
+    int32_t result = __builtin_clzll(value);
+    return static_cast<uint32_t>(result);
+#endif
+}
+
+//------------------------------------------------------------------------
+// BitOperations::Log2: Returns the integer (floor) log of the specified value, base 2.
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    The integer (floor) log of value, base 2
+//
+uint32_t BitOperations::Log2(uint32_t value)
+{
+    // The 0->0 contract is fulfilled by setting the LSB to 1.
+    // Log(1) is 0, and setting the LSB for values > 1 does not change the log2 result.
+    return 31 ^ BitOperations::LeadingZeroCount(value | 1);
+}
+
+//------------------------------------------------------------------------
+// BitOperations::Log2: Returns the integer (floor) log of the specified value, base 2.
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    The integer (floor) log of value, base 2
+//
+uint32_t BitOperations::Log2(uint64_t value)
+{
+    // The 0->0 contract is fulfilled by setting the LSB to 1.
+    // Log(1) is 0, and setting the LSB for values > 1 does not change the log2 result.
+    return 63 ^ BitOperations::LeadingZeroCount(value | 1);
+}
+
+//------------------------------------------------------------------------
+// BitOperations::PopCount: Returns the population count (number of bits set) of a mask.
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    The population count (number of bits set) of value
+//
+uint32_t BitOperations::PopCount(uint32_t value)
+{
+#if defined(_MSC_VER)
+    // Inspired by the Stanford Bit Twiddling Hacks by Sean Eron Anderson:
+    // http://graphics.stanford.edu/~seander/bithacks.html
+
+    const uint32_t c1 = 0x55555555u;
+    const uint32_t c2 = 0x33333333u;
+    const uint32_t c3 = 0x0F0F0F0Fu;
+    const uint32_t c4 = 0x01010101u;
+
+    value -= (value >> 1) & c1;
+    value = (value & c2) + ((value >> 2) & c2);
+    value = (((value + (value >> 4)) & c3) * c4) >> 24;
+
+    return value;
+#else
+    int32_t result = __builtin_popcount(value);
+    return static_cast<uint32_t>(result);
+#endif
+}
+
+//------------------------------------------------------------------------
+// BitOperations::PopCount: Returns the population count (number of bits set) of a mask.
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    The population count (number of bits set) of value
+//
+uint32_t BitOperations::PopCount(uint64_t value)
+{
+#if defined(_MSC_VER)
+    // Inspired by the Stanford Bit Twiddling Hacks by Sean Eron Anderson:
+    // http://graphics.stanford.edu/~seander/bithacks.html
+
+    const uint64_t c1 = 0x5555555555555555ull;
+    const uint64_t c2 = 0x3333333333333333ull;
+    const uint64_t c3 = 0x0F0F0F0F0F0F0F0Full;
+    const uint64_t c4 = 0x0101010101010101ull;
+
+    value -= (value >> 1) & c1;
+    value = (value & c2) + ((value >> 2) & c2);
+    value = (((value + (value >> 4)) & c3) * c4) >> 56;
+
+    return static_cast<uint32_t>(value);
+#else
+    int32_t result = __builtin_popcountll(value);
+    return static_cast<uint32_t>(result);
+#endif
+}
+
+//------------------------------------------------------------------------
+// BitOperations::ReverseBits: Reverses the bits in an integer value
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    The reversed bits of value
+//
+uint32_t BitOperations::ReverseBits(uint32_t value)
+{
+    // Inspired by the Stanford Bit Twiddling Hacks by Sean Eron Anderson:
+    // http://graphics.stanford.edu/~seander/bithacks.html
+
+    uint32_t result = value;
+
+    // swap odd and even bits
+    result = ((result >> 1) & 0x55555555) | ((result & 0x55555555) << 1);
+
+    // swap consecutive pairs
+    result = ((result >> 2) & 0x33333333) | ((result & 0x33333333) << 2);
+
+    // swap nibbles ...
+    result = ((result >> 4) & 0x0F0F0F0F) | ((result & 0x0F0F0F0F) << 4);
+
+    // swap bytes
+    result = ((result >> 8) & 0x00FF00FF) | ((result & 0x00FF00FF) << 8);
+
+    // swap 2-byte pairs
+    result = (result >> 16) | (result << 16);
+
+    return result;
+}
+
+//------------------------------------------------------------------------
+// BitOperations::ReverseBits: Reverses the bits in an integer value
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    The reversed bits of value
+//
+uint64_t BitOperations::ReverseBits(uint64_t value)
+{
+    // Inspired by the Stanford Bit Twiddling Hacks by Sean Eron Anderson:
+    // http://graphics.stanford.edu/~seander/bithacks.html
+
+    uint64_t result = value;
+
+    // swap odd and even bits
+    result = ((result >> 1) & 0x5555555555555555ull) | ((result & 0x5555555555555555ull) << 1);
+
+    // swap consecutive pairs
+    result = ((result >> 2) & 0x3333333333333333ull) | ((result & 0x3333333333333333ull) << 2);
+
+    // swap nibbles ...
+    result = ((result >> 4) & 0x0F0F0F0F0F0F0F0Full) | ((result & 0x0F0F0F0F0F0F0F0Full) << 4);
+
+    // swap bytes
+    result = ((result >> 8) & 0x00FF00FF00FF00FFull) | ((result & 0x00FF00FF00FF00FFull) << 8);
+
+    // swap 2-byte pairs
+    result = ((result >> 16) & 0x0000FFFF0000FFFFull) | ((result & 0x0000FFFF0000FFFFull) << 16);
+
+    // swap 4-byte pairs
+    result = (result >> 32) | (result << 32);
+
+    return result;
+}
+
+//------------------------------------------------------------------------
+// BitOperations::RotateLeft: Rotates the specified value left by the specified number of bits.
+//
+// Arguments:
+//    value  - the value to rotate
+//    offset - the number of bits to rotate by
+//
+// Return Value:
+//    The rotated value
+//
+uint32_t BitOperations::RotateLeft(uint32_t value, uint32_t offset)
+{
+    // Mask the offset to ensure deterministic xplat behavior for overshifting
+    return (value << (offset & 0x1F)) | (value >> ((32 - offset) & 0x1F));
+}
+
+//------------------------------------------------------------------------
+// BitOperations::RotateLeft: Rotates the specified value left by the specified number of bits.
+//
+// Arguments:
+//    value  - the value to rotate
+//    offset - the number of bits to rotate by
+//
+// Return Value:
+//    The rotated value
+//
+uint64_t BitOperations::RotateLeft(uint64_t value, uint32_t offset)
+{
+    // Mask the offset to ensure deterministic xplat behavior for overshifting
+    return (value << (offset & 0x3F)) | (value >> ((64 - offset) & 0x3F));
+}
+
+//------------------------------------------------------------------------
+// BitOperations::RotateRight: Rotates the specified value right by the specified number of bits.
+//
+// Arguments:
+//    value  - the value to rotate
+//    offset - the number of bits to rotate by
+//
+// Return Value:
+//    The rotated value
+//
+uint32_t BitOperations::RotateRight(uint32_t value, uint32_t offset)
+{
+    // Mask the offset to ensure deterministic xplat behavior for overshifting
+    return (value >> (offset & 0x1F)) | (value << ((32 - offset) & 0x1F));
+}
+
+//------------------------------------------------------------------------
+// BitOperations::RotateRight: Rotates the specified value right by the specified number of bits.
+//
+// Arguments:
+//    value  - the value to rotate
+//    offset - the number of bits to rotate by
+//
+// Return Value:
+//    The rotated value
+//
+uint64_t BitOperations::RotateRight(uint64_t value, uint32_t offset)
+{
+    // Mask the offset to ensure deterministic xplat behavior for overshifting
+    return (value >> (offset & 0x3F)) | (value << ((64 - offset) & 0x3F));
+}
+
+//------------------------------------------------------------------------
+// BitOperations::SingleToUInt32Bits: Gets the underlying bits for a single-precision floating-point value.
+//
+// Arguments:
+//    value - The number to convert
+//
+// Return Value:
+//    The underlying bits for value.
+//
+uint32_t BitOperations::SingleToUInt32Bits(float value)
+{
+    uint32_t result;
+    memcpy(&result, &value, sizeof(float));
+    return result;
+}
+
+//------------------------------------------------------------------------
+// BitOperations::TrailingZeroCount: Count the number of trailing zero bits in an integer value.
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    The number of trailing zero bits in value
+//
+uint32_t BitOperations::TrailingZeroCount(uint32_t value)
+{
+    if (value == 0)
+    {
+        return 32;
+    }
+
+#if defined(_MSC_VER)
+    return BitOperations::BitScanForward(value);
+#else
+    int32_t result = __builtin_ctz(value);
+    return static_cast<uint32_t>(result);
+#endif
+}
+
+//------------------------------------------------------------------------
+// BitOperations::TrailingZeroCount: Count the number of trailing zero bits in an integer value.
+//
+// Arguments:
+//    value - the value
+//
+// Return Value:
+//    The number of trailing zero bits in value
+//
+uint32_t BitOperations::TrailingZeroCount(uint64_t value)
+{
+    if (value == 0)
+    {
+        return 64;
+    }
+
+#if defined(_MSC_VER)
+    return BitOperations::BitScanForward(value);
+#else
+    int32_t result = __builtin_ctzll(value);
+    return static_cast<uint32_t>(result);
+#endif
+}
+
+//------------------------------------------------------------------------
+// BitOperations::UInt32BitsToSingle: Gets a single-precision floating-point from its underlying bit value.
+//
+// Arguments:
+//    value - The underlying bit value.
+//
+// Return Value:
+//    The single-precision floating-point from value.
+//
+float BitOperations::UInt32BitsToSingle(uint32_t value)
+{
+    float result;
+    memcpy(&result, &value, sizeof(uint32_t));
+    return result;
+}
+
+//------------------------------------------------------------------------
+// BitOperations::UInt64BitsToDouble: Gets a double-precision floating-point from its underlying bit value.
+//
+// Arguments:
+//    value - The underlying bit value.
+//
+// Return Value:
+//    The double-precision floating-point from value.
+//
+double BitOperations::UInt64BitsToDouble(uint64_t value)
+{
+    double result;
+    memcpy(&result, &value, sizeof(uint64_t));
+    return result;
 }
 
 namespace MagicDivide
@@ -2418,15 +3642,18 @@ T GetUnsignedMagic(T d, bool* increment /*out*/, int* preShift /*out*/, int* pos
     }
 }
 
-uint32_t GetUnsigned32Magic(uint32_t d, bool* increment /*out*/, int* preShift /*out*/, int* postShift /*out*/)
+uint32_t GetUnsigned32Magic(
+    uint32_t d, bool* increment /*out*/, int* preShift /*out*/, int* postShift /*out*/, unsigned bits)
 {
-    return GetUnsignedMagic<uint32_t>(d, increment, preShift, postShift, 32);
+    assert(bits <= 32);
+    return GetUnsignedMagic<uint32_t>(d, increment, preShift, postShift, bits);
 }
 
 #ifdef TARGET_64BIT
 uint64_t GetUnsigned64Magic(
     uint64_t d, bool* increment /*out*/, int* preShift /*out*/, int* postShift /*out*/, unsigned bits)
 {
+    assert(bits <= 64);
     return GetUnsignedMagic<uint64_t>(d, increment, preShift, postShift, bits);
 }
 #endif
@@ -2530,7 +3757,7 @@ T GetSignedMagic(T denom, int* shift /*out*/)
     UT  t;
     T   result_magic;
 
-    absDenom = abs(denom);
+    absDenom = std::abs(denom);
     t        = two_nminus1 + (UT(denom) >> bits_minus_1);
     absNc    = t - 1 - (t % absDenom);        // absolute value of nc
     p        = bits_minus_1;                  // initialize p
@@ -2584,7 +3811,7 @@ int64_t GetSigned64Magic(int64_t d, int* shift /*out*/)
     return GetSignedMagic<int64_t>(d, shift);
 }
 #endif
-}
+} // namespace MagicDivide
 
 namespace CheckedOps
 {
@@ -2593,23 +3820,19 @@ bool CastFromIntOverflows(int32_t fromValue, var_types toType, bool fromUnsigned
     switch (toType)
     {
         case TYP_BYTE:
-            return ((int8_t)fromValue != fromValue) || (fromUnsigned && fromValue < 0);
-        case TYP_BOOL:
         case TYP_UBYTE:
-            return (uint8_t)fromValue != fromValue;
         case TYP_SHORT:
-            return ((int16_t)fromValue != fromValue) || (fromUnsigned && fromValue < 0);
         case TYP_USHORT:
-            return (uint16_t)fromValue != fromValue;
         case TYP_INT:
-            return fromUnsigned && (fromValue < 0);
         case TYP_UINT:
-        case TYP_ULONG:
-            return !fromUnsigned && (fromValue < 0);
         case TYP_LONG:
+        case TYP_ULONG:
+            return fromUnsigned ? !FitsIn(toType, static_cast<uint32_t>(fromValue)) : !FitsIn(toType, fromValue);
+
         case TYP_FLOAT:
         case TYP_DOUBLE:
             return false;
+
         default:
             unreached();
     }
@@ -2620,25 +3843,19 @@ bool CastFromLongOverflows(int64_t fromValue, var_types toType, bool fromUnsigne
     switch (toType)
     {
         case TYP_BYTE:
-            return ((int8_t)fromValue != fromValue) || (fromUnsigned && fromValue < 0);
-        case TYP_BOOL:
         case TYP_UBYTE:
-            return (uint8_t)fromValue != fromValue;
         case TYP_SHORT:
-            return ((int16_t)fromValue != fromValue) || (fromUnsigned && fromValue < 0);
         case TYP_USHORT:
-            return (uint16_t)fromValue != fromValue;
         case TYP_INT:
-            return ((int32_t)fromValue != fromValue) || (fromUnsigned && fromValue < 0);
         case TYP_UINT:
-            return (uint32_t)fromValue != fromValue;
         case TYP_LONG:
-            return fromUnsigned && (fromValue < 0);
         case TYP_ULONG:
-            return !fromUnsigned && (fromValue < 0);
+            return fromUnsigned ? !FitsIn(toType, static_cast<uint64_t>(fromValue)) : !FitsIn(toType, fromValue);
+
         case TYP_FLOAT:
         case TYP_DOUBLE:
             return false;
+
         default:
             unreached();
     }
@@ -2739,7 +3956,6 @@ bool CastFromFloatOverflows(float fromValue, var_types toType)
     {
         case TYP_BYTE:
             return !(-129.0f < fromValue && fromValue < 128.0f);
-        case TYP_BOOL:
         case TYP_UBYTE:
             return !(-1.0f < fromValue && fromValue < 256.0f);
         case TYP_SHORT:
@@ -2768,7 +3984,6 @@ bool CastFromDoubleOverflows(double fromValue, var_types toType)
     {
         case TYP_BYTE:
             return !(-129.0 < fromValue && fromValue < 128.0);
-        case TYP_BOOL:
         case TYP_UBYTE:
             return !(-1.0 < fromValue && fromValue < 256.0);
         case TYP_SHORT:
@@ -2790,4 +4005,74 @@ bool CastFromDoubleOverflows(double fromValue, var_types toType)
             unreached();
     }
 }
+} // namespace CheckedOps
+
+template <size_t bufferSize>
+class Utf16String
+{
+private:
+    WCHAR  m_bufferUnsafe[bufferSize];
+    WCHAR* m_pBuffer = nullptr;
+
+public:
+    Utf16String(const char* str)
+    {
+        size_t strLength     = strlen(str) + 1;
+        size_t strBufferSize = minipal_get_length_utf8_to_utf16(str, strLength, 0);
+
+        if (strBufferSize > bufferSize)
+        {
+            m_pBuffer = HostAllocator::getHostAllocator().allocate<WCHAR>(strBufferSize);
+        }
+        else
+        {
+            m_pBuffer = m_bufferUnsafe;
+        }
+
+        if (m_pBuffer != nullptr)
+        {
+            minipal_convert_utf8_to_utf16(str, strLength, (CHAR16_T*)m_pBuffer, strBufferSize, 0);
+        }
+    }
+
+    ~Utf16String()
+    {
+        if ((m_pBuffer != nullptr) && (m_pBuffer != m_bufferUnsafe))
+        {
+            HostAllocator::getHostAllocator().deallocate(m_pBuffer);
+            m_pBuffer = nullptr;
+        }
+    }
+
+    const WCHAR* Result()
+    {
+        return m_pBuffer;
+    }
+};
+
+//------------------------------------------------------------------------
+// fopen_utf8: Open the file at the specified UTF8 path with the specified mode.
+//
+// Arguments:
+//   path - UTF8 path
+//   mode - UTF8 mode
+//
+// Returns:
+//    Opened file handle
+//
+FILE* fopen_utf8(const char* path, const char* mode)
+{
+#ifdef HOST_WINDOWS
+    Utf16String<256> pathWide(path);
+    Utf16String<16>  modeWide(mode);
+
+    if ((pathWide.Result() == nullptr) || (modeWide.Result() == nullptr))
+    {
+        return nullptr;
+    }
+
+    return _wfopen(pathWide.Result(), modeWide.Result());
+#else
+    return fopen(path, mode);
+#endif
 }

@@ -8,11 +8,13 @@ internal static partial class Interop
 {
     internal static partial class AndroidCrypto
     {
-        [DllImport(Interop.Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_SSLGetSupportedProtocols")]
-        internal static extern SslProtocols SSLGetSupportedProtocols();
+        // SAFETY: Queries the default SSL context through JNI.
+        [LibraryImport(Interop.Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_SSLGetSupportedProtocols")]
+        internal static safe partial SslProtocols SSLGetSupportedProtocols();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_SSLSupportsApplicationProtocolsConfiguration")]
-        [return:MarshalAs(UnmanagedType.U1)]
-        internal static extern bool SSLSupportsApplicationProtocolsConfiguration();
+        // SAFETY: Reads a cached JNI method ID.
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_SSLSupportsApplicationProtocolsConfiguration")]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static safe partial bool SSLSupportsApplicationProtocolsConfiguration();
     }
 }

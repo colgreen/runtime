@@ -18,9 +18,10 @@
 #include "stubgen.h"
 #include "eventtrace.h"
 #include "array.h"
-#include "fstream.h"
 #include "hash.h"
 #include "clrex.h"
+#include "minipal/time.h"
+#include <dn-stdio.h>
 
 #include "appdomain.hpp"
 
@@ -45,7 +46,7 @@ void MulticoreJitCodeStorage::Init()
     CONTRACTL
     {
         THROWS;
-        MODE_ANY;   // called from BaseDomain::Init which is MODE_ANY
+        MODE_ANY;   // called from SystemDomain::Attach which is MODE_ANY
     }
     CONTRACTL_END;
 
@@ -86,7 +87,7 @@ void MulticoreJitCodeStorage::StoreMethodCode(MethodDesc * pMD, MulticoreJitCode
             MulticoreJitTrace((
                 "%p %p %d %d StoredMethodCode",
                 pMD,
-                codeInfo.GetEntryPoint(),
+                (void*)codeInfo.GetEntryPoint(),
                 (int)codeInfo.WasTier0(),
                 (int)codeInfo.JitSwitchedToOptimized()));
         }
@@ -100,6 +101,20 @@ void MulticoreJitCodeStorage::StoreMethodCode(MethodDesc * pMD, MulticoreJitCode
 
             m_nStored ++;
         }
+    }
+}
+
+
+// Check if method is already compiled and stored
+bool MulticoreJitCodeStorage::LookupMethodCode(MethodDesc * pMethod)
+{
+    STANDARD_VM_CONTRACT;
+
+    MulticoreJitCodeInfo codeInfo;
+
+    {
+        CrstHolder holder(& m_crstCodeMap);
+        return m_nativeCodeMap.Lookup(pMethod, &codeInfo);
     }
 }
 
@@ -130,7 +145,7 @@ MulticoreJitCodeInfo MulticoreJitCodeStorage::QueryAndRemoveMethodCode(MethodDes
                 MulticoreJitTrace((
                     "%p %p %d %d QueryAndRemoveMethodCode",
                     pMethod,
-                    codeInfo.GetEntryPoint(),
+                    (void*)codeInfo.GetEntryPoint(),
                     (int)codeInfo.WasTier0(),
                     (int)codeInfo.JitSwitchedToOptimized()));
             }
@@ -233,20 +248,20 @@ public:
         return false;
     }
 
-    bool MatchWith(ModuleVersion & version, bool & gotVersion, Module * pModule, bool & shortAbort);
+    bool MatchWith(ModuleVersion & version, bool & gotVersion, Module * pModule);
 
 #ifdef MULTICOREJIT_LOGGING
-    void Dump(const WCHAR * prefix, int index);
+    void Dump(const CHAR * prefix, int index);
 #endif
 
 };
 
 
-bool PlayerModuleInfo::MatchWith(ModuleVersion & version, bool & gotVersion, Module * pModule, bool & shortAbort)
+bool PlayerModuleInfo::MatchWith(ModuleVersion & version, bool & gotVersion, Module * pModule)
 {
     STANDARD_VM_CONTRACT;
 
-    if ((m_pModule == NULL) && m_pRecord->MatchWithModule(version, gotVersion, pModule, shortAbort))
+    if ((m_pModule == NULL) && m_pRecord->MatchWithModule(version, gotVersion, pModule))
     {
         m_pModule   = pModule;
         m_curLevel  = (int) MulticoreJitManager::GetModuleFileLoadLevel(pModule);
@@ -271,7 +286,7 @@ bool PlayerModuleInfo::MatchWith(ModuleVersion & version, bool & gotVersion, Mod
 
 #ifdef MULTICOREJIT_LOGGING
 
-void PlayerModuleInfo::Dump(const WCHAR * prefix, int index)
+void PlayerModuleInfo::Dump(const CHAR * prefix, int index)
 {
     WRAPPER_NO_CONTRACT;
 
@@ -282,31 +297,29 @@ void PlayerModuleInfo::Dump(const WCHAR * prefix, int index)
     DEBUG_ONLY_FUNCTION;
 #endif
 
-    StackSString ssBuff;
-
-    ssBuff.Append(prefix);
-    ssBuff.AppendPrintf(W("[%2d]: "), index);
+    StackSString ssBuff(SString::Utf8, prefix);
+    ssBuff.AppendPrintf("[%2d]: ", index);
 
     const ModuleVersion & ver = m_pRecord->version;
 
-    ssBuff.AppendPrintf(W(" %d.%d.%05d.%04d.%d level %2d, need %2d"), ver.major, ver.minor, ver.build, ver.revision, ver.versionFlags, m_curLevel, m_needLevel);
+    ssBuff.AppendPrintf(" %d.%d.%05d.%04d.%d level %2d, need %2d", ver.major, ver.minor, ver.build, ver.revision, ver.versionFlags, m_curLevel, m_needLevel);
 
-    ssBuff.AppendPrintf(W(" pModule: %p "), m_pModule);
+    ssBuff.AppendPrintf(" pModule: %p ", m_pModule);
 
     unsigned i;
 
     for (i = 0; i < m_pRecord->ModuleNameLen(); i ++)
     {
-        ssBuff.Append((WCHAR) m_pRecord->GetModuleName()[i]);
+        ssBuff.AppendUTF8(m_pRecord->GetModuleName()[i]);
     }
 
     while (i < 32)
     {
-        ssBuff.Append(' ');
+        ssBuff.AppendUTF8(' ');
         i ++;
     }
 
-    MulticoreJitTrace(("%S", ssBuff.GetUnicode()));
+    MulticoreJitTrace(("%s", ssBuff.GetUTF8()));
 }
 
 #endif
@@ -321,7 +334,7 @@ void PlayerModuleInfo::Dump(const WCHAR * prefix, int index)
 
 const unsigned EmptyToken = 0xFFFFFFFF;
 
-bool ModuleRecord::MatchWithModule(ModuleVersion & modVersion, bool & gotVersion, Module * pModule, bool & shouldAbort) const
+bool ModuleRecord::MatchWithModule(ModuleVersion & modVersion, bool & gotVersion, Module * pModule) const
 {
     STANDARD_VM_CONTRACT;
 
@@ -344,14 +357,6 @@ bool ModuleRecord::MatchWithModule(ModuleVersion & modVersion, bool & gotVersion
 
         if (version.MatchWith(modVersion))
         {
-            // If matching image with different native image flag is detected, mark and abort playing profile back
-            if (version.NativeImageFlagDiff(modVersion))
-            {
-                MulticoreJitTrace(("    Module with different native image flag: %s", pName));
-
-                shouldAbort = true;
-            }
-
             return true;
         }
     }
@@ -360,12 +365,12 @@ bool ModuleRecord::MatchWithModule(ModuleVersion & modVersion, bool & gotVersion
 }
 
 
-MulticoreJitProfilePlayer::MulticoreJitProfilePlayer(AssemblyBinder * pBinderContext, LONG nSession)
+MulticoreJitProfilePlayer::MulticoreJitProfilePlayer(AssemblyBinder * pBinder, LONG nSession)
     : m_stats(::GetAppDomain()->GetMulticoreJitManager().GetStats()), m_appdomainSession(::GetAppDomain()->GetMulticoreJitManager().GetProfileSession())
 {
     LIMITED_METHOD_CONTRACT;
 
-    m_pBinderContext     = pBinderContext;
+    m_pBinder            = pBinder;
     m_nMySession         = nSession;
     m_moduleCount        = 0;
     m_headerModuleCount  = 0;
@@ -373,13 +378,12 @@ MulticoreJitProfilePlayer::MulticoreJitProfilePlayer(AssemblyBinder * pBinderCon
     m_nBlockingCount     = 0;
     m_nMissingModule     = 0;
     m_nLoadedModuleCount = 0;
-    m_shouldAbort        = false;
 
     m_pThread            = NULL;
     m_pFileBuffer        = NULL;
     m_nFileSize          = 0;
 
-    m_nStartTime         = GetTickCount();
+    m_nStartTime         = (unsigned int)minipal_lowres_ticks();
 }
 
 
@@ -405,11 +409,6 @@ bool MulticoreJitManager::ModuleHasNoCode(Module * pModule)
 {
     LIMITED_METHOD_CONTRACT;
 
-    if (pModule->IsResource())
-    {
-        return true;
-    }
-
     IMDInternalImport * pImport = pModule->GetMDImport();
 
     if (pImport != NULL)
@@ -427,7 +426,7 @@ bool MulticoreJitManager::ModuleHasNoCode(Module * pModule)
 }
 
 
-// We only support default load context, non dynamic module, non domain neutral (needed for dependency)
+// We only support default load context, non dynamic module (needed for dependency)
 bool MulticoreJitManager::IsSupportedModule(Module * pModule, bool fMethodJit)
 {
     CONTRACTL
@@ -443,15 +442,15 @@ bool MulticoreJitManager::IsSupportedModule(Module * pModule, bool fMethodJit)
         return false;
     }
 
-    PEFile * pFile = pModule->GetFile();
+    PEAssembly * pPEAssembly = pModule->GetPEAssembly();
 
     // dynamic module.
-    if (pFile->IsDynamic()) // Ignore dynamic modules
+    if (pPEAssembly->IsReflectionEmit()) // Ignore dynamic modules
     {
         return false;
     }
 
-    if (pFile->GetPath().IsEmpty()) // Ignore in-memory modules
+    if (!pPEAssembly->GetPEImage()->IsInBundle() && pPEAssembly->GetPath().IsEmpty()) // Ignore in-memory modules
     {
         return false;
     }
@@ -501,7 +500,7 @@ HRESULT MulticoreJitProfilePlayer::HandleModuleRecord(const ModuleRecord * pMod)
     info.m_pRecord = pMod;
 
 #ifdef MULTICOREJIT_LOGGING
-    info.Dump(W("ModuleRecord"), m_moduleCount);
+    info.Dump("ModuleRecord", m_moduleCount);
 #endif
 
     m_moduleCount ++;
@@ -536,7 +535,7 @@ MulticoreJitCodeInfo::MulticoreJitCodeInfo(PCODE entryPoint, const MulticoreJitP
     WRAPPER_NO_CONTRACT;
 
     m_entryPointAndTierInfo = PCODEToPINSTR(entryPoint);
-    _ASSERTE(m_entryPointAndTierInfo != NULL);
+    _ASSERTE(m_entryPointAndTierInfo != (TADDR)NULL);
     _ASSERTE((m_entryPointAndTierInfo & (TADDR)TierInfo::Mask) == 0);
 
 #ifdef FEATURE_TIERED_COMPILATION
@@ -577,9 +576,6 @@ bool MulticoreJitProfilePlayer::CompileMethodDesc(Module * pModule, MethodDesc *
         }
 
         m_stats.m_nTryCompiling ++;
-
-        // Reset the flag to allow managed code to be called in multicore JIT background thread from this routine
-        ThreadStateNCStackHolder holder(-1, Thread::TSNC_CallingManagedCodeDisabled);
 
         // PrepareCode calls back to MulticoreJitCodeStorage::StoreMethodCode under MethodDesc lock
         MulticoreJitPrepareCodeConfig config(pMD);
@@ -641,7 +637,7 @@ HRESULT MulticoreJitProfilePlayer::OnModule(Module * pModule)
     // Match with simple name, and then version/flag/guid
     for (unsigned i = 0; i < m_moduleCount; i ++)
     {
-        if (m_pModules[i].MatchWith(version, gotVersion, pModule, m_shouldAbort))
+        if (m_pModules[i].MatchWith(version, gotVersion, pModule))
         {
             m_nLoadedModuleCount ++;
             return hr;
@@ -681,41 +677,34 @@ HRESULT MulticoreJitProfilePlayer::UpdateModuleInfo()
     m_nBlockingCount = 0;
     m_nMissingModule = 0;
 
-    if (m_shouldAbort)
+    // Check for blocking level
+    for (unsigned i = 0; i < m_moduleCount; i ++)
     {
-        hr = E_ABORT;
-    }
-    else
-    {
-        // Check for blocking level
-        for (unsigned i = 0; i < m_moduleCount; i ++)
+        PlayerModuleInfo & info = m_pModules[i];
+
+        if (info.IsLowerLevel())
         {
-            PlayerModuleInfo & info = m_pModules[i];
+            if (info.IsModuleLoaded())
+            {
+                info.UpdateCurrentLevel();
+            }
+            else
+            {
+                m_nMissingModule ++;
+            }
 
             if (info.IsLowerLevel())
             {
-                if (info.IsModuleLoaded())
+#ifdef MULTICOREJIT_LOGGING
+                info.Dump("    BlockingModule", i);
+#endif
+
+                if (ETW_TRACING_CATEGORY_ENABLED(MICROSOFT_WINDOWS_DOTNETRUNTIME_PRIVATE_PROVIDER_DOTNET_Context, TRACE_LEVEL_VERBOSE, CLR_PRIVATEMULTICOREJIT_KEYWORD))
                 {
-                    info.UpdateCurrentLevel();
-                }
-                else
-                {
-                    m_nMissingModule ++;
+                    _FireEtwMulticoreJitA(W("BLOCKINGMODULE"), info.m_pRecord->GetModuleName(), i, info.m_curLevel, info.m_needLevel);
                 }
 
-                if (info.IsLowerLevel())
-                {
-    #ifdef MULTICOREJIT_LOGGING
-                    info.Dump(W("    BlockingModule"), i);
-    #endif
-
-                    if (ETW_TRACING_CATEGORY_ENABLED(MICROSOFT_WINDOWS_DOTNETRUNTIME_PRIVATE_PROVIDER_DOTNET_Context, TRACE_LEVEL_VERBOSE, CLR_PRIVATEMULTICOREJIT_KEYWORD))
-                    {
-                        _FireEtwMulticoreJitA(W("BLOCKINGMODULE"), info.m_pRecord->GetModuleName(), i, info.m_curLevel, info.m_needLevel);
-                    }
-
-                    m_nBlockingCount ++;
-                }
+                m_nBlockingCount ++;
             }
         }
     }
@@ -742,7 +731,7 @@ bool MulticoreJitProfilePlayer::ShouldAbort(bool fast) const
         return false;
     }
 
-    if (GetTickCount() - m_nStartTime > MULTICOREJITLIFE)
+    if ((unsigned int)minipal_lowres_ticks() - m_nStartTime > MULTICOREJITLIFE)
     {
         MulticoreJitTrace(("MulticoreJitProfilePlayer::ShouldAbort time over"));
 
@@ -757,7 +746,7 @@ bool MulticoreJitProfilePlayer::ShouldAbort(bool fast) const
 HRESULT MulticoreJitProfilePlayer::HandleModuleInfoRecord(unsigned moduleTo, unsigned level)
 {
     STANDARD_VM_CONTRACT;
-    
+
     HRESULT hr = S_OK;
 
     MulticoreJitTrace(("ModuleDependency(%u) start module load",
@@ -789,13 +778,13 @@ HRESULT MulticoreJitProfilePlayer::HandleModuleInfoRecord(unsigned moduleTo, uns
                 assemblyName.SetASCII(mod.m_pRecord->GetAssemblyName(), mod.m_pRecord->AssemblyNameLen());
 
                 // Load the assembly.
-                DomainAssembly * pDomainAssembly = LoadAssembly(assemblyName);
+                Assembly * pAssembly = LoadAssembly(assemblyName);
 
-                if (pDomainAssembly)
+                if (pAssembly)
                 {
                     // If we successfully loaded the assembly, enumerate the modules in the assembly
                     // and update all modules status.
-                    moduleEnumerator.HandleAssembly(pDomainAssembly);
+                    moduleEnumerator.HandleAssembly(pAssembly);
 
                     if (mod.m_pModule == NULL)
                     {
@@ -828,31 +817,27 @@ HRESULT MulticoreJitProfilePlayer::HandleModuleInfoRecord(unsigned moduleTo, uns
     return hr;
 }
 
-DomainAssembly * MulticoreJitProfilePlayer::LoadAssembly(SString & assemblyName)
+Assembly * MulticoreJitProfilePlayer::LoadAssembly(SString & assemblyName)
 {
     STANDARD_VM_CONTRACT;
-
-    // Get the assembly name.
-    StackScratchBuffer scratch;
-    const ANSI* pAnsiAssemblyName = assemblyName.GetANSI(scratch);
 
     AssemblySpec spec;
 
     // Initialize the assembly spec.
-    HRESULT hr = spec.Init(pAnsiAssemblyName);
+    HRESULT hr = spec.InitNoThrow(assemblyName);
     if (FAILED(hr))
     {
         return NULL;
     }
 
     // Set the binding context to the assembly load context.
-    if (m_pBinderContext != NULL)
+    if (m_pBinder != NULL)
     {
-        spec.SetBindingContext(m_pBinderContext);
+        spec.SetBinder(m_pBinder);
     }
 
     // Bind and load the assembly.
-    return spec.LoadDomainAssembly(
+    return spec.LoadAssembly(
         FILE_LOADED,
         FALSE); // Don't throw on FileNotFound.
 }
@@ -881,7 +866,16 @@ HRESULT MulticoreJitProfilePlayer::HandleNonGenericMethodInfoRecord(unsigned mod
 
             // Similar to Module::FindMethod + Module::FindMethodThrowing,
             // except it calls GetMethodDescFromMemberDefOrRefOrSpec with strictMetadataChecks=FALSE to allow generic instantiation
-            MethodDesc * pMethod = MemberLoader::GetMethodDescFromMemberDefOrRefOrSpec(pModule, token, NULL, FALSE, FALSE);
+            MethodDesc * pMethod = NULL;
+            EX_TRY
+            {
+                pMethod = MemberLoader::GetMethodDescFromMemberDefOrRefOrSpec(pModule, token, NULL, FALSE, FALSE);
+            }
+            EX_CATCH
+            {
+            }
+            EX_END_CATCH
+
             CompileMethodInfoRecord(pModule, pMethod, false);
         }
         else
@@ -934,7 +928,7 @@ HRESULT MulticoreJitProfilePlayer::HandleGenericMethodInfoRecord(unsigned module
             EX_CATCH
             {
             }
-            EX_END_CATCH(SwallowAllExceptions);
+            EX_END_CATCH
 
             CompileMethodInfoRecord(pModule, pMethod, true);
         }
@@ -975,11 +969,11 @@ void MulticoreJitProfilePlayer::CompileMethodInfoRecord(Module *pModule, MethodD
                     return;
                 }
 
-                pModule = pMethod->GetModule_NoLogging();
+                pModule = pMethod->GetModule();
             }
         }
 
-        if (pMethod->GetNativeCode() == NULL)
+        if (pMethod->GetNativeCode() == (PCODE)NULL && !GetAppDomain()->GetMulticoreJitManager().GetMulticoreJitCodeStorage().LookupMethodCode(pMethod))
         {
             if (CompileMethodDesc(pModule, pMethod))
             {
@@ -1031,32 +1025,22 @@ void MulticoreJitProfilePlayer::TraceSummary()
 
 HRESULT MulticoreJitProfilePlayer::ReadCheckFile(const WCHAR * pFileName)
 {
-    CONTRACTL
-    {
-        THROWS;
-        MODE_PREEMPTIVE;
-    }
-    CONTRACTL_END;
+    STANDARD_VM_CONTRACT;
 
     HRESULT hr = S_OK;
 
     {
-        HANDLE hFile = WszCreateFile(pFileName, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-
-        if (hFile == INVALID_HANDLE_VALUE)
+        FILE* fp;
+        if (fopen_lp(&fp, pFileName, W("rb")) != 0)
         {
             return COR_E_FILENOTFOUND;
         }
 
         HeaderRecord header;
 
-        DWORD cbRead = 0;
+        size_t cbRead = fread(&header, 1, sizeof(header), fp);
 
-        if (! ::ReadFile(hFile, & header, sizeof(header), &cbRead, NULL))
-        {
-            hr = COR_E_BADIMAGEFORMAT;
-        }
-        else if (cbRead != sizeof(header))
+        if (cbRead != sizeof(header))
         {
             hr = COR_E_BADIMAGEFORMAT;
         }
@@ -1084,7 +1068,8 @@ HRESULT MulticoreJitProfilePlayer::ReadCheckFile(const WCHAR * pFileName)
 
         if (SUCCEEDED(hr))
         {
-            m_nFileSize = SafeGetFileSize(hFile, 0);
+            uint64_t fSize = fgetsize(fp);
+            m_nFileSize = fSize > UINT32_MAX ? UINT32_MAX : (unsigned int)fSize;
 
             if (m_nFileSize > sizeof(header))
             {
@@ -1096,7 +1081,7 @@ HRESULT MulticoreJitProfilePlayer::ReadCheckFile(const WCHAR * pFileName)
                 {
                     hr = E_OUTOFMEMORY;
                 }
-                else if (::ReadFile(hFile, m_pFileBuffer, m_nFileSize, & cbRead, NULL))
+                else if ((cbRead = fread(m_pFileBuffer, 1, m_nFileSize, fp)) > 0)
                 {
                     if (cbRead != m_nFileSize)
                     {
@@ -1114,7 +1099,7 @@ HRESULT MulticoreJitProfilePlayer::ReadCheckFile(const WCHAR * pFileName)
             }
         }
 
-        CloseHandle(hFile);
+        fclose(fp);
 
         _FireEtwMulticoreJit(W("PLAYER"), W("Header"), hr, m_headerModuleCount, header.methodCount);
     }
@@ -1130,7 +1115,7 @@ HRESULT MulticoreJitProfilePlayer::PlayProfile()
 
     HRESULT hr = S_OK;
 
-    DWORD start = GetTickCount();
+    DWORD start = (DWORD)minipal_lowres_ticks();
 
     Thread * pThread = GetThread();
 
@@ -1143,9 +1128,12 @@ HRESULT MulticoreJitProfilePlayer::PlayProfile()
 
     unsigned nSize = m_nFileSize;
 
-    MulticoreJitTrace(("PlayProfile %d bytes in (%s)",
-        nSize,
-        GetAppDomain()->GetFriendlyNameForLogging()));
+    {
+        MAKE_UTF8PTR_FROMWIDE(pFriendlyName, GetAppDomain()->GetFriendlyName());
+        MulticoreJitTrace(("PlayProfile %d bytes in (%s)",
+            nSize,
+            pFriendlyName));
+    }
 
     while ((SUCCEEDED(hr)) && (nSize > sizeof(unsigned)))
     {
@@ -1155,7 +1143,7 @@ HRESULT MulticoreJitProfilePlayer::PlayProfile()
 
         if (rcdTyp == MULTICOREJIT_MODULE_RECORD_ID)
         {
-            rcdLen = data1 & 0xFFFFFF;    
+            rcdLen = data1 & 0xFFFFFF;
         }
         else if (rcdTyp == MULTICOREJIT_MODULEDEPENDENCY_RECORD_ID)
         {
@@ -1314,7 +1302,7 @@ HRESULT MulticoreJitProfilePlayer::PlayProfile()
         {
             hr = COR_E_BADIMAGEFORMAT;
         }
-        
+
         pBuffer += rcdLen;
         nSize -= rcdLen;
 
@@ -1324,7 +1312,7 @@ HRESULT MulticoreJitProfilePlayer::PlayProfile()
         }
     }
 
-    start = GetTickCount() - start;
+    start = (DWORD)minipal_lowres_ticks() - start;
 
     {
         FireEtwThreadTerminated((ULONGLONG) pThread, (ULONGLONG) GetAppDomain(), GetClrInstanceId());
@@ -1345,7 +1333,6 @@ HRESULT MulticoreJitProfilePlayer::JITThreadProc(Thread * pThread)
         NOTHROW;
         GC_TRIGGERS;
         MODE_COOPERATIVE;
-        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -1367,7 +1354,7 @@ HRESULT MulticoreJitProfilePlayer::JITThreadProc(Thread * pThread)
             m_stats.m_hr = COR_E_EXCEPTION;
         }
     }
-    EX_END_CATCH(SwallowAllExceptions);
+    EX_END_CATCH
 
     return (DWORD) m_stats.m_hr;
 }
@@ -1381,13 +1368,10 @@ DWORD WINAPI MulticoreJitProfilePlayer::StaticJITThreadProc(void *args)
         GC_TRIGGERS;
         MODE_ANY;
         ENTRY_POINT;
-        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
     HRESULT hr = S_OK;
-
-    BEGIN_ENTRYPOINT_NOTHROW;
 
     MulticoreJitTrace(("StaticJITThreadProc starting"));
 
@@ -1402,9 +1386,6 @@ DWORD WINAPI MulticoreJitProfilePlayer::StaticJITThreadProc(void *args)
 
         if ((pThread != NULL) && pThread->HasStarted())
         {
-            // Disable calling managed code in background thread
-            ThreadStateNCStackHolder holder(TRUE, Thread::TSNC_CallingManagedCodeDisabled);
-
             // Run as background thread, so ThreadStore::WaitForOtherThreads will not wait for it
             pThread->SetBackground(TRUE);
 
@@ -1417,14 +1398,12 @@ DWORD WINAPI MulticoreJitProfilePlayer::StaticJITThreadProc(void *args)
             DestroyThread(pThread);
         }
 
-        // The background thread is reponsible for deleting the MulticoreJitProfilePlayer object once it's started
+        // The background thread is responsible for deleting the MulticoreJitProfilePlayer object once it's started
         // Actually after Thread::StartThread succeeds
         delete pPlayer;
     }
 
     MulticoreJitTrace(("StaticJITThreadProc endding(%x)", hr));
-
-    END_ENTRYPOINT_NOTHROW;
 
     return (DWORD) hr;
 }

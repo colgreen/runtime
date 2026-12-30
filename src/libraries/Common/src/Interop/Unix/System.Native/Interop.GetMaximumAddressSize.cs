@@ -8,8 +8,9 @@ internal static partial class Interop
 {
     internal static partial class Sys
     {
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_GetMaximumAddressSize")]
+        // SAFETY: Returns a constant.
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_GetMaximumAddressSize")]
         [SuppressGCTransition]
-        internal static extern int GetMaximumAddressSize();
+        internal static safe partial int GetMaximumAddressSize();
     }
 }

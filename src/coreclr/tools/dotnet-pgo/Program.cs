@@ -1,36 +1,43 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Internal.TypeSystem;
-using Internal.TypeSystem.Ecma;
-using Internal.IL;
-using Microsoft.Diagnostics.Tracing;
-using Microsoft.Diagnostics.Tracing.Etlx;
-using Microsoft.Diagnostics.Tracing.Parsers.Clr;
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
-using System.IO;
-using System.Reflection;
-using System.Text;
-using System.Linq;
+using System.CommandLine;
+using System.CommandLine.Help;
+using System.CommandLine.Parsing;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Threading.Tasks;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
-using System.IO.Compression;
-using Microsoft.Diagnostics.Tracing.Parsers.Kernel;
-using System.Diagnostics.CodeAnalysis;
-using ILCompiler.Reflection.ReadyToRun;
-using Microsoft.Diagnostics.Tools.Pgo;
-using Internal.Pgo;
 using System.Reflection.PortableExecutable;
-using ILCompiler.IBC;
-using ILCompiler;
 using System.Runtime.Serialization.Json;
+using System.Text;
 using System.Text.Json;
 using System.Text.Encodings.Web;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+
+using Microsoft.Diagnostics.Tools.Pgo;
+using Microsoft.Diagnostics.Tracing;
+using Microsoft.Diagnostics.Tracing.Etlx;
+using Microsoft.Diagnostics.Tracing.Parsers.Clr;
+using Microsoft.Diagnostics.Tracing.Parsers.Kernel;
+
+using ILCompiler;
+using ILCompiler.IBC;
+using ILCompiler.Reflection.ReadyToRun;
+
+using Internal.IL;
+using Internal.Pgo;
+using Internal.TypeSystem;
+using Internal.TypeSystem.Ecma;
 
 namespace Microsoft.Diagnostics.Tools.Pgo
 {
@@ -41,7 +48,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo
     }
 
     [Flags]
-    public enum jittraceoptions
+    public enum JitTraceOptions
     {
         none = 0,
         sorted = 1,
@@ -50,12 +57,15 @@ namespace Microsoft.Diagnostics.Tools.Pgo
 
     class MethodChunks
     {
-        public bool Done = false;
+        // The runtime reports each instrumentation allocation for a method as its own chunk sequence.
+        public List<byte[]> CompletedData = new List<byte[]>();
         public List<byte[]> InstrumentationData = new List<byte[]>();
         public int LastChunk = -1;
+        public long PresenceEventIndex = -1;
+        public double PresenceTimestamp;
     }
 
-    class PgoDataLoader : IPgoSchemaDataLoader<TypeSystemEntityOrUnknown>
+    class PgoDataLoader : IPgoSchemaDataLoader<TypeSystemEntityOrUnknown, TypeSystemEntityOrUnknown>
     {
         private TraceRuntimeDescToTypeSystemDesc _idParser;
 
@@ -73,13 +83,35 @@ namespace Microsoft.Diagnostics.Tools.Pgo
 
             try
             {
-                type = _idParser.ResolveTypeHandle(input, false);
+                bool unusedNonLoadableModule = false;
+                type = _idParser.ResolveTypeHandle(input, ref unusedNonLoadableModule, false);
             }
             catch
             { }
             if (type != null)
             {
                 return new TypeSystemEntityOrUnknown(type);
+            }
+            // Unknown type, apply unique value, but keep the upper byte zeroed so that it can be distinguished from a token
+            return new TypeSystemEntityOrUnknown(System.HashCode.Combine(input) & 0x7FFFFF | 0x800000);
+        }
+
+        public TypeSystemEntityOrUnknown MethodFromLong(long input)
+        {
+            if (input == 0)
+                return new TypeSystemEntityOrUnknown(0);
+
+            MethodDesc method = null;
+
+            try
+            {
+                method = _idParser.ResolveMethodID(input, out _, false);
+            }
+            catch
+            { }
+            if (method != null)
+            {
+                return new TypeSystemEntityOrUnknown(method);
             }
             // Unknown type, apply unique value, but keep the upper byte zeroed so that it can be distinguished from a token
             return new TypeSystemEntityOrUnknown(System.HashCode.Combine(input) & 0x7FFFFF | 0x800000);
@@ -111,33 +143,136 @@ namespace Microsoft.Diagnostics.Tools.Pgo
         }
     }
 
-
-    class Program
+    internal sealed class Program
     {
-        static Logger s_logger = new Logger();
-        static int Main(string[] args)
-        {
-            var options = CommandLineOptions.ParseCommandLine(args);
+        private static readonly Logger s_logger = new Logger();
 
-            if (options.Help)
-            {
-                PrintOutput(options.HelpText);
-                return 1;
-            }
-            else
-            {
-                return InnerMain(options);
-            }
+        private readonly PgoRootCommand _command;
+        private readonly List<string> _inputFilesToMerge;
+        private readonly string[] _inputFilesToCompare;
+
+        public Program(PgoRootCommand command)
+        {
+            _command = command;
+
+            _inputFilesToMerge = Get(command.InputFilesToMerge);
+            _inputFilesToCompare = Get(command.InputFilesToCompare);
         }
 
-        static void PrintUsage(CommandLineOptions commandLineOptions, string argValidationIssue)
+        private T Get<T>(Option<T> option) => _command.Result.GetValue(option);
+        private T Get<T>(Argument<T> argument) => _command.Result.GetValue(argument);
+        private bool IsSet<T>(Option<T> option) => _command.Result.GetResult(option) != null;
+
+        private static bool IsKind(PgoSchemaElem element, PgoInstrumentationKind kind)
+            => (element.InstrumentationKind & PgoInstrumentationKind.DescriptorMask) == (kind & PgoInstrumentationKind.DescriptorMask);
+
+        private static bool HasObservedCounts(PgoSchemaElem[] schema)
+            => schema.Any(element => element.DataHeldInDataLong && element.DataLong != 0 &&
+                (IsKind(element, PgoInstrumentationKind.BasicBlockIntCount) || IsKind(element, PgoInstrumentationKind.EdgeIntCount) ||
+                 IsKind(element, PgoInstrumentationKind.HandleHistogramIntCount) || IsKind(element, PgoInstrumentationKind.ValueHistogramIntCount)));
+
+        // Combines the allocations reported for one method, for example ReadyToRun inlinee copies and interpreter code.
+        // A single allocation is kept as is, even with zero counts. With several allocations, only those that observed
+        // execution are merged, so the result is null when none did. Returns false when the data is incompatible.
+        private static bool TryMergeInstrumentationData(List<PgoSchemaElem[]> profiles, out PgoSchemaElem[] merged)
         {
-            if (argValidationIssue != null)
+            merged = null;
+            // An allocation that never executed (such as an inlinee on a cold path) carries no evidence.
+            PgoSchemaElem[][] observed = (profiles.Count <= 1 ? profiles : profiles.Where(HasObservedCounts))
+                .Select(TrimUnfilledHistogramSlots).ToArray();
+            if (observed.Length <= 1)
             {
-                PrintError(argValidationIssue);
+                merged = observed.FirstOrDefault();
+                return true;
             }
-            Main(commandLineOptions.HelpArgs);
+
+            try
+            {
+                // Allocations from one process are a single run.
+                merged = PgoProcessor.Merge<TypeSystemEntityOrUnknown, TypeSystemEntityOrUnknown>(observed)
+                    .Where(element => element.InstrumentationKind != PgoInstrumentationKind.NumRuns).ToArray();
+            }
+            catch (Exception)
+            {
+                merged = null;
+                return false;
+            }
+
+            // The JIT prefers edges whenever present, so zero edge counts must not mask block counts.
+            if (Array.Exists(merged, static element => IsKind(element, PgoInstrumentationKind.BasicBlockIntCount)) &&
+                Array.Exists(merged, static element => IsKind(element, PgoInstrumentationKind.EdgeIntCount)))
+            {
+                PgoInstrumentationKind discardedKind = Array.Exists(merged, static element =>
+                    element.DataLong != 0 && IsKind(element, PgoInstrumentationKind.EdgeIntCount))
+                    ? PgoInstrumentationKind.BasicBlockIntCount
+                    : PgoInstrumentationKind.EdgeIntCount;
+                merged = Array.FindAll(merged, element => !IsKind(element, discardedKind));
+            }
+
+            return true;
         }
+
+        // Histogram probes fill table slots in order and stop advancing the preceding count once the table is full,
+        // so only the first min(count, size) slots hold samples. Unfilled slots would otherwise be compiled as
+        // unknown entries that dilute the observed ones, especially once the tables of several allocations are merged.
+        // A table with no samples is dropped; consumers treat a count without a table as no histogram data.
+        private static PgoSchemaElem[] TrimUnfilledHistogramSlots(PgoSchemaElem[] schema)
+        {
+            if (schema is null)
+                return null;
+
+            List<PgoSchemaElem> result = null;
+            for (int i = 0; i < schema.Length; i++)
+            {
+                PgoSchemaElem element = schema[i];
+                if (i > 0 && IsHistogramTableWithCount(schema[i - 1], element) && element.DataObject is Array table)
+                {
+                    int filled = (int)Math.Clamp(schema[i - 1].DataLong, 0, table.Length);
+                    if (filled != table.Length)
+                    {
+                        result ??= new List<PgoSchemaElem>(schema.Take(i));
+                        if (filled == 0)
+                            continue;
+
+                        element.Count = filled;
+                        if (element.DataHeldInDataLong)
+                        {
+                            element.DataLong = table is int[] intTable ? intTable[0] : ((long[])table)[0];
+                            element.DataObject = null;
+                        }
+                        else
+                        {
+                            Array trimmed = Array.CreateInstance(table.GetType().GetElementType(), filled);
+                            Array.Copy(table, trimmed, filled);
+                            element.DataObject = trimmed;
+                        }
+                    }
+                }
+
+                result?.Add(element);
+            }
+
+            return result?.ToArray() ?? schema;
+
+            static bool IsHistogramTableWithCount(PgoSchemaElem count, PgoSchemaElem table)
+                => count.ILOffset == table.ILOffset && count.DataHeldInDataLong &&
+                    // Type and method histograms share a descriptor, as do the int and long counts.
+                    ((IsKind(count, PgoInstrumentationKind.HandleHistogramIntCount) && IsKind(table, PgoInstrumentationKind.HandleHistogramTypes)) ||
+                     (IsKind(count, PgoInstrumentationKind.ValueHistogramIntCount) && IsKind(table, PgoInstrumentationKind.ValueHistogram)));
+        }
+
+        private static int Main(string[] args) =>
+            new PgoRootCommand(args)
+                .UseVersion()
+                .UseExtendedHelp(PgoRootCommand.PrintExtendedHelp)
+                .Parse(args, new()
+                {
+                    ResponseFileTokenReplacer = Helpers.TryReadResponseFile,
+                })
+                .Invoke(new()
+                {
+                    EnableDefaultExceptionHandler = false
+                });
 
         public static void PrintWarning(string warning)
         {
@@ -173,8 +308,8 @@ namespace Microsoft.Diagnostics.Tools.Pgo
             }
 
             var extension = Path.GetExtension(inputFileName);
-            if (string.Compare(extension, ".zip", StringComparison.OrdinalIgnoreCase) == 0 ||
-                string.Compare(extension, ".vspx", StringComparison.OrdinalIgnoreCase) == 0)
+            if (string.Equals(extension, ".zip", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(extension, ".vspx", StringComparison.OrdinalIgnoreCase))
             {
                 string unzipedEtlFile;
                 if (inputFileName.EndsWith(".etl.zip", StringComparison.OrdinalIgnoreCase))
@@ -193,7 +328,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                 ZippedETLReader etlReader = new ZippedETLReader(inputFileName, log);
                 etlReader.EtlFileName = unzipedEtlFile;
 
-                // Figure out where to put the symbols.  
+                // Figure out where to put the symbols.
                 var inputDir = Path.GetDirectoryName(inputFileName);
                 if (inputDir.Length == 0)
                 {
@@ -211,53 +346,63 @@ namespace Microsoft.Diagnostics.Tools.Pgo
             }
         }
 
-        static int InnerMain(CommandLineOptions commandLineOptions)
+        public int Run()
         {
-            if (!commandLineOptions.BasicProgressMessages)
+            if (!_command.BasicProgressMessages)
+            {
                 s_logger.HideMessages();
+            }
 
-            if (!commandLineOptions.DetailedProgressMessages)
+            if (!_command.DetailedProgressMessages)
+            {
                 s_logger.HideDetailedMessages();
-
-            if (commandLineOptions.DumpMibc)
-            {
-                return InnerDumpMain(commandLineOptions);
-            }
-            if (commandLineOptions.InputFilesToMerge != null)
-            {
-                return InnerMergeMain(commandLineOptions);
-            }
-            if (commandLineOptions.CompareMibc != null)
-            {
-                return InnerCompareMibcMain(commandLineOptions);
             }
 
-            return InnerProcessTraceFileMain(commandLineOptions);
+            if (_command.DumpMibc)
+            {
+                return InnerDumpMain();
+            }
+            if (_command.CreateMibcFromMethodList)
+            {
+                return MethodListMibcWriter.Run(
+                    Get(_command.MethodListFilePath),
+                    Get(_command.OutputFilePath),
+                    Get(_command.Reference),
+                    Get(_command.Compressed),
+                    _command.ValidateOutputFile);
+            }
+            if (_inputFilesToMerge.Count > 0)
+            {
+                return InnerMergeMain();
+            }
+            if (_inputFilesToCompare.Length > 0)
+            {
+                return InnerCompareMibcMain();
+            }
+
+            return InnerProcessTraceFileMain();
         }
 
-        static int InnerDumpMain(CommandLineOptions commandLineOptions)
+        private int InnerDumpMain()
         {
-            if ((commandLineOptions.InputFileToDump == null) || (!commandLineOptions.InputFileToDump.Exists))
+            string outputPath = Get(_command.OutputFilePath);
+            if (outputPath == null)
             {
-                PrintUsage(commandLineOptions, "Valid input file must be specified");
+                PrintError("Output filename must be specified");
                 return -8;
             }
 
-            if (commandLineOptions.OutputFileName == null)
-            {
-                PrintUsage(commandLineOptions, "Output filename must be specified");
-                return -8;
-            }
+            string path = Get(_command.InputFileToDump);
 
-            PrintDetailedMessage($"Opening {commandLineOptions.InputFileToDump}");
-            var mibcPeReader = MIbcProfileParser.OpenMibcAsPEReader(commandLineOptions.InputFileToDump.FullName);
+            PrintDetailedMessage($"Opening {path}");
+            var mibcPeReader = MIbcProfileParser.OpenMibcAsPEReader(path);
             var tsc = new TypeRefTypeSystem.TypeRefTypeSystemContext(new PEReader[] { mibcPeReader });
 
-            PrintDetailedMessage($"Parsing {commandLineOptions.InputFileToDump}");
+            PrintDetailedMessage($"Parsing {path}");
             var profileData = MIbcProfileParser.ParseMIbcFile(tsc, mibcPeReader, null, onlyDefinedInAssembly: null);
             PrintMibcStats(profileData);
 
-            using (FileStream outputFile = new FileStream(commandLineOptions.OutputFileName.FullName, FileMode.Create, FileAccess.Write))
+            using (FileStream outputFile = new FileStream(outputPath, FileMode.Create, FileAccess.Write))
             {
                 JsonWriterOptions options = new JsonWriterOptions();
                 options.Indented = true;
@@ -276,8 +421,10 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                         jsonWriter.WriteStartArray("CallWeights");
                         foreach (var callWeight in data.CallWeights)
                         {
+                            jsonWriter.WriteStartObject();
                             jsonWriter.WriteString("Method", callWeight.Key.ToString());
                             jsonWriter.WriteNumber("Weight", callWeight.Value);
+                            jsonWriter.WriteEndObject();
                         }
                         jsonWriter.WriteEndArray();
                     }
@@ -328,38 +475,67 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                 jsonWriter.WriteEndArray();
                 jsonWriter.WriteEndObject();
             }
-            PrintMessage($"Generated {commandLineOptions.OutputFileName}");
+            PrintMessage($"Generated {outputPath}");
 
             return 0;
         }
 
-
-        static int InnerMergeMain(CommandLineOptions commandLineOptions)
+        private static MibcConfig ParseMibcConfigsAndMerge(TypeSystemContext tsc, params PEReader[] pEReader)
         {
-            if (commandLineOptions.InputFilesToMerge.Count == 0)
+            MibcConfig firstCfg = null;
+            foreach (PEReader peReader in pEReader)
             {
-                PrintUsage(commandLineOptions, "--input must be specified");
+                MibcConfig config = MIbcProfileParser.ParseMibcConfig(tsc, peReader);
+                if (firstCfg == null)
+                {
+                    firstCfg = config;
+                }
+                else
+                {
+                    if (firstCfg.Runtime != config.Runtime)
+                    {
+                        PrintMessage(
+                            $"Warning: Attempting to merge MIBCs collected on different runtimes: {firstCfg.Runtime} != {config.Runtime}");
+                    }
+                    if (firstCfg.FormatVersion != config.FormatVersion)
+                    {
+                        PrintMessage(
+                            $"Warning: Attempting to merge MIBCs with different format versions: {firstCfg.FormatVersion} != {config.FormatVersion}");
+                    }
+                    if (firstCfg.Os != config.Os ||
+                        firstCfg.Arch != config.Arch)
+                    {
+                        PrintMessage(
+                            $"Warning: Attempting to merge MIBCs collected on different RIDs: {firstCfg.Os}-{firstCfg.Arch} != {config.Os}-{config.Arch}");
+                    }
+                }
+            }
+            return firstCfg;
+        }
+
+        private int InnerMergeMain()
+        {
+            string outputPath = Get(_command.OutputFilePath);
+            if (outputPath == null)
+            {
+                PrintError("Output filename must be specified");
                 return -8;
             }
 
-            if (commandLineOptions.OutputFileName == null)
-            {
-                PrintUsage(commandLineOptions, "--output must be specified");
-                return -8;
-            }
-
-            PEReader[] mibcReaders = new PEReader[commandLineOptions.InputFilesToMerge.Count];
+            var paths = _inputFilesToMerge;
+            PEReader[] mibcReaders = new PEReader[paths.Count];
             for (int i = 0; i < mibcReaders.Length; i++)
             {
-                PrintMessage($"Opening {commandLineOptions.InputFilesToMerge[i].FullName}");
-                mibcReaders[i] = MIbcProfileParser.OpenMibcAsPEReader(commandLineOptions.InputFilesToMerge[i].FullName);
+                PrintMessage($"Opening {paths[i]}");
+                mibcReaders[i] = MIbcProfileParser.OpenMibcAsPEReader(paths[i]);
             }
 
             HashSet<string> assemblyNamesInBubble = null;
-            if (commandLineOptions.IncludedAssemblies.Count > 0)
+            AssemblyNameInfo[] assemblies = Get(_command.IncludedAssemblies);
+            if (assemblies.Length > 0)
             {
                 assemblyNamesInBubble = new HashSet<string>();
-                foreach (var asmName in commandLineOptions.IncludedAssemblies)
+                foreach (var asmName in assemblies)
                 {
                     assemblyNamesInBubble.Add(asmName.Name);
                 }
@@ -369,23 +545,19 @@ namespace Microsoft.Diagnostics.Tools.Pgo
             {
                 var tsc = new TypeRefTypeSystem.TypeRefTypeSystemContext(mibcReaders);
 
-                bool partialNgen = false;
-                Dictionary<MethodDesc, MethodProfileData> mergedProfileData = new Dictionary<MethodDesc, MethodProfileData>();
+                ProfileData[] profileData = new ProfileData[mibcReaders.Length];
                 for (int i = 0; i < mibcReaders.Length; i++)
                 {
-                    var peReader = mibcReaders[i];
-                    PrintDetailedMessage($"Merging {commandLineOptions.InputFilesToMerge[i].FullName}");
-                    ProfileData.MergeProfileData(ref partialNgen, mergedProfileData, MIbcProfileParser.ParseMIbcFile(tsc, peReader, assemblyNamesInBubble, onlyDefinedInAssembly: null));
+                    PrintDetailedMessage($"Reading {paths[i]}");
+                    profileData[i] = MIbcProfileParser.ParseMIbcFile(tsc, mibcReaders[i], assemblyNamesInBubble, onlyDefinedInAssembly: null);
                 }
 
-                int result = MibcEmitter.GenerateMibcFile(tsc, commandLineOptions.OutputFileName, mergedProfileData.Values, commandLineOptions.ValidateOutputFile, commandLineOptions.Uncompressed);
-                if (result == 0 && commandLineOptions.InheritTimestamp)
-                {
-                    commandLineOptions.OutputFileName.CreationTimeUtc = commandLineOptions.InputFilesToMerge.Max(fi => fi.CreationTimeUtc);
-                    commandLineOptions.OutputFileName.LastWriteTimeUtc = commandLineOptions.InputFilesToMerge.Max(fi => fi.LastWriteTimeUtc);
-                }
+                Dictionary<MethodDesc, MethodProfileData> mergedProfileData = new Dictionary<MethodDesc, MethodProfileData>();
+                ProfileData.MergeProfileData(mergedProfileData, profileData);
 
-                return result;
+                MibcConfig mergedConfig = ParseMibcConfigsAndMerge(tsc, mibcReaders);
+                var outputFileInfo = new FileInfo(outputPath);
+                return MibcEmitter.GenerateMibcFile(mergedConfig, tsc, outputFileInfo, mergedProfileData.Values, _command.ValidateOutputFile, !Get(_command.Compressed), assemblyNamesInBubble);
             }
             finally
             {
@@ -396,18 +568,18 @@ namespace Microsoft.Diagnostics.Tools.Pgo
             }
         }
 
-        static int InnerCompareMibcMain(CommandLineOptions options)
+        private int InnerCompareMibcMain()
         {
             // Command line parser should require exactly 2 files
-            Trace.Assert(options.CompareMibc?.Count == 2);
-            FileInfo file1 = options.CompareMibc[0];
-            FileInfo file2 = options.CompareMibc[1];
+            Trace.Assert(_inputFilesToCompare.Length == 2);
+            string file1 = _inputFilesToCompare[0];
+            string file2 = _inputFilesToCompare[1];
 
             // Look for the shortest unique names for the input files.
-            string name1 = file1.Name;
-            string name2 = file2.Name;
-            string path1 = Path.GetDirectoryName(file1.FullName);
-            string path2 = Path.GetDirectoryName(file2.FullName);
+            string name1 = Path.GetFileName(file1);
+            string name2 = Path.GetFileName(file2);
+            string path1 = Path.GetDirectoryName(file1);
+            string path2 = Path.GetDirectoryName(file2);
             while (name1 == name2)
             {
                 name1 = Path.Combine(Path.GetFileName(path1), name1);
@@ -416,8 +588,8 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                 path2 = Path.GetDirectoryName(path2);
             }
 
-            PEReader mibc1 = MIbcProfileParser.OpenMibcAsPEReader(file1.FullName);
-            PEReader mibc2 = MIbcProfileParser.OpenMibcAsPEReader(file2.FullName);
+            PEReader mibc1 = MIbcProfileParser.OpenMibcAsPEReader(file1);
+            PEReader mibc2 = MIbcProfileParser.OpenMibcAsPEReader(file2);
             var tsc = new TypeRefTypeSystem.TypeRefTypeSystemContext(new PEReader[] { mibc1, mibc2 });
 
             ProfileData profile1 = MIbcProfileParser.ParseMIbcFile(tsc, mibc1, null, onlyDefinedInAssembly: null);
@@ -439,7 +611,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo
             PrintOutput($"# Profiled methods in {name1} not in {name2}: {profiledMethods1.Select(m => m.Method).Except(profiledMethods2.Select(m => m.Method)).Count()}");
             PrintOutput($"# Profiled methods in {name2} not in {name1}: {profiledMethods2.Select(m => m.Method).Except(profiledMethods1.Select(m => m.Method)).Count()}");
             PrintOutput($"# Methods with profile data in both .mibc files: {profiledMethods1.Select(m => m.Method).Intersect(profiledMethods2.Select(m => m.Method)).Count()}");
-            var fgMatches = new List<(MethodProfileData prof1, MethodProfileData prof2)>();
+            var fgMatches = new Dictionary<MethodDesc, PgoCompareMethodFlowGraph>();
             var fgMismatches = new List<(MethodProfileData prof1, MethodProfileData prof2, List<string> mismatches)>();
 
             foreach (MethodProfileData prof1 in profiledMethods1)
@@ -448,36 +620,15 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                 if (prof2?.SchemaData == null)
                     continue;
 
-                var (blocks1, blocks2) = (GroupBlocks(prof1), GroupBlocks(prof2));
-                var (edges1, edges2) = (GroupEdges(prof1), GroupEdges(prof2));
-
-                List<string> mismatches = new List<string>();
-                if (blocks1.Count > 0 && blocks2.Count > 0)
+                PgoCompareMethodFlowGraph graph = PgoCompareMethodFlowGraph.Create(prof1, name1, prof2, name2, out var errors);
+                if (graph != null)
                 {
-                    var in1 = blocks1.Keys.Where(k => !blocks2.ContainsKey(k)).ToList();
-                    var in2 = blocks2.Keys.Where(k => !blocks1.ContainsKey(k)).ToList();
-
-                    foreach (var m1 in in1)
-                        mismatches.Add($"{name1} has a block at {m1:x} not present in {name2}");
-                    foreach (var m2 in in2)
-                        mismatches.Add($"{name2} has a block at {m2:x} not present in {name1}");
+                    fgMatches.Add(prof1.Method, graph);
                 }
-
-                if (edges1.Count > 0 && edges2.Count > 0)
-                {
-                    var in1 = edges1.Keys.Where(k => !edges2.ContainsKey(k)).ToList();
-                    var in2 = edges2.Keys.Where(k => !edges1.ContainsKey(k)).ToList();
-
-                    foreach (var (from, to) in in1)
-                        mismatches.Add($"{name1} has an edge {from:x}->{to:x} not present in {name2}");
-                    foreach (var (from, to) in in2)
-                        mismatches.Add($"{name2} has an edge {from:x}->{to:x} not present in {name1}");
-                }
-
-                if (mismatches.Count > 0)
-                    fgMismatches.Add((prof1, prof2, mismatches));
                 else
-                    fgMatches.Add((prof1, prof2));
+                {
+                    fgMismatches.Add((prof1, prof2, errors));
+                }
             }
 
             PrintOutput($"  Of these, {fgMatches.Count} have matching flow-graphs and the remaining {fgMismatches.Count} do not");
@@ -502,37 +653,13 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                 var blockOverlaps = new List<(MethodDesc Method, double Overlap)>();
                 var edgeOverlaps = new List<(MethodDesc Method, double Overlap)>();
 
-                foreach ((MethodProfileData prof1, MethodProfileData prof2) in fgMatches)
+                foreach ((MethodDesc method, PgoCompareMethodFlowGraph fg) in fgMatches)
                 {
-                    var (blocks1, blocks2) = (GroupBlocks(prof1), GroupBlocks(prof2));
-                    var (edges1, edges2) = (GroupEdges(prof1), GroupEdges(prof2));
+                    if (fg.ProfilesHadBasicBlocks)
+                        blockOverlaps.Add((method, fg.ComputeBlockOverlap()));
 
-                    double Overlap<TKey>(Dictionary<TKey, PgoSchemaElem> left, Dictionary<TKey, PgoSchemaElem> right)
-                    {
-                        long leftTotal = left.Values.Sum(e => e.DataLong);
-                        long rightTotal = right.Values.Sum(e => e.DataLong);
-                        Debug.Assert(left.Keys.All(k => right.ContainsKey(k)));
-                        Debug.Assert(right.Keys.All(k => left.ContainsKey(k)));
-
-                        if (leftTotal == 0 && rightTotal == 0)
-                            return 1;
-
-                        if (leftTotal == 0 || rightTotal == 0)
-                            return 0;
-
-                        var leftPW = left.ToDictionary(k => k.Key, k => k.Value.DataLong / (double)leftTotal);
-                        var rightPW = right.ToDictionary(k => k.Key, k => k.Value.DataLong / (double)rightTotal);
-
-                        double overlap = leftPW.Sum(k => Math.Min(k.Value, rightPW[k.Key]));
-                        return overlap;
-                    }
-
-                    Debug.Assert(prof1.Method == prof2.Method);
-                    if (blocks1.Count > 0 && blocks2.Count > 0)
-                        blockOverlaps.Add((prof1.Method, Overlap(blocks1, blocks2)));
-
-                    if (edges1.Count > 0 && edges2.Count > 0)
-                        edgeOverlaps.Add((prof1.Method, Overlap(edges1, edges2)));
+                    if (fg.ProfilesHadEdges)
+                        edgeOverlaps.Add((method, fg.ComputeEdgeOverlap()));
                 }
 
                 void PrintHistogram(List<(MethodDesc Method, double Overlap)> overlaps)
@@ -614,11 +741,14 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                 int devirtToSame = 0;
                 int devirtToSameLikelihood100 = 0;
                 int devirtToSameLikelihood70 = 0;
-                foreach ((MethodProfileData prof1, MethodProfileData prof2) in fgMatches)
+                foreach ((MethodDesc method, PgoCompareMethodFlowGraph fg) in fgMatches)
                 {
+                    MethodProfileData prof1 = profile1.GetMethodProfileData(method);
+                    MethodProfileData prof2 = profile2.GetMethodProfileData(method);
+
                     List<int> typeHandleHistogramCallSites =
                         prof1.SchemaData.Concat(prof2.SchemaData)
-                        .Where(e => e.InstrumentationKind == PgoInstrumentationKind.GetLikelyClass || e.InstrumentationKind == PgoInstrumentationKind.TypeHandleHistogramTypeHandle)
+                        .Where(e => e.InstrumentationKind == PgoInstrumentationKind.GetLikelyClass || e.InstrumentationKind == PgoInstrumentationKind.HandleHistogramTypes)
                         .Select(e => e.ILOffset)
                         .Distinct()
                         .ToList();
@@ -662,14 +792,163 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                         PrintOutput($"    At +{change.ilOffset:x}: {FormatDevirt(change.result1)} vs {FormatDevirt(change.result2)}");
                     }
                 }
+
+                string dumpWorstOverlapGraphsTo = Get(_command.DumpWorstOverlapGraphsTo);
+                if (dumpWorstOverlapGraphsTo != null)
+                {
+                    int dumpWorstOverlapGraphs = Get(_command.DumpWorstOverlapGraphs);
+                    IEnumerable<MethodDesc> toDump;
+                    if (dumpWorstOverlapGraphs == -1)
+                    {
+                        // Take all with less than 0.5 overlap in order.
+                        toDump =
+                            blockOverlaps
+                            .Concat(edgeOverlaps)
+                            .OrderBy(t => t.Overlap)
+                            .TakeWhile(t => t.Overlap < 0.5)
+                            .Select(t => t.Method)
+                            .Distinct();
+                    }
+                    else
+                    {
+                        // Take the first N methods ordered by min(blockOverlap, edgeOverlap).
+                        toDump =
+                            blockOverlaps
+                            .Concat(edgeOverlaps)
+                            .GroupBy(t => t.Method)
+                            .Select(g => (Method: g.Key, Overlap: g.Select(t => t.Overlap).Min()))
+                            .OrderBy(t => t.Overlap)
+                            .Select(t => t.Method)
+                            .Take(dumpWorstOverlapGraphs);
+                    }
+
+                    foreach (MethodDesc method in toDump)
+                    {
+                        PgoCompareMethodFlowGraph fg = fgMatches[method];
+
+                        string title = $"Flowgraph for {method}\\n{name1} vs {name2}";
+                        if (fg.ProfilesHadBasicBlocks)
+                        {
+                            title += $"\\nBasic block counts: {fg.TotalBlockCount1} vs {fg.TotalEdgeCount2}";
+                            title += $"\\nBasic block count overlap: {fg.ComputeBlockOverlap() * 100:F2}%";
+                        }
+                        if (fg.ProfilesHadEdges)
+                        {
+                            title += $"\\nEdge counts: {fg.TotalEdgeCount1} vs {fg.TotalEdgeCount2}";
+                            title += $"\\nEdge count overlap: {fg.ComputeEdgeOverlap() * 100:F2}%";
+                        }
+
+                        string dot = fg.Dump(title);
+
+                        string fileName = DebugNameFormatter.Instance.FormatName(method.OwningType, DebugNameFormatter.FormatOptions.NamespaceQualify) + "." + method.DiagnosticName;
+                        foreach (char c in Path.GetInvalidFileNameChars())
+                            fileName = fileName.Replace(c, '_');
+
+                        File.WriteAllText(Path.Combine(dumpWorstOverlapGraphsTo, fileName + ".dot"), dot);
+                    }
+                }
             }
 
             return 0;
         }
 
-        static void PrintMibcStats(ProfileData data)
+        /// <summary>
+        /// Prints a chart "Call-sites grouped by number of likely classes seen"
+        /// </summary>
+        /// <param name="callSites">Each array item represents a unique call-site, and the actual value is
+        /// the number of unique classes seen at that call-site</param>
+        private static void PrintCallsitesByLikelyClassesChart(int[] callSites)
         {
-            List<MethodProfileData> methods = data.GetAllMethodProfileData().ToList();
+            const int maxLikelyClasses = 10;
+            const int tableWidth = 20;
+
+            if (callSites.Length < 1)
+                return;
+
+            int[] rows = new int[maxLikelyClasses + 1];
+            foreach (var item in callSites
+                .GroupBy(k => k > maxLikelyClasses ? maxLikelyClasses : k)
+                .OrderBy(d => d.Key)
+                .Select(d => new { Row = d.Key, Count = d.Count() })
+                .ToArray())
+            {
+                rows[item.Row] = item.Count;
+            }
+
+            int sum = rows.Sum();
+
+            Console.WriteLine();
+            Console.WriteLine("Call-sites grouped by number of likely classes seen:");
+            Console.WriteLine();
+
+            bool startWithZero = rows[0] > 0;
+            for (int i = startWithZero ? 0 : 1; i < rows.Length; i++)
+            {
+                double share = rows[i] / (double)sum;
+                int shareWidth = (int)(Math.Round(share * tableWidth));
+                bool lastRow = (i == rows.Length - 1);
+
+                Console.Write($"        {(lastRow ? "\u2265" : " ")}{i,2}: [");
+                Console.Write(new string('#', shareWidth));
+                Console.Write(new string('.', tableWidth - shareWidth));
+                Console.Write("] ");
+                Console.Write($"{share * 100.0,4:F1}%");
+                Console.Write($" ({rows[i]})");
+
+                if (i == 0)
+                    Console.Write(" - call-sites with 'null's");
+                else if (i == 1)
+                    Console.Write(" - monomorphic call-sites");
+
+                Console.WriteLine();
+            }
+            Console.WriteLine();
+        }
+
+        /// <summary>
+        /// Prints a histogram for "likelihoods" distribution for a specific likely class (e.g. most popular one)
+        /// </summary>
+        /// <param name="likelihoods">Array of likelihoods 0-100.0</param>
+        private static void PrintLikelihoodHistogram(double[] likelihoods)
+        {
+            const int columns = 10;
+            const int tableWidth = 20;
+            int columnWidth = 100 / columns;
+
+            if (likelihoods.Length == 0)
+                return; // Avoid div-by-zero
+
+            Console.WriteLine();
+            Console.WriteLine("Likelihoods of the most popular likely classes:");
+            Console.WriteLine();
+
+            likelihoods = likelihoods.OrderBy(i => i).ToArray();
+            for (int i = 0; i < columns; i++)
+            {
+                int lowerLimit = i * columnWidth;
+                int upperLimit = i * columnWidth + columnWidth;
+                int count = likelihoods.Count(l =>
+                {
+                    if (i == 0) // inclusive for [0..
+                        return l <= upperLimit;
+                    return l > lowerLimit && l <= upperLimit;
+                });
+
+                int shareWidth = (int)Math.Round((double)count / likelihoods.Length * tableWidth);
+                Console.Write(i == 0 ? "  [" : "  ("); // inclusive for [0..
+                Console.Write($"{i * columnWidth,2}-{i * columnWidth + columnWidth,3}%]: [");
+                Console.Write(new string('#', shareWidth));
+                Console.Write(new string('.', tableWidth - shareWidth));
+                Console.Write($"] {count}");
+                Console.WriteLine();
+            }
+            Console.WriteLine();
+        }
+
+        private static void PrintMibcStats(ProfileData data)
+        {
+            PrintOutput(data.Config?.ToString());
+            List <MethodProfileData> methods = data.GetAllMethodProfileData().ToList();
             List<MethodProfileData> profiledMethods = methods.Where(spd => spd.SchemaData != null).ToList();
             PrintOutput($"# Methods: {methods.Count}");
             PrintOutput($"# Methods with any profile data: {profiledMethods.Count(spd => spd.SchemaData.Length > 0)}");
@@ -677,9 +956,12 @@ namespace Microsoft.Diagnostics.Tools.Pgo
             PrintOutput($"# Methods with 64-bit block counts: {profiledMethods.Count(spd => spd.SchemaData.Any(elem => elem.InstrumentationKind == PgoInstrumentationKind.BasicBlockLongCount))}");
             PrintOutput($"# Methods with 32-bit edge counts: {profiledMethods.Count(spd => spd.SchemaData.Any(elem => elem.InstrumentationKind == PgoInstrumentationKind.EdgeIntCount))}");
             PrintOutput($"# Methods with 64-bit edge counts: {profiledMethods.Count(spd => spd.SchemaData.Any(elem => elem.InstrumentationKind == PgoInstrumentationKind.EdgeLongCount))}");
-            int numTypeHandleHistograms = profiledMethods.Sum(spd => spd.SchemaData.Count(elem => elem.InstrumentationKind == PgoInstrumentationKind.TypeHandleHistogramTypeHandle));
-            int methodsWithTypeHandleHistograms = profiledMethods.Count(spd => spd.SchemaData.Any(elem => elem.InstrumentationKind == PgoInstrumentationKind.TypeHandleHistogramTypeHandle));
+            int numTypeHandleHistograms = profiledMethods.Sum(spd => spd.SchemaData.Count(elem => elem.InstrumentationKind == PgoInstrumentationKind.HandleHistogramTypes));
+            int methodsWithTypeHandleHistograms = profiledMethods.Count(spd => spd.SchemaData.Any(elem => elem.InstrumentationKind == PgoInstrumentationKind.HandleHistogramTypes));
+            int numValueHistograms = profiledMethods.Sum(spd => spd.SchemaData.Count(elem => elem.InstrumentationKind == PgoInstrumentationKind.ValueHistogram));
+            int methodsWithValueHistograms = profiledMethods.Count(spd => spd.SchemaData.Any(elem => elem.InstrumentationKind == PgoInstrumentationKind.ValueHistogram));
             PrintOutput($"# Type handle histograms: {numTypeHandleHistograms} in {methodsWithTypeHandleHistograms} methods");
+            PrintOutput($"# Value histograms: {numValueHistograms} in {methodsWithValueHistograms} methods");
             int numGetLikelyClass = profiledMethods.Sum(spd => spd.SchemaData.Count(elem => elem.InstrumentationKind == PgoInstrumentationKind.GetLikelyClass));
             int methodsWithGetLikelyClass = profiledMethods.Count(spd => spd.SchemaData.Any(elem => elem.InstrumentationKind == PgoInstrumentationKind.GetLikelyClass));
             PrintOutput($"# GetLikelyClass data: {numGetLikelyClass} in {methodsWithGetLikelyClass} methods");
@@ -689,7 +971,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo
             {
                 var sites =
                     mpd.SchemaData
-                    .Where(e => e.InstrumentationKind == PgoInstrumentationKind.TypeHandleHistogramTypeHandle || e.InstrumentationKind == PgoInstrumentationKind.GetLikelyClass)
+                    .Where(e => e.InstrumentationKind == PgoInstrumentationKind.HandleHistogramTypes || e.InstrumentationKind == PgoInstrumentationKind.GetLikelyClass)
                     .Select(e => e.ILOffset)
                     .Distinct();
 
@@ -715,9 +997,40 @@ namespace Microsoft.Diagnostics.Tools.Pgo
             List<MethodProfileData> methodsWithZeroCounters = profiledMethods.Where(CountersSumToZero).ToList();
             if (methodsWithZeroCounters.Count > 0)
             {
-                PrintOutput($"There are {methodsWithZeroCounters.Count} methods whose counters sum to 0:");
-                foreach (MethodProfileData mpd in methodsWithZeroCounters)
+                PrintOutput($"There are {methodsWithZeroCounters.Count} methods whose counters sum to 0{(methodsWithZeroCounters.Count > 10 ? " (10 shown)" : "")}:");
+                foreach (MethodProfileData mpd in methodsWithZeroCounters.Take(10))
                     PrintOutput($"  {mpd.Method}");
+            }
+
+            PrintCallsitesByLikelyClassesChart(profiledMethods
+                .SelectMany(m => m.SchemaData)
+                .Where(sd => sd.InstrumentationKind == PgoInstrumentationKind.HandleHistogramTypes)
+                .Select(GetUniqueClassesSeen)
+                .ToArray());
+
+            static int GetUniqueClassesSeen(PgoSchemaElem se)
+            {
+                int uniqueClassesSeen = ((TypeSystemEntityOrUnknown[])se.DataObject)
+                    .Where(d => !d.IsNull) // ignore null, don't treat is as a unique call-site
+                    .GroupBy(d => d.GetHashCode())
+                    .Count();
+                return uniqueClassesSeen;
+            }
+
+            PrintLikelihoodHistogram(profiledMethods
+                .SelectMany(m => m.SchemaData)
+                .Where(sd => sd.InstrumentationKind == PgoInstrumentationKind.HandleHistogramTypes)
+                .Select(GetLikelihoodOfMostPopularType)
+                .ToArray());
+
+            static double GetLikelihoodOfMostPopularType(PgoSchemaElem se)
+            {
+                int count = ((TypeSystemEntityOrUnknown[])se.DataObject)
+                    .GroupBy(d => d.GetHashCode())
+                    .OrderByDescending(d => d.Count())
+                    .FirstOrDefault(d => d.FirstOrDefault().AsType != null)
+                    ?.Count() ?? 0;
+                return count * 100.0 / se.DataObject.Length;
             }
         }
 
@@ -741,6 +1054,9 @@ namespace Microsoft.Diagnostics.Tools.Pgo
             for (int i = 0; i < schema.Length; i++)
             {
                 var elem = schema[i];
+                if (elem.ILOffset != ilOffset)
+                    continue;
+
                 if (elem.InstrumentationKind == PgoInstrumentationKind.GetLikelyClass)
                 {
                     Trace.Assert(elem.Count == 1);
@@ -752,10 +1068,10 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                 }
 
                 bool isHistogramCount =
-                    elem.InstrumentationKind == PgoInstrumentationKind.TypeHandleHistogramIntCount ||
-                    elem.InstrumentationKind == PgoInstrumentationKind.TypeHandleHistogramLongCount;
+                    elem.InstrumentationKind == PgoInstrumentationKind.HandleHistogramIntCount ||
+                    elem.InstrumentationKind == PgoInstrumentationKind.HandleHistogramLongCount;
 
-                if (isHistogramCount && elem.Count == 1 && i + 1 < schema.Length && schema[i + 1].InstrumentationKind == PgoInstrumentationKind.TypeHandleHistogramTypeHandle)
+                if (isHistogramCount && elem.Count == 1 && i + 1 < schema.Length && schema[i + 1].InstrumentationKind == PgoInstrumentationKind.HandleHistogramTypes)
                 {
                     var handles = (TypeSystemEntityOrUnknown[])schema[i + 1].DataObject;
                     var histogram = handles.Where(e => !e.IsNull).GroupBy(e => e).ToList();
@@ -764,7 +1080,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo
 
                     int totalCount = histogram.Sum(g => g.Count());
                     // The number of unknown type handles matters for the likelihood, but not for the most likely class that we pick, so we can remove them now.
-                    histogram.RemoveAll(e => IsUnknownTypeHandle(e.Key.AsUnknown));
+                    histogram.RemoveAll(e => e.Key.IsNull || e.Key.IsUnknown);
                     if (histogram.Count == 0)
                         return new GetLikelyClassResult { IsUnknown = true };
 
@@ -788,81 +1104,59 @@ namespace Microsoft.Diagnostics.Tools.Pgo
             return new GetLikelyClassResult { IsNull = true };
         }
 
-        private static Dictionary<int, PgoSchemaElem> GroupBlocks(MethodProfileData data)
+        private int InnerProcessTraceFileMain()
         {
-            return data.SchemaData
-               .Where(e => e.InstrumentationKind == PgoInstrumentationKind.BasicBlockIntCount || e.InstrumentationKind == PgoInstrumentationKind.BasicBlockLongCount)
-               .ToDictionary(e => e.ILOffset);
-        }
-
-        private static Dictionary<(int, int), PgoSchemaElem> GroupEdges(MethodProfileData data)
-        {
-            return data.SchemaData
-               .Where(e => e.InstrumentationKind == PgoInstrumentationKind.EdgeIntCount || e.InstrumentationKind == PgoInstrumentationKind.EdgeLongCount)
-               .ToDictionary(e => (e.ILOffset, e.Other));
-        }
-
-        static int InnerProcessTraceFileMain(CommandLineOptions commandLineOptions)
-        {
-            if (commandLineOptions.TraceFile == null)
+            string outputPath = Get(_command.OutputFilePath);
+            if (outputPath == null)
             {
-                PrintUsage(commandLineOptions, "--trace must be specified");
+                PrintError("Output filename must be specified");
                 return -8;
             }
 
-            if (commandLineOptions.OutputFileName == null)
+            if ((_command.FileType.Value != PgoFileType.jittrace) && (_command.FileType != PgoFileType.mibc))
             {
-                PrintUsage(commandLineOptions, "--output must be specified");
-                return -8;
-            }
-
-            if (!commandLineOptions.FileType.HasValue)
-            {
-                PrintUsage(commandLineOptions, $"--pgo-file-type must be specified");
+                PrintError($"Invalid output pgo type {_command.FileType} specified.");
                 return -9;
             }
-            if ((commandLineOptions.FileType.Value != PgoFileType.jittrace) && (commandLineOptions.FileType != PgoFileType.mibc))
+            if (_command.FileType == PgoFileType.jittrace)
             {
-                PrintUsage(commandLineOptions, $"Invalid output pgo type {commandLineOptions.FileType} specified.");
-                return -9;
-            }
-            if (commandLineOptions.FileType == PgoFileType.jittrace)
-            {
-                if (!commandLineOptions.OutputFileName.Name.EndsWith(".jittrace"))
+                if (!outputPath.EndsWith(".jittrace"))
                 {
-                    PrintUsage(commandLineOptions, $"jittrace output file name must end with .jittrace");
+                    PrintError($"jittrace output file name must end with .jittrace");
                     return -9;
                 }
             }
-            if (commandLineOptions.FileType == PgoFileType.mibc)
+            if (_command.FileType == PgoFileType.mibc)
             {
-                if (!commandLineOptions.OutputFileName.Name.EndsWith(".mibc"))
+                if (!outputPath.EndsWith(".mibc"))
                 {
-                    PrintUsage(commandLineOptions, $"mibc output file name must end with .mibc");
+                    PrintError($"mibc output file name must end with .mibc");
                     return -9;
                 }
             }
 
-            string etlFileName = commandLineOptions.TraceFile.FullName;
+            string etlFileName = Get(_command.TraceFilePath);
             foreach (string nettraceExtension in new string[] { ".netperf", ".netperf.zip", ".nettrace" })
             {
-                if (commandLineOptions.TraceFile.FullName.EndsWith(nettraceExtension))
+                if (etlFileName.EndsWith(nettraceExtension))
                 {
-                    etlFileName = Path.ChangeExtension(commandLineOptions.TraceFile.FullName, ".etlx");
-                    PrintMessage($"Creating ETLX file {etlFileName} from {commandLineOptions.TraceFile.FullName}");
-                    TraceLog.CreateFromEventPipeDataFile(commandLineOptions.TraceFile.FullName, etlFileName);
+                    string etlxFileName = Path.ChangeExtension(etlFileName, ".etlx");
+                    PrintMessage($"Creating ETLX file {etlxFileName} from {etlFileName}");
+                    TraceLog.CreateFromEventPipeDataFile(etlFileName, etlxFileName);
+                    etlFileName = etlxFileName;
                 }
             }
 
             string lttngExtension = ".trace.zip";
-            if (commandLineOptions.TraceFile.FullName.EndsWith(lttngExtension))
+            if (etlFileName.EndsWith(lttngExtension))
             {
-                etlFileName = Path.ChangeExtension(commandLineOptions.TraceFile.FullName, ".etlx");
-                PrintMessage($"Creating ETLX file {etlFileName} from {commandLineOptions.TraceFile.FullName}");
-                TraceLog.CreateFromLttngTextDataFile(commandLineOptions.TraceFile.FullName, etlFileName);
+                string etlxFileName = Path.ChangeExtension(etlFileName, ".etlx");
+                PrintMessage($"Creating ETLX file {etlxFileName} from {etlFileName}");
+                TraceLog.CreateFromLttngTextDataFile(etlFileName, etlxFileName);
+                etlFileName = etlxFileName;
             }
 
-            UnZipIfNecessary(ref etlFileName, commandLineOptions.BasicProgressMessages ? Console.Out : new StringWriter());
+            UnZipIfNecessary(ref etlFileName, _command.BasicProgressMessages ? Console.Out : new StringWriter());
 
             // For SPGO we need to be able to map raw IPs back to IL offsets in methods.
             // Normally TraceEvent facilitates this remapping automatically and discards the IL<->IP mapping table events.
@@ -872,18 +1166,20 @@ namespace Microsoft.Diagnostics.Tools.Pgo
             // the cached .etlx file will not update.
             using (var traceLog = TraceLog.OpenOrConvert(etlFileName, new TraceLogOptions { KeepAllEvents = true }))
             {
-                if ((!commandLineOptions.Pid.HasValue && commandLineOptions.ProcessName == null) && traceLog.Processes.Count != 1)
+                bool hasPid = IsSet(_command.Pid);
+                string processName = Get(_command.ProcessName);
+                if (!hasPid && processName == null && traceLog.Processes.Count != 1)
                 {
                     PrintError("Trace file contains multiple processes to distinguish between");
                     PrintOutput("Either a pid or process name from the following list must be specified");
-                    foreach (TraceProcess proc in traceLog.Processes)
+                    foreach (TraceProcess proc in traceLog.Processes.OrderByDescending(proc => proc.CPUMSec))
                     {
-                        PrintOutput($"Procname = {proc.Name} Pid = {proc.ProcessID}");
+                        PrintOutput($"Procname = {proc.Name} Pid = {proc.ProcessID} CPUMsec = {proc.CPUMSec:F0}");
                     }
                     return 1;
                 }
 
-                if (commandLineOptions.Pid.HasValue && (commandLineOptions.ProcessName != null))
+                if (hasPid && processName != null)
                 {
                     PrintError("--pid and --process-name cannot be specified together");
                     return -1;
@@ -891,16 +1187,16 @@ namespace Microsoft.Diagnostics.Tools.Pgo
 
                 // For a particular process
                 TraceProcess p;
-                if (commandLineOptions.Pid.HasValue)
+                if (hasPid)
                 {
-                    p = traceLog.Processes.LastProcessWithID(commandLineOptions.Pid.Value);
+                    p = traceLog.Processes.LastProcessWithID(Get(_command.Pid));
                 }
-                else if (commandLineOptions.ProcessName != null)
+                else if (processName != null)
                 {
                     List<TraceProcess> matchingProcesses = new List<TraceProcess>();
                     foreach (TraceProcess proc in traceLog.Processes)
                     {
-                        if (String.Compare(proc.Name, commandLineOptions.ProcessName, StringComparison.OrdinalIgnoreCase) == 0)
+                        if (String.Compare(proc.Name, processName, StringComparison.OrdinalIgnoreCase) == 0)
                         {
                             matchingProcesses.Add(proc);
                         }
@@ -948,15 +1244,19 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                     return -5;
                 }
 
-                if (!p.EventsInProcess.ByEventType<MethodJittingStartedTraceData>().Any())
+                if (!p.EventsInProcess.ByEventType<MethodJittingStartedTraceData>().Any() &&
+                    !p.EventsInProcess.ByEventType<R2RGetEntryPointTraceData>().Any() &&
+                    !p.EventsInProcess.ByEventType<SampledProfileTraceData>().Any() &&
+                    !p.EventsInProcess.ByEventType<JitInstrumentationDataTraceData>().Any() &&
+                    !p.EventsInProcess.ByEventType<JitInstrumentationDataVerboseTraceData>().Any())
                 {
-                    PrintError($"No managed jit starting data\nWas the trace collected with provider at least \"Microsoft-Windows-DotNETRuntime:0x4000080018:5\"?");
+                    PrintError($"No data in trace for process\nWas the trace collected with provider at least \"Microsoft-Windows-DotNETRuntime:0x4000080018:5\"?");
                     return -5;
                 }
 
                 PgoTraceProcess pgoProcess = new PgoTraceProcess(p);
-                int? clrInstanceId = commandLineOptions.ClrInstanceId;
-                if (!clrInstanceId.HasValue)
+                int clrInstanceId = Get(_command.ClrInstanceId);
+                if (!IsSet(_command.ClrInstanceId))
                 {
                     HashSet<int> clrInstanceIds = new HashSet<int>();
                     HashSet<int> examinedClrInstanceIds = new HashSet<int>();
@@ -996,33 +1296,35 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                     }
                 }
 
-                var tsc = new TraceTypeSystemContext(pgoProcess, clrInstanceId.Value, s_logger);
+                var tsc = new TraceTypeSystemContext(pgoProcess, clrInstanceId, s_logger, Get(_command.AutomaticReferences));
 
-                if (commandLineOptions.VerboseWarnings)
+                if (_command.VerboseWarnings)
                     PrintWarning($"{traceLog.EventsLost} Lost events");
 
                 bool filePathError = false;
-                if (commandLineOptions.Reference != null)
+                HashSet<ModuleDesc> modulesLoadedViaReference = new HashSet<ModuleDesc>();
+                foreach (string file in Get(_command.Reference))
                 {
-                    foreach (FileInfo fileReference in commandLineOptions.Reference)
+                    try
                     {
-                        try
+                        if (!File.Exists(file))
                         {
-                            if (!File.Exists(fileReference.FullName))
-                            {
-                                PrintError($"Unable to find reference '{fileReference.FullName}'");
-                                filePathError = true;
-                            }
-                            else
-                                tsc.GetModuleFromPath(fileReference.FullName);
+                            PrintError($"Unable to find reference '{file}'");
+                            filePathError = true;
                         }
-                        catch (Internal.TypeSystem.TypeSystemException.BadImageFormatException)
+                        else
                         {
-                            // Ignore BadImageFormat in order to allow users to use '-r *.dll'
-                            // in a folder with native dynamic libraries (which have the same extension on Windows).
+                            var module = tsc.GetModuleFromPath(file, throwIfNotLoadable: false);
+                            if (module != null)
+                                modulesLoadedViaReference.Add(module);
+                        }
+                    }
+                    catch (Internal.TypeSystem.TypeSystemException.BadImageFormatException)
+                    {
+                        // Ignore BadImageFormat in order to allow users to use '-r *.dll'
+                        // in a folder with native dynamic libraries (which have the same extension on Windows).
 
-                            // We don't need to log a warning here - it's already logged in GetModuleFromPath
-                        }
+                        // We don't need to log a warning here - it's already logged in GetModuleFromPath
                     }
                 }
 
@@ -1032,11 +1334,148 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                 if (!tsc.Initialize())
                     return -12;
 
-                TraceRuntimeDescToTypeSystemDesc idParser = new TraceRuntimeDescToTypeSystemDesc(p, tsc, clrInstanceId.Value);
+                Dictionary<string, HashSet<string>> duplicateModuleAnalysis = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var module in pgoProcess.EnumerateLoadedManagedModules())
+                {
+                    var managedModule = module.ManagedModule;
 
-                SortedDictionary<int, ProcessedMethodData> methodsToAttemptToPrepare = new SortedDictionary<int, ProcessedMethodData>();
+                    if (module.ClrInstanceID != clrInstanceId)
+                        continue;
 
-                if (commandLineOptions.ProcessR2REvents)
+                    if (managedModule.ModuleFile != null)
+                    {
+                        string simpleName = managedModule.ModuleFile.Name;
+                        if (simpleName.EndsWith(".il"))
+                            simpleName = simpleName.Substring(0, simpleName.Length - 3);
+
+                        string filePathTemp = PgoTraceProcess.ComputeFilePathOnDiskForModule(managedModule);
+                        string candidateFilePath;
+
+                        // This path may be normalized
+                        if (File.Exists(filePathTemp) || !tsc._normalizedFilePathToFilePath.TryGetValue(filePathTemp, out candidateFilePath))
+                            candidateFilePath = filePathTemp;
+
+                        if (!duplicateModuleAnalysis.TryGetValue(simpleName, out HashSet<string> candidatePaths))
+                        {
+                            duplicateModuleAnalysis[simpleName] = candidatePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        }
+                        candidatePaths.Add(candidateFilePath);
+                    }
+                }
+
+                bool duplicateError = false;
+                foreach (var assembliesWithDuplicates in duplicateModuleAnalysis)
+                {
+                    if (assembliesWithDuplicates.Value.Count == 1)
+                        continue;
+
+                    ModuleDesc loadedViaReference = null;
+                    foreach (var module in modulesLoadedViaReference)
+                    {
+                        if (string.Equals(module.Assembly.GetName().Name, assembliesWithDuplicates.Key, StringComparison.OrdinalIgnoreCase))
+                        {
+                            loadedViaReference = module;
+                            break;
+                        }
+                    }
+
+                    // AutomaticReferences set to false disables this error, as no more references can actually be loaded past this point and cause a problem.
+                    if (loadedViaReference == null && Get(_command.AutomaticReferences))
+                    {
+                        duplicateError = true;
+                        PrintError($"Multiple assemblies with the same simple name loaded into the process. Specify the preferred module via the -reference parameter.");
+                        foreach (string path in assembliesWithDuplicates.Value)
+                        {
+                            PrintMessage(path);
+                        }
+                    }
+                }
+                if (duplicateError)
+                    return -13;
+
+                TraceRuntimeDescToTypeSystemDesc idParser = new TraceRuntimeDescToTypeSystemDesc(p, tsc, clrInstanceId);
+
+                int mismatchErrors = 0;
+                foreach (var e in p.EventsInProcess.ByEventType<ModuleLoadUnloadTraceData>())
+                {
+                    ModuleDesc loadedModule = idParser.ResolveModuleID(e.ModuleID, false);
+                    if (loadedModule == null)
+                    {
+                        if (!idParser.IsDynamicModuleID(e.ModuleID))
+                            PrintWarning($"Unable to find loaded module {e.ModuleILFileName} to verify match");
+                        continue;
+                    }
+
+                    EcmaModule ecmaModule = loadedModule as EcmaModule;
+                    if (ecmaModule == null)
+                    {
+                        continue;
+                    }
+
+                    bool matched = false;
+                    bool mismatch = false;
+                    bool mismatchHandled = false;
+                    foreach (DebugDirectoryEntry debugEntry in ecmaModule.PEReader.SafeReadDebugDirectory())
+                    {
+                        if (debugEntry.Type == DebugDirectoryEntryType.CodeView)
+                        {
+                            var codeViewData = ecmaModule.PEReader.ReadCodeViewDebugDirectoryData(debugEntry);
+                            if (codeViewData.Path.EndsWith("ni.pdb"))
+                                continue;
+                            if (codeViewData.Guid != e.ManagedPdbSignature)
+                            {
+                                if (modulesLoadedViaReference.Contains(ecmaModule) && duplicateModuleAnalysis[ecmaModule.Assembly.GetName().Name].Count > 1)
+                                {
+                                    // This is the case where a duplicate dll mismatch was avoided by specifying a -reference parameter
+                                    PrintMessage($"Disabling load of assembly data from assembly located at \"{e.ModuleILPath}\" during trace collection as module \"{tsc.PEReaderToFilePath(ecmaModule.PEReader)}\" is preferred, and does not match");
+                                    idParser.RemoveModuleIDFromLoader(e.ModuleID);
+                                    mismatchHandled = true;
+                                }
+                                else
+                                {
+                                    PrintError($"Dll mismatch between assembly located at \"{e.ModuleILPath}\" during trace collection and module \"{tsc.PEReaderToFilePath(ecmaModule.PEReader)}\"");
+                                    mismatchErrors++;
+                                    mismatch = true;
+                                }
+                                continue;
+                            }
+                            else
+                            {
+                                matched = true;
+                            }
+                        }
+                    }
+
+                    if (!matched && !mismatch && !mismatchHandled)
+                    {
+                        PrintMessage($"Unable to validate match between assembly located at \"{e.ModuleILPath}\" during trace collection and module \"{tsc.PEReaderToFilePath(ecmaModule.PEReader)}\"");
+                    }
+
+                    // TODO find some way to match on MVID as only some dlls have managed pdbs, and this won't find issues with embedded pdbs
+                }
+
+                if (mismatchErrors != 0)
+                {
+                    PrintError($"{mismatchErrors} mismatch error(s) found");
+                    return -1;
+                }
+
+                // Now that the modules are validated run Init to prepare for the rest of execution
+                idParser.Init();
+
+                SortedDictionary<long, ProcessedMethodData> methodsToAttemptToPrepare = new SortedDictionary<long, ProcessedMethodData>();
+
+                double excludeEventsBefore = Get(_command.ExcludeEventsBefore);
+                double excludeEventsAfter = Get(_command.ExcludeEventsAfter);
+                Regex excludeEventsBeforeJittingMethod = !string.IsNullOrEmpty(Get(_command.ExcludeEventsBeforeJittingMethod)) ? new Regex(Get(_command.ExcludeEventsBeforeJittingMethod)) : null;
+                Regex excludeEventsAfterJittingMethod = !string.IsNullOrEmpty(Get(_command.ExcludeEventsAfterJittingMethod)) ? new Regex(Get(_command.ExcludeEventsAfterJittingMethod)) : null;
+                Regex includeMethods = !string.IsNullOrEmpty(Get(_command.IncludeMethods)) ? new Regex(Get(_command.IncludeMethods)) : null;
+                Regex excludeMethods = !string.IsNullOrEmpty(Get(_command.ExcludeMethods)) ? new Regex(Get(_command.ExcludeMethods)) : null;
+                // Instrumentation data is flushed when the session stops, so its timestamp does not describe execution.
+                HashSet<MethodDesc> methodsWithTimedLoadEvents = new HashSet<MethodDesc>();
+
+                // Find all the R2RLoad events.
+                if (_command.ProcessR2REvents)
                 {
                     foreach (var e in p.EventsInProcess.ByEventType<R2RGetEntryPointTraceData>())
                     {
@@ -1044,19 +1483,22 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                         string retArg = e.MethodSignature.Substring(0, parenIndex);
                         string paramsArgs = e.MethodSignature.Substring(parenIndex);
                         string methodNameFromEventDirectly = retArg + e.MethodNamespace + "." + e.MethodName + paramsArgs;
-                        if (e.ClrInstanceID != clrInstanceId.Value)
+
+                        if (e.ClrInstanceID != clrInstanceId)
                         {
-                            if (!commandLineOptions.Warnings)
+                            if (!_command.Warnings)
                                 continue;
 
                             PrintWarning($"Skipped R2REntryPoint {methodNameFromEventDirectly} due to ClrInstanceID of {e.ClrInstanceID}");
                             continue;
                         }
+
                         MethodDesc method = null;
                         string extraWarningText = null;
+                        bool failedDueToNonloadableModule = false;
                         try
                         {
-                            method = idParser.ResolveMethodID(e.MethodID, commandLineOptions.VerboseWarnings);
+                            method = idParser.ResolveMethodID(e.MethodID, out failedDueToNonloadableModule, _command.VerboseWarnings);
                         }
                         catch (Exception exception)
                         {
@@ -1065,7 +1507,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo
 
                         if (method == null)
                         {
-                            if ((e.MethodNamespace == "dynamicClass") || !commandLineOptions.Warnings)
+                            if ((e.MethodNamespace == "dynamicClass") || failedDueToNonloadableModule || !_command.Warnings)
                                 continue;
 
                             PrintWarning($"Unable to parse {methodNameFromEventDirectly} when looking up R2R methods");
@@ -1074,13 +1516,86 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                             continue;
                         }
 
-                        if ((e.TimeStampRelativeMSec >= commandLineOptions.ExcludeEventsBefore) && (e.TimeStampRelativeMSec <= commandLineOptions.ExcludeEventsAfter))
+                        methodsWithTimedLoadEvents.Add(method);
+                        if (e.TimeStampRelativeMSec < excludeEventsBefore)
+                        {
+                            continue;
+                        }
+
+                        if (e.TimeStampRelativeMSec > excludeEventsAfter)
+                        {
+                            break;
+                        }
+
+                        string perfviewMethodName = e.MethodNamespace + "." + e.MethodName + paramsArgs;
+                        if (PassesMethodFilter(includeMethods, excludeMethods, perfviewMethodName))
+                        {
                             methodsToAttemptToPrepare.Add((int)e.EventIndex, new ProcessedMethodData(e.TimeStampRelativeMSec, method, "R2RLoad"));
+                        }
+                    }
+                }
+
+                // In case requesting events before/after jitting a method, discover the
+                // corresponding excludeEventsBefore/excludeEventsAfter in event stream based
+                // on filter criterias.
+                if (_command.ProcessJitEvents && (excludeEventsBeforeJittingMethod != null || excludeEventsAfterJittingMethod != null))
+                {
+                    double firstMatchEventsBeforeJittingMethod = double.PositiveInfinity;
+                    double lastMatchEventsAfterJittingMethod = double.NegativeInfinity;
+                    foreach (var e in p.EventsInProcess.ByEventType<MethodJittingStartedTraceData>())
+                    {
+                        if (e.ClrInstanceID != clrInstanceId)
+                        {
+                            continue;
+                        }
+
+                        MethodDesc method = null;
+                        bool failedDueToNonloadableModule = false;
+                        try
+                        {
+                            method = idParser.ResolveMethodID(e.MethodID, out failedDueToNonloadableModule, false);
+                        }
+                        catch { }
+
+                        if (method == null)
+                        {
+                            continue;
+                        }
+
+                        int parenIndex = e.MethodSignature.IndexOf('(');
+                        string paramsArgs = e.MethodSignature.Substring(parenIndex);
+                        string perfviewMethodName = e.MethodNamespace + "." + e.MethodName + paramsArgs;
+
+                        if (e.TimeStampRelativeMSec > excludeEventsBefore && e.TimeStampRelativeMSec < firstMatchEventsBeforeJittingMethod && excludeEventsBeforeJittingMethod != null && excludeEventsBeforeJittingMethod.IsMatch(perfviewMethodName))
+                        {
+                            firstMatchEventsBeforeJittingMethod = e.TimeStampRelativeMSec;
+                        }
+
+                        if (e.TimeStampRelativeMSec < excludeEventsAfter && e.TimeStampRelativeMSec > lastMatchEventsAfterJittingMethod && excludeEventsAfterJittingMethod != null && excludeEventsAfterJittingMethod.IsMatch(perfviewMethodName))
+                        {
+                            lastMatchEventsAfterJittingMethod = e.TimeStampRelativeMSec;
+                        }
+                    }
+
+                    if (firstMatchEventsBeforeJittingMethod < double.PositiveInfinity)
+                    {
+                        excludeEventsBefore = firstMatchEventsBeforeJittingMethod;
+                    }
+
+                    if (lastMatchEventsAfterJittingMethod > double.NegativeInfinity)
+                    {
+                        excludeEventsAfter = lastMatchEventsAfterJittingMethod;
+                    }
+
+                    if (excludeEventsBefore > excludeEventsAfter)
+                    {
+                        PrintError($"Exclude events before timestamp: \"{excludeEventsBefore}\" can't be later than exclude events after timestamp: \"{excludeEventsAfter}\"");
+                        return -1;
                     }
                 }
 
                 // Find all the jitStart events.
-                if (commandLineOptions.ProcessJitEvents)
+                if (_command.ProcessJitEvents)
                 {
                     foreach (var e in p.EventsInProcess.ByEventType<MethodJittingStartedTraceData>())
                     {
@@ -1088,9 +1603,10 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                         string retArg = e.MethodSignature.Substring(0, parenIndex);
                         string paramsArgs = e.MethodSignature.Substring(parenIndex);
                         string methodNameFromEventDirectly = retArg + e.MethodNamespace + "." + e.MethodName + paramsArgs;
-                        if (e.ClrInstanceID != clrInstanceId.Value)
+
+                        if (e.ClrInstanceID != clrInstanceId)
                         {
-                            if (!commandLineOptions.Warnings)
+                            if (!_command.Warnings)
                                 continue;
 
                             PrintWarning($"Skipped {methodNameFromEventDirectly} due to ClrInstanceID of {e.ClrInstanceID}");
@@ -1099,9 +1615,10 @@ namespace Microsoft.Diagnostics.Tools.Pgo
 
                         MethodDesc method = null;
                         string extraWarningText = null;
+                        bool failedDueToNonloadableModule = false;
                         try
                         {
-                            method = idParser.ResolveMethodID(e.MethodID, commandLineOptions.VerboseWarnings);
+                            method = idParser.ResolveMethodID(e.MethodID, out failedDueToNonloadableModule, _command.VerboseWarnings);
                         }
                         catch (Exception exception)
                         {
@@ -1110,7 +1627,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo
 
                         if (method == null)
                         {
-                            if ((e.MethodNamespace == "dynamicClass") || !commandLineOptions.Warnings)
+                            if ((e.MethodNamespace == "dynamicClass") || failedDueToNonloadableModule || !_command.Warnings)
                                 continue;
 
                             PrintWarning($"Unable to parse {methodNameFromEventDirectly}");
@@ -1119,8 +1636,22 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                             continue;
                         }
 
-                        if ((e.TimeStampRelativeMSec >= commandLineOptions.ExcludeEventsBefore) && (e.TimeStampRelativeMSec <= commandLineOptions.ExcludeEventsAfter))
+                        methodsWithTimedLoadEvents.Add(method);
+                        if (e.TimeStampRelativeMSec < excludeEventsBefore)
+                        {
+                            continue;
+                        }
+
+                        if (e.TimeStampRelativeMSec > excludeEventsAfter)
+                        {
+                            break;
+                        }
+
+                        string perfviewMethodName = e.MethodNamespace + "." + e.MethodName + paramsArgs;
+                        if (PassesMethodFilter(includeMethods, excludeMethods, perfviewMethodName))
+                        {
                             methodsToAttemptToPrepare.Add((int)e.EventIndex, new ProcessedMethodData(e.TimeStampRelativeMSec, method, "JitStart"));
+                        }
                     }
                 }
 
@@ -1133,7 +1664,9 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                             p,
                             tsc,
                             idParser,
-                            clrInstanceId.Value);
+                            clrInstanceId,
+                            Get(_command.PreciseDebugInfoFile),
+                            s_logger);
                     }
 
                     return methodMemMap;
@@ -1141,7 +1674,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo
 
                 Dictionary<MethodDesc, Dictionary<MethodDesc, int>> callGraph = null;
                 Dictionary<MethodDesc, int> exclusiveSamples = null;
-                if (commandLineOptions.GenerateCallGraph)
+                if (_command.GenerateCallGraph)
                 {
                     HashSet<MethodDesc> methodsListedToPrepare = new HashSet<MethodDesc>();
                     foreach (var entry in methodsToAttemptToPrepare)
@@ -1155,6 +1688,9 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                     MethodMemoryMap mmap = GetMethodMemMap();
                     foreach (var e in p.EventsInProcess.ByEventType<SampledProfileTraceData>())
                     {
+                        if ((e.TimeStampRelativeMSec < excludeEventsBefore) && (e.TimeStampRelativeMSec > excludeEventsAfter))
+                            continue;
+
                         var callstack = e.CallStack();
                         if (callstack == null)
                             continue;
@@ -1191,7 +1727,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                             if (!methodsListedToPrepare.Contains(nextMethod))
                             {
                                 methodsListedToPrepare.Add(nextMethod);
-                                methodsToAttemptToPrepare.Add((int)e.EventIndex, new ProcessedMethodData(e.TimeStampRelativeMSec, nextMethod, "SampleMethodCaller"));
+                                methodsToAttemptToPrepare.Add(0x100000000 + (int)e.EventIndex, new ProcessedMethodData(e.TimeStampRelativeMSec, nextMethod, "SampleMethodCaller"));
                             }
 
                             if (!callGraph.TryGetValue(nextMethod, out var innerDictionary))
@@ -1215,17 +1751,22 @@ namespace Microsoft.Diagnostics.Tools.Pgo
 
                 foreach (var e in p.EventsInProcess.ByEventType<JitInstrumentationDataVerboseTraceData>())
                 {
-                    AddToInstrumentationData(e.ClrInstanceID, e.MethodID, e.MethodFlags, e.Data);
+                    int parametersStart = e.MethodSignature.IndexOf('(');
+                    string parameters = parametersStart >= 0 ? e.MethodSignature.Substring(parametersStart) : e.MethodSignature;
+                    AddToInstrumentationData(e.ClrInstanceID, e.MethodID, e.MethodFlags, e.Data,
+                        (int)e.EventIndex, e.TimeStampRelativeMSec, e.MethodNamespace + "." + e.MethodName + parameters);
                 }
                 foreach (var e in p.EventsInProcess.ByEventType<JitInstrumentationDataTraceData>())
                 {
-                    AddToInstrumentationData(e.ClrInstanceID, e.MethodID, e.MethodFlags, e.Data);
+                    AddToInstrumentationData(e.ClrInstanceID, e.MethodID, e.MethodFlags, e.Data,
+                        (int)e.EventIndex, e.TimeStampRelativeMSec, null);
                 }
 
                 // Local function used with the above two loops as the behavior is supposed to be identical
-                void AddToInstrumentationData(int eventClrInstanceId, long methodID, int methodFlags, byte[] data)
+                void AddToInstrumentationData(int eventClrInstanceId, long methodID, int methodFlags, byte[] data,
+                    long eventIndex, double timestamp, string methodName)
                 {
-                    if (eventClrInstanceId != clrInstanceId.Value)
+                    if (eventClrInstanceId != clrInstanceId)
                     {
                         return;
                     }
@@ -1233,7 +1774,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                     MethodDesc method = null;
                     try
                     {
-                        method = idParser.ResolveMethodID(methodID, commandLineOptions.VerboseWarnings);
+                        method = idParser.ResolveMethodID(methodID, out _, _command.VerboseWarnings);
                     }
                     catch (Exception)
                     {
@@ -1248,96 +1789,78 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                         }
                         const int FinalChunkFlag = unchecked((int)0x80000000);
                         int chunkIndex = methodFlags & ~FinalChunkFlag;
-                        if ((chunkIndex != (perMethodChunks.LastChunk + 1)) || perMethodChunks.Done)
+                        if (chunkIndex != (perMethodChunks.LastChunk + 1))
                         {
                             instrumentationDataByMethod.Remove(method);
                             return;
                         }
-                        perMethodChunks.LastChunk = perMethodChunks.InstrumentationData.Count;
+                        perMethodChunks.LastChunk = chunkIndex;
                         perMethodChunks.InstrumentationData.Add(data);
                         if ((methodFlags & FinalChunkFlag) == FinalChunkFlag)
-                            perMethodChunks.Done = true;
+                        {
+                            perMethodChunks.CompletedData.Add(perMethodChunks.InstrumentationData.SelectMany(chunk => chunk).ToArray());
+                            perMethodChunks.InstrumentationData.Clear();
+                            perMethodChunks.LastChunk = -1;
+                            // Load/JIT events already applied the time window; the flush time is a fallback only.
+                            if (perMethodChunks.PresenceEventIndex < 0 &&
+                                !methodsWithTimedLoadEvents.Contains(method) &&
+                                timestamp >= excludeEventsBefore && timestamp <= excludeEventsAfter &&
+                                PassesMethodFilter(includeMethods, excludeMethods, methodName ?? method.ToString()))
+                            {
+                                perMethodChunks.PresenceEventIndex = eventIndex;
+                                perMethodChunks.PresenceTimestamp = timestamp;
+                            }
+                        }
                     }
                 }
 
-                Dictionary<MethodDesc, SampleProfile> sampleProfiles = new Dictionary<MethodDesc, SampleProfile>();
-                if (commandLineOptions.Spgo)
+                PgoDataLoader pgoDataLoader = new PgoDataLoader(idParser);
+                Dictionary<MethodDesc, PgoSchemaElem[]> instrumentationData = new Dictionary<MethodDesc, PgoSchemaElem[]>();
+                foreach ((MethodDesc method, MethodChunks chunks) in instrumentationDataByMethod)
                 {
-                    MethodMemoryMap mmap = GetMethodMemMap();
-                    Dictionary<MethodDesc, MethodIL> ils = new Dictionary<MethodDesc, MethodIL>();
-                    Dictionary<MethodDesc, FlowGraph> flowGraphs = new Dictionary<MethodDesc, FlowGraph>();
-
-                    MethodIL GetMethodIL(MethodDesc desc)
+                    List<PgoSchemaElem[]> profiles = chunks.CompletedData.Select(data =>
+                        PgoProcessor.ParsePgoData<TypeSystemEntityOrUnknown, TypeSystemEntityOrUnknown>(pgoDataLoader,
+                            new PgoProcessor.PgoEncodedCompressedIntParser(data, 0), true).ToArray()).ToList();
+                    if (!TryMergeInstrumentationData(profiles, out PgoSchemaElem[] schema))
                     {
-                        if (!ils.TryGetValue(desc, out MethodIL il))
-                        {
-                            il = desc switch
-                            {
-                                EcmaMethod em => EcmaMethodIL.Create(em),
-                                var m => new InstantiatedMethodIL(m, EcmaMethodIL.Create((EcmaMethod)m.GetTypicalMethodDefinition())),
-                            };
-
-                            ils.Add(desc, il);
-                        }
-
-                        return il;
+                        PrintWarning($"Skipping incompatible instrumentation data for {method}.");
                     }
-
-                    FlowGraph GetFlowGraph(MethodDesc desc)
+                    else if (schema is not null)
                     {
-                        if (!flowGraphs.TryGetValue(desc, out FlowGraph fg))
+                        instrumentationData.Add(method, schema);
+                        if (chunks.PresenceEventIndex >= 0 && HasObservedCounts(schema))
                         {
-                            flowGraphs.Add(desc, fg = FlowGraph.Create(GetMethodIL(desc)));
+                            methodsToAttemptToPrepare.TryAdd(chunks.PresenceEventIndex,
+                                new ProcessedMethodData(chunks.PresenceTimestamp, method, "InstrumentationData"));
                         }
-
-                        return fg;
                     }
+                }
+
+                SampleCorrelator correlator = null;
+                if (Get(_command.Spgo))
+                {
+                    correlator = new SampleCorrelator(GetMethodMemMap());
 
                     Guid lbrGuid = Guid.Parse("99134383-5248-43fc-834b-529454e75df3");
                     bool hasLbr = traceLog.Events.Any(e => e.TaskGuid == lbrGuid);
 
                     if (!hasLbr)
                     {
-                        // No LBR data, use standard IP samples. First convert each sample to a tuple of (Method, raw IP, IL offset).
-                        (MethodDesc Method, ulong IP, int Offset) GetTuple(SampledProfileTraceData e)
+                        foreach (SampledProfileTraceData e in p.EventsInProcess.ByEventType<SampledProfileTraceData>())
                         {
-                            MemoryRegionInfo info = mmap.GetInfo(e.InstructionPointer);
-                            if (info == null)
-                                return (null, e.InstructionPointer, -1);
-
-                            int offset = info.NativeToILMap?.Lookup(checked((uint)(e.InstructionPointer - info.StartAddress))) ?? -1;
-                            return (info.Method, e.InstructionPointer, offset);
+                            correlator.AttributeSamplesToIP(e.InstructionPointer, 1);
                         }
 
-                        var samples =
-                            p.EventsInProcess.ByEventType<SampledProfileTraceData>()
-                            .Select(GetTuple)
-                            .Where(t => t.Method != null && t.Offset >= 0)
-                            .ToList();
-
-                        // Now find all samples in each method.
-                        foreach (var g in samples.GroupBy(t => t.Method))
-                        {
-                            // SPGO is quite sensitive with low counts, so check if we should not generate SPGO data for this function.
-                            if (g.Count() < commandLineOptions.SpgoMinSamples)
-                                continue;
-
-                            MethodIL il = GetMethodIL(g.Key);
-                            SampleProfile sp = SampleProfile.Create(il, GetFlowGraph(g.Key), g.Select(t => t.Offset));
-                            sampleProfiles.Add(g.Key, sp);
-                        }
-
-                        PrintOutput($"Profile is based on {samples.Count} samples");
+                        PrintOutput($"Samples outside managed code: {correlator.SamplesOutsideManagedCode}");
+                        PrintOutput($"Samples in managed code that does not have native<->IL mappings: {correlator.SamplesInManagedCodeWithoutAnyMappings}");
+                        PrintOutput($"Samples in managed code with mappings that could not be correlated: {correlator.SamplesInManagedCodeOutsideMappings}");
+                        PrintOutput($"Samples in inlinees that were not present in ETW events: {correlator.SamplesInUnknownInlinees}");
+                        PrintOutput($"Samples in managed code for which we could not get the IL: {correlator.SamplesInManagedCodeWithoutIL}");
+                        PrintOutput($"Samples in managed code that could not be attributed to the method's flow graph: {correlator.SamplesInManagedCodeOutsideFlowGraph}");
+                        PrintOutput($"Samples successfully attributed: {correlator.TotalAttributedSamples}");
                     }
                     else
                     {
-                        // We have LBR data. We use the LBR data to collect straight-line runs that the CPU did in this process inside managed methods.
-                        // That is, if we first see a branch from A -> B followed by a branch from C -> D, then we can conclude that the CPU executed
-                        // code from B -> C. We call this a 'run' and collect each run and its multiplicity.
-                        // Later, we will find all IL offsets on this path and assign samples to the distinct basic blocks corresponding to those IL offsets.
-                        Dictionary<(ulong startRun, ulong endRun), long> runs = new Dictionary<(ulong startRun, ulong endRun), long>();
-                        List<(ulong start, ulong end)> lbrRuns = new List<(ulong start, ulong end)>();
-                        LbrEntry64[] lbr64Arr = null;
                         long numLbrRecords = 0;
                         foreach (var e in traceLog.Events)
                         {
@@ -1352,7 +1875,6 @@ namespace Microsoft.Diagnostics.Tools.Pgo
 
                             unsafe
                             {
-                                Span<LbrEntry64> lbr;
                                 if (traceLog.PointerSize == 4)
                                 {
                                     // For 32-bit machines we convert the data into a 64-bit format first.
@@ -1360,19 +1882,8 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                                     if (data->ProcessId != p.ProcessID)
                                         continue;
 
-                                    Span<LbrEntry32> lbr32 = data->Entries(e.EventDataLength);
-                                    if (lbr64Arr == null || lbr64Arr.Length < lbr32.Length)
-                                        lbr64Arr = new LbrEntry64[lbr32.Length];
-
-                                    for (int i = 0; i < lbr32.Length; i++)
-                                    {
-                                        ref LbrEntry64 entry = ref lbr64Arr[i];
-                                        entry.FromAddress = lbr32[i].FromAddress;
-                                        entry.ToAddress = lbr32[i].ToAddress;
-                                        entry.Reserved = lbr32[i].Reserved;
-                                    }
-
-                                    lbr = lbr64Arr[0..lbr32.Length];
+                                    Span<LbrEntry32> lbr32 = LbrTraceEventData32.Entries(ref *data, e.EventDataLength);
+                                    correlator.AttributeSampleToLbrRuns(lbr32);
                                 }
                                 else
                                 {
@@ -1385,110 +1896,19 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                                     if (data->ProcessId != p.ProcessID)
                                         continue;
 
-                                    lbr = data->Entries(e.EventDataLength);
-                                }
-
-                                // Store runs. LBR is chronological with most recent branches first.
-                                // To avoid double-counting blocks containing calls when the LBR buffer contains
-                                // both the call and the return from the call, we have to do some fancy things
-                                // when seeing cross-function branches, so we use a temporary list of runs
-                                // that we assign into the global dictionary.
-                                lbrRuns.Clear();
-                                for (int i = lbr.Length - 2; i >= 0; i--)
-                                {
-                                    ulong prevFrom = lbr[i + 1].FromAddress;
-                                    ulong prevTo = lbr[i + 1].ToAddress;
-                                    ulong curFrom = lbr[i].FromAddress;
-                                    MemoryRegionInfo prevFromMeth = methodMemMap.GetInfo(prevFrom);
-                                    MemoryRegionInfo prevToMeth = methodMemMap.GetInfo(prevTo);
-                                    MemoryRegionInfo curFromMeth = methodMemMap.GetInfo(curFrom);
-                                    // If this run is not in the same function then ignore it.
-                                    if (prevToMeth == null || prevToMeth != curFromMeth)
-                                        continue;
-
-                                    // Otherwise, if this run follows right after jumping back into the function, we might need to extend
-                                    // a previous run instead. This happens if we previously did a call out of this function and now returned back.
-                                    // TODO: Handle recursion here. The same function could return to itself and we wouldn't realize it from this check.
-                                    if (prevFromMeth != prevToMeth)
-                                    {
-                                        bool extendedPrevRun = false;
-                                        // Try to find a previous run. Iterate in reverse to simulate stack behavior of calls.
-                                        FlowGraph toFG = null;
-                                        for (int j = lbrRuns.Count - 1; j >= 0; j--)
-                                        {
-                                            MemoryRegionInfo endRunMeth = methodMemMap.GetInfo(lbrRuns[j].end);
-                                            if (endRunMeth != prevToMeth)
-                                                continue;
-
-                                            // Same function at least, check for same basic block
-                                            toFG ??= GetFlowGraph(endRunMeth.Method);
-                                            BasicBlock endRunBB = toFG.Lookup(endRunMeth.NativeToILMap.Lookup((uint)(lbrRuns[j].end - endRunMeth.StartAddress)));
-                                            BasicBlock toBB = toFG.Lookup(endRunMeth.NativeToILMap.Lookup((uint)(prevTo - endRunMeth.StartAddress)));
-                                            if (endRunBB == toBB && prevTo > lbrRuns[j].end)
-                                            {
-                                                // Same BB and the jump is to after where the previous run ends. Take that as a return to after that call and extend the previous run.
-                                                lbrRuns[j] = (lbrRuns[j].start, curFrom);
-                                                extendedPrevRun = true;
-                                                break;
-                                            }
-                                        }
-
-                                        if (extendedPrevRun)
-                                            continue;
-                                    }
-
-                                    lbrRuns.Add((prevTo, curFrom));
-                                }
-
-                                // Now insert runs.
-                                foreach (var pair in lbrRuns)
-                                {
-                                    if (runs.TryGetValue(pair, out long count))
-                                        runs[pair] = count + 1;
-                                    else
-                                        runs.Add(pair, 1);
+                                    Span<LbrEntry64> lbr64 = LbrTraceEventData64.Entries(ref *data, e.EventDataLength);
+                                    correlator.AttributeSampleToLbrRuns(lbr64);
                                 }
                             }
                         }
 
-                        // Group runs by memory region info, which corresponds to each .NET method.
-                        var groupedRuns =
-                            runs
-                            .Select(r => (start: r.Key.startRun, end: r.Key.endRun, count: r.Value, info: methodMemMap.GetInfo(r.Key.startRun)))
-                            .GroupBy(t => t.info);
-
-                        foreach (var g in groupedRuns)
-                        {
-                            if (g.Key == null || g.Key.NativeToILMap == null)
-                                continue;
-
-                            // Collect relative IPs of samples. Note that we cannot translate the end-points of runs from IPs to IL offsets
-                            // as we cannot assume that a straight-line execution between two IPs corresponds to a straight-line execution between
-                            // two IL offsets. SampleProfile.CreateFromLbr will be responsible for assigning samples based on the flow graph relative IPs,
-                            // the IP<->IL mapping and the flow graph.
-                            List<(uint start, uint end, long count)> samples =
-                                g
-                                .Where(t => t.end >= t.start && t.end < g.Key.EndAddress)
-                                .Select(t => ((uint)(t.start - g.Key.StartAddress), (uint)(t.end - g.Key.StartAddress), t.count))
-                                .ToList();
-
-                            if (samples.Sum(t => t.count) < commandLineOptions.SpgoMinSamples)
-                                continue;
-
-                            SampleProfile ep = SampleProfile.CreateFromLbr(
-                                GetMethodIL(g.Key.Method),
-                                GetFlowGraph(g.Key.Method),
-                                g.Key.NativeToILMap,
-                                samples);
-
-                            sampleProfiles.Add(g.Key.Method, ep);
-                        }
-
                         PrintOutput($"Profile is based on {numLbrRecords} LBR records");
                     }
+
+                    correlator.SmoothAllProfiles(_command.Warnings ? PrintWarning : null);
                 }
 
-                if (commandLineOptions.DisplayProcessedEvents)
+                if (_command.DisplayProcessedEvents)
                 {
                     foreach (var entry in methodsToAttemptToPrepare)
                     {
@@ -1498,106 +1918,134 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                     }
                 }
 
-                PrintMessage($"Done processing input file");
-
-                if (commandLineOptions.OutputFileName == null)
-                {
-                    return 0;
-                }
+                PrintMessage("Done processing input file");
 
                 // Deduplicate entries
                 HashSet<MethodDesc> methodsInListAlready = new HashSet<MethodDesc>();
                 List<ProcessedMethodData> methodsUsedInProcess = new List<ProcessedMethodData>();
-
-                PgoDataLoader pgoDataLoader = new PgoDataLoader(idParser);
 
                 foreach (var entry in methodsToAttemptToPrepare)
                 {
                     if (methodsInListAlready.Add(entry.Value.Method))
                     {
                         var methodData = entry.Value;
-                        if (commandLineOptions.GenerateCallGraph)
+                        if (_command.GenerateCallGraph)
                         {
                             exclusiveSamples.TryGetValue(methodData.Method, out methodData.ExclusiveWeight);
                             callGraph.TryGetValue(methodData.Method, out methodData.WeightedCallData);
                         }
-                        if (instrumentationDataByMethod.TryGetValue(methodData.Method, out MethodChunks chunks))
+                        if (instrumentationData.TryGetValue(methodData.Method, out PgoSchemaElem[] schemaElems))
                         {
-                            int size = 0;
-                            foreach (byte[] arr in chunks.InstrumentationData)
-                            {
-                                size += arr.Length;
-                            }
-
-                            byte[] instrumentationData = new byte[size];
-                            int offset = 0;
-
-                            foreach (byte[] arr in chunks.InstrumentationData)
-                            {
-                                arr.CopyTo(instrumentationData, offset);
-                                offset += arr.Length;
-                            }
-
-                            var intDecompressor = new PgoProcessor.PgoEncodedCompressedIntParser(instrumentationData, 0);
-                            methodData.InstrumentationData = PgoProcessor.ParsePgoData<TypeSystemEntityOrUnknown>(pgoDataLoader, intDecompressor, true).ToArray();
+                            methodData.InstrumentationData = schemaElems;
                         }
-                        else if (sampleProfiles.TryGetValue(methodData.Method, out SampleProfile sp))
+                        else
                         {
-                            IEnumerable<PgoSchemaElem> schema = Enumerable.Empty<PgoSchemaElem>();
-
-                            if (commandLineOptions.SpgoIncludeBlockCounts)
+                            SampleProfile sp = correlator?.GetProfile(methodData.Method);
+                            if (sp != null && sp.AttributedSamples >= Get(_command.SpgoMinSamples))
                             {
-                                schema = schema.Concat(
+                                IEnumerable<PgoSchemaElem> schema =
                                     sp.SmoothedSamples
-                                    .Select(kvp =>
+                                    .Select(
+                                        kvp =>
                                         new PgoSchemaElem
                                         {
                                             InstrumentationKind = kvp.Value > uint.MaxValue ? PgoInstrumentationKind.BasicBlockLongCount : PgoInstrumentationKind.BasicBlockIntCount,
                                             ILOffset = kvp.Key.Start,
                                             Count = 1,
                                             DataLong = kvp.Value,
-                                        }));
-                            }
+                                        });
 
-                            if (commandLineOptions.SpgoIncludeEdgeCounts)
-                            {
-                                schema = schema.Concat(
-                                    sp.SmoothedEdgeSamples
-                                    .Select(kvp =>
-                                        new PgoSchemaElem
-                                        {
-                                            InstrumentationKind = kvp.Value > uint.MaxValue ? PgoInstrumentationKind.EdgeLongCount : PgoInstrumentationKind.EdgeIntCount,
-                                            ILOffset = kvp.Key.Item1.Start,
-                                            Other = kvp.Key.Item2.Start,
-                                            Count = 1,
-                                            DataLong = kvp.Value
-                                        }));
-                            }
+                                bool includeFullGraphs = Get(_command.IncludeFullGraphs);
+                                if (includeFullGraphs)
+                                {
+                                    schema = schema.Concat(
+                                        sp.SmoothedEdgeSamples
+                                        .Select(kvp =>
+                                            new PgoSchemaElem
+                                            {
+                                                InstrumentationKind = kvp.Value > uint.MaxValue ? PgoInstrumentationKind.EdgeLongCount : PgoInstrumentationKind.EdgeIntCount,
+                                                ILOffset = kvp.Key.Item1.Start,
+                                                Other = kvp.Key.Item2.Start,
+                                                Count = 1,
+                                                DataLong = kvp.Value
+                                            }));
+                                }
 
-                            methodData.InstrumentationData = schema.ToArray();
+                                methodData.InstrumentationData = schema.ToArray();
+
+#if DEBUG
+                                if (includeFullGraphs)
+                                {
+                                    var writtenBlocks =
+                                        new HashSet<int>(
+                                            methodData.InstrumentationData
+                                            .Where(elem => elem.InstrumentationKind == PgoInstrumentationKind.BasicBlockIntCount || elem.InstrumentationKind == PgoInstrumentationKind.BasicBlockLongCount)
+                                            .Select(elem => elem.ILOffset));
+
+                                    var writtenEdges =
+                                        new HashSet<(int, int)>(
+                                            methodData.InstrumentationData
+                                            .Where(elem => elem.InstrumentationKind == PgoInstrumentationKind.EdgeIntCount || elem.InstrumentationKind == PgoInstrumentationKind.EdgeLongCount)
+                                            .Select(elem => (elem.ILOffset, elem.Other)));
+
+                                    Debug.Assert(writtenBlocks.SetEquals(sp.FlowGraph.BasicBlocks.Select(bb => bb.Start)));
+                                    Debug.Assert(writtenEdges.SetEquals(sp.FlowGraph.BasicBlocks.SelectMany(bb => bb.Targets.Select(bbTar => (bb.Start, bbTar.Start)))));
+                                }
+#endif
+                            }
                         }
 
                         methodsUsedInProcess.Add(methodData);
                     }
                 }
 
-                if (commandLineOptions.FileType.Value == PgoFileType.jittrace)
-                    GenerateJittraceFile(commandLineOptions.OutputFileName, methodsUsedInProcess, commandLineOptions.JitTraceOptions);
-                else if (commandLineOptions.FileType.Value == PgoFileType.mibc)
+                FileInfo outputFileInfo = new(outputPath);
+                if (_command.FileType.Value == PgoFileType.jittrace)
+                    GenerateJittraceFile(outputFileInfo, methodsUsedInProcess, _command.JitTraceOptions);
+                else if (_command.FileType.Value == PgoFileType.mibc)
                 {
+                    var config = new MibcConfig();
+
+                    // Look for OS and Arch, e.g. "Windows" and "x64"
+                    TraceEvent processInfo = p.EventsInProcess.Filter(t => t.EventName == "ProcessInfo").FirstOrDefault();
+                    config.Os = processInfo?.PayloadByName("OSInformation")?.ToString();
+                    config.Arch = processInfo?.PayloadByName("ArchInformation")?.ToString();
+
+                    // Look for Sku, e.g. "CoreClr"
+                    TraceEvent runtimeStart = p.EventsInProcess.Filter(t => t.EventName == "Runtime/Start").FirstOrDefault();
+                    config.Runtime = runtimeStart?.PayloadByName("Sku")?.ToString();
+
                     ILCompiler.MethodProfileData[] methodProfileData = new ILCompiler.MethodProfileData[methodsUsedInProcess.Count];
                     for (int i = 0; i < methodProfileData.Length; i++)
                     {
                         ProcessedMethodData processedData = methodsUsedInProcess[i];
                         methodProfileData[i] = new ILCompiler.MethodProfileData(processedData.Method, ILCompiler.MethodProfilingDataFlags.ReadMethodCode, processedData.ExclusiveWeight, processedData.WeightedCallData, 0xFFFFFFFF, processedData.InstrumentationData);
                     }
-                    return MibcEmitter.GenerateMibcFile(tsc, commandLineOptions.OutputFileName, methodProfileData, commandLineOptions.ValidateOutputFile, commandLineOptions.Uncompressed);
+                    return MibcEmitter.GenerateMibcFile(config, tsc, outputFileInfo, methodProfileData, _command.ValidateOutputFile, !Get(_command.Compressed));
                 }
             }
             return 0;
         }
 
-        static void GenerateJittraceFile(FileInfo outputFileName, IEnumerable<ProcessedMethodData> methodsToAttemptToPrepare, jittraceoptions jittraceOptions)
+        private static bool PassesMethodFilter(Regex includeMethods, Regex excludeMethods, string methodName)
+        {
+            if (includeMethods != null || excludeMethods != null)
+            {
+                if (includeMethods != null && !includeMethods.IsMatch(methodName))
+                {
+                    return false;
+                }
+
+                if (excludeMethods != null && excludeMethods.IsMatch(methodName))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static void GenerateJittraceFile(FileInfo outputFileName, IEnumerable<ProcessedMethodData> methodsToAttemptToPrepare, JitTraceOptions jittraceOptions)
         {
             PrintMessage($"JitTrace options {jittraceOptions}");
 
@@ -1618,13 +2066,13 @@ namespace Microsoft.Diagnostics.Tools.Pgo
 
                 methodPrepareInstruction.Clear();
                 instantiationBuilder.Clear();
-                // Format is FriendlyNameOfMethod~typeIndex~ArgCount~GenericParameterCount:genericParamsSeperatedByColons~MethodName
+                // Format is FriendlyNameOfMethod~typeIndex~ArgCount~GenericParameterCount:genericParamsSeparatedByColons~MethodName
                 // This format is not sufficient to exactly describe methods, so the runtime component may compile similar methods
                 // In the various strings \ is escaped to \\ and in the outer ~ csv the ~ character is escaped to \s. In the inner csv : is escaped to \s
                 try
                 {
                     string timeStampAddon = "";
-                    if (jittraceOptions.HasFlag(jittraceoptions.showtimestamp))
+                    if (jittraceOptions.HasFlag(JitTraceOptions.showtimestamp))
                         timeStampAddon = time.ToString("F4") + "-";
 
                     methodPrepareInstruction.Append(CsvEscape(timeStampAddon + method.ToString(), outerCsvEscapeChar));
@@ -1643,7 +2091,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo
 
                     methodPrepareInstruction.Append(CsvEscape(instantiationBuilder.ToString(), outerCsvEscapeChar));
                     methodPrepareInstruction.Append(outerCsvEscapeChar);
-                    methodPrepareInstruction.Append(CsvEscape(method.Name, outerCsvEscapeChar));
+                    methodPrepareInstruction.Append(CsvEscape(method.GetName(), outerCsvEscapeChar));
                 }
                 catch (Exception ex)
                 {
@@ -1659,7 +2107,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo
                 }
             }
 
-            if (jittraceOptions.HasFlag(jittraceoptions.sorted))
+            if (jittraceOptions.HasFlag(JitTraceOptions.sorted))
             {
                 methodsToPrepare.Sort();
             }
@@ -1675,13 +2123,13 @@ namespace Microsoft.Diagnostics.Tools.Pgo
             PrintMessage($"Generated {outputFileName.FullName}");
         }
 
-        static string CsvEscape(string input, string separator)
+        private static string CsvEscape(string input, string separator)
         {
             Debug.Assert(separator.Length == 1);
             return input.Replace("\\", "\\\\").Replace(separator, "\\s");
         }
 
-        static string GetStringForType(TypeDesc type, Dictionary<TypeDesc, string> typeStringCache)
+        private static string GetStringForType(TypeDesc type, Dictionary<TypeDesc, string> typeStringCache)
         {
             string str;
             if (typeStringCache.TryGetValue(type, out str))

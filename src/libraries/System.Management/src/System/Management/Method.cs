@@ -131,7 +131,11 @@ namespace System.Management
             }
             else if ((status & 0x80000000) != 0)
             {
-                Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                }
             }
         }
 
@@ -144,7 +148,7 @@ namespace System.Management
         /// </value>
         public string Name
         {
-            get { return methodName != null ? methodName : ""; }
+            get { return methodName ?? ""; }
         }
 
         /// <summary>
@@ -222,7 +226,13 @@ namespace System.Management
                     else if ((status & 0xfffff000) == 0x80041000)
                         ManagementException.ThrowWithExtendedInfo((ManagementStatus)status);
                     else
-                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    {
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                        }
+                    }
                 }
 
                 return className;
@@ -240,15 +250,7 @@ namespace System.Management
         ///    qualifiers for this method.
         /// </value>
         /// <seealso cref='System.Management.QualifierData'/>
-        public QualifierDataCollection Qualifiers
-        {
-            get
-            {
-                if (qualifiers == null)
-                    qualifiers = new QualifierDataCollection(parent, methodName, QualifierType.MethodQualifier);
-                return qualifiers;
-            }
-        }
+        public QualifierDataCollection Qualifiers => qualifiers ??= new QualifierDataCollection(parent, methodName, QualifierType.MethodQualifier);
 
     }//MethodData
 }

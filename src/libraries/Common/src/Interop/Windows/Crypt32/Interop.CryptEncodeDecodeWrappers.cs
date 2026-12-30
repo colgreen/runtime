@@ -16,7 +16,7 @@ internal static partial class Interop
     //
     internal static partial class Crypt32
     {
-        internal static unsafe SafeHandle CryptDecodeObjectToMemory(CryptDecodeObjectStructType lpszStructType, byte[] pbEncoded)
+        internal static SafeHandle CryptDecodeObjectToMemory(CryptDecodeObjectStructType lpszStructType, byte[] pbEncoded)
         {
             fixed (byte* pbEncodedPointer = pbEncoded)
             {
@@ -24,16 +24,30 @@ internal static partial class Interop
             }
         }
 
-        internal static unsafe SafeHandle CryptDecodeObjectToMemory(CryptDecodeObjectStructType lpszStructType, IntPtr pbEncoded, int cbEncoded)
+        internal static SafeHandle CryptDecodeObjectToMemory(CryptDecodeObjectStructType lpszStructType, IntPtr pbEncoded, int cbEncoded)
         {
             int cbRequired = 0;
 
-            if (!CryptDecodeObject(MsgEncodingType.All, (IntPtr)lpszStructType, pbEncoded, cbEncoded, 0, null, ref cbRequired))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            // SAFETY: To be audited
+            unsafe
+            {
+                if (!CryptDecodeObject(MsgEncodingType.All, (IntPtr)lpszStructType, pbEncoded, cbEncoded, 0, null, ref cbRequired))
+                {
+                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
+                }
+            }
 
             SafeHandle sh = SafeHeapAllocHandle.Alloc(cbRequired);
-            if (!CryptDecodeObject(MsgEncodingType.All, (IntPtr)lpszStructType, pbEncoded, cbEncoded, 0, (void*)sh.DangerousGetHandle(), ref cbRequired))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            // SAFETY: To be audited
+            unsafe
+            {
+                if (!CryptDecodeObject(MsgEncodingType.All, (IntPtr)lpszStructType, pbEncoded, cbEncoded, 0, (void*)sh.DangerousGetHandle(), ref cbRequired))
+                {
+                    Exception e = Marshal.GetLastPInvokeError().ToCryptographicException();
+                    sh.Dispose();
+                    throw e;
+                }
+            }
 
             return sh;
         }
@@ -41,12 +55,24 @@ internal static partial class Interop
         internal static unsafe byte[] CryptEncodeObjectToByteArray(CryptDecodeObjectStructType lpszStructType, void* decoded)
         {
             int cb = 0;
-            if (!CryptEncodeObject(MsgEncodingType.All, lpszStructType, decoded, null, ref cb))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            // SAFETY: To be audited
+            unsafe
+            {
+                if (!CryptEncodeObject(MsgEncodingType.All, lpszStructType, decoded, null, ref cb))
+                {
+                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
+                }
+            }
 
             byte[] encoded = new byte[cb];
-            if (!CryptEncodeObject(MsgEncodingType.All, lpszStructType, decoded, encoded, ref cb))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            // SAFETY: To be audited
+            unsafe
+            {
+                if (!CryptEncodeObject(MsgEncodingType.All, lpszStructType, decoded, encoded, ref cb))
+                {
+                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
+                }
+            }
 
             return encoded.Resize(cb);
         }

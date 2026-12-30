@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.Build.NoTargets">
+  <PropertyGroup>
+    <OutputPath>$(RuntimeBinDir)/build/</OutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="*.*" Exclude="$(MSBuildProjectFile)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(RepoRoot)src\wasm\browser\build\BrowserWasmApp.Native.targets;$(RepoRoot)src\wasm\browser\build\EmSdkRepo.Defaults.props"
+             Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

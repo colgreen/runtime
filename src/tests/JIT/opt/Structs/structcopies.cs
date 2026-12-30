@@ -1,7 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-// The program tests different cases that could cause issues with aggresive 
+// The program tests different cases that could cause issues with aggressive
 // struct optimizations with existing retyping or missing field sequences.
 
 using System;
@@ -10,12 +10,117 @@ using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Numerics;
+using Xunit;
 
 
 namespace TestStructFields
 {
-    class Program
+    public class Program
     {
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        [InlineData(3)]
+        [InlineData(4)]
+        [InlineData(5)]
+        [InlineData(6)]
+        public static void WritesToPromotedPadding(int kind)
+        {
+            byte[] expected = new byte[12];
+            expected[0] = 1;
+            BitConverter.GetBytes(2).CopyTo(expected, 4);
+            expected[8] = 3;
+            switch (kind)
+            {
+                case 0:
+                case 5:
+                    expected[1] = 42;
+                    break;
+                case 1:
+                    BitConverter.GetBytes((ushort)0x4242).CopyTo(expected, 3);
+                    break;
+                case 2:
+                    BitConverter.GetBytes(0x4242424242424242UL).CopyTo(expected, 2);
+                    break;
+                case 3:
+                    expected[11] = 42;
+                    break;
+                case 4:
+                    BitConverter.GetBytes(0x42424242U).CopyTo(expected, 8);
+                    break;
+                case 6:
+                    Array.Clear(expected);
+                    expected[1] = 42;
+                    break;
+            }
+
+            WritePromotedPadding(1, 2, 3, kind, expected);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void WritePromotedPadding(byte a, int b, byte c, int kind, byte[] expected)
+        {
+            Padded s = default;
+            s.A = a;
+            s.B = b;
+            s.C = c;
+            switch (kind)
+            {
+                case 0:
+                    Unsafe.Add(ref Unsafe.As<Padded, byte>(ref s), 1) = 42;
+                    break;
+                case 1:
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref Unsafe.As<Padded, byte>(ref s), 3), (ushort)0x4242);
+                    break;
+                case 2:
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref Unsafe.As<Padded, byte>(ref s), 2), 0x4242424242424242UL);
+                    break;
+                case 3:
+                    Unsafe.Add(ref Unsafe.As<Padded, byte>(ref s), 11) = 42;
+                    break;
+                case 4:
+                    Unsafe.Add(ref Unsafe.As<Padded, uint>(ref s), 2) = 0x42424242U;
+                    break;
+                case 5:
+                    s = ReturnPromotedPadding(a, b, c);
+                    break;
+                case 6:
+                    s = default;
+                    Unsafe.Add(ref Unsafe.As<Padded, byte>(ref s), 1) = 42;
+                    break;
+            }
+
+            Assert.Equal(expected[0], s.A);
+            Assert.Equal(BitConverter.ToInt32(expected, 4), s.B);
+            Assert.Equal(expected[8], s.C);
+            Assert.Equal(BitConverter.ToUInt32(expected, 0), Unsafe.As<Padded, uint>(ref s));
+            Assert.Equal(BitConverter.ToUInt32(expected, 4), Unsafe.Add(ref Unsafe.As<Padded, uint>(ref s), 1));
+            Assert.Equal(BitConverter.ToUInt32(expected, 8), Unsafe.Add(ref Unsafe.As<Padded, uint>(ref s), 2));
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static Padded ReturnPromotedPadding(byte a, int b, byte c)
+        {
+            Padded s = default;
+            s.A = a;
+            s.B = b;
+            s.C = c;
+            Unsafe.Add(ref Unsafe.As<Padded, byte>(ref s), 1) = 42;
+            return s;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct Padded
+        {
+            [FieldOffset(0)]
+            public byte A;
+            [FieldOffset(4)]
+            public int B;
+            [FieldOffset(8)]
+            public byte C;
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void blockPromotion<T>(ref T s)
         {
@@ -36,7 +141,7 @@ namespace TestStructFields
 
         struct S4WW
         {
-            public S4W s4;
+            public S4W s4W;
         }
 
         struct S4Copy
@@ -142,18 +247,18 @@ namespace TestStructFields
         {
             S4 s1 = new S4();
             S4WW s2 = new S4WW();
-            s2.s4.s4.i = 1;
+            s2.s4W.s4.i = 1;
             if (s1.i != 0)
             {
                 return 101;
             }
-            s1 = s2.s4.s4;
-            s2.s4.s4.i = 2;
+            s1 = s2.s4W.s4;
+            s2.s4W.s4.i = 2;
             if (s1.i != 1)
             {
                 return 101;
             }
-            if (s2.s4.s4.i != 2)
+            if (s2.s4W.s4.i != 2)
             {
                 return 101;
             }
@@ -166,13 +271,13 @@ namespace TestStructFields
             S4WW s1 = new S4WW();
             S4 s2 = new S4();
             s2.i = 1;
-            if (s1.s4.s4.i != 0)
+            if (s1.s4W.s4.i != 0)
             {
                 return 101;
             }
-            s1.s4.s4 = s2;
+            s1.s4W.s4 = s2;
             s2.i = 2;
-            if (s1.s4.s4.i != 1)
+            if (s1.s4W.s4.i != 1)
             {
                 return 101;
             }
@@ -462,7 +567,7 @@ namespace TestStructFields
 
         struct S8WW
         {
-            public S8W s8;
+            public S8W s8W;
         }
 
         struct S8Copy
@@ -605,8 +710,8 @@ namespace TestStructFields
         {
             S8 s1 = new S8();
             S8WW s2 = new S8WW();
-            s2.s8.s8.i1 = 1;
-            s2.s8.s8.i2 = 2;
+            s2.s8W.s8.i1 = 1;
+            s2.s8W.s8.i2 = 2;
             if (s1.i1 != 0)
             {
                 return 101;
@@ -615,9 +720,9 @@ namespace TestStructFields
             {
                 return 101;
             }
-            s1 = s2.s8.s8;
-            s2.s8.s8.i1 = 3;
-            s2.s8.s8.i2 = 4;
+            s1 = s2.s8W.s8;
+            s2.s8W.s8.i1 = 3;
+            s2.s8W.s8.i2 = 4;
             if (s1.i1 != 1)
             {
                 return 101;
@@ -626,11 +731,11 @@ namespace TestStructFields
             {
                 return 101;
             }
-            if (s2.s8.s8.i1 != 3)
+            if (s2.s8W.s8.i1 != 3)
             {
                 return 101;
             }
-            if (s2.s8.s8.i2 != 4)
+            if (s2.s8W.s8.i2 != 4)
             {
                 return 101;
             }
@@ -644,22 +749,22 @@ namespace TestStructFields
             S8 s2 = new S8();
             s2.i1 = 1;
             s2.i2 = 2;
-            if (s1.s8.s8.i1 != 0)
+            if (s1.s8W.s8.i1 != 0)
             {
                 return 101;
             }
-            if (s1.s8.s8.i2 != 0)
+            if (s1.s8W.s8.i2 != 0)
             {
                 return 101;
             }
-            s1.s8.s8 = s2;
+            s1.s8W.s8 = s2;
             s2.i1 = 3;
             s2.i2 = 4;
-            if (s1.s8.s8.i1 != 1)
+            if (s1.s8W.s8.i1 != 1)
             {
                 return 101;
             }
-            if (s1.s8.s8.i2 != 2)
+            if (s1.s8W.s8.i2 != 2)
             {
                 return 101;
             }
@@ -989,7 +1094,7 @@ namespace TestStructFields
 
         struct S16WW
         {
-            public S16W s16;
+            public S16W s16W;
         }
 
         struct S16Copy
@@ -1215,10 +1320,10 @@ namespace TestStructFields
         {
             S16 s1 = new S16();
             S16WW s2 = new S16WW();
-            s2.s16.s16.i1 = 1;
-            s2.s16.s16.i2 = 2;
-            s2.s16.s16.i3 = 3;
-            s2.s16.s16.i4 = 4;
+            s2.s16W.s16.i1 = 1;
+            s2.s16W.s16.i2 = 2;
+            s2.s16W.s16.i3 = 3;
+            s2.s16W.s16.i4 = 4;
             if (s1.i1 != 0)
             {
                 return 101;
@@ -1235,11 +1340,11 @@ namespace TestStructFields
             {
                 return 101;
             }
-            s1 = s2.s16.s16;
-            s2.s16.s16.i1 = 5;
-            s2.s16.s16.i2 = 6;
-            s2.s16.s16.i3 = 7;
-            s2.s16.s16.i4 = 8;
+            s1 = s2.s16W.s16;
+            s2.s16W.s16.i1 = 5;
+            s2.s16W.s16.i2 = 6;
+            s2.s16W.s16.i3 = 7;
+            s2.s16W.s16.i4 = 8;
 
             if (s1.i1 != 1)
             {
@@ -1258,19 +1363,19 @@ namespace TestStructFields
                 return 101;
             }
 
-            if (s2.s16.s16.i1 != 5)
+            if (s2.s16W.s16.i1 != 5)
             {
                 return 101;
             }
-            if (s2.s16.s16.i2 != 6)
+            if (s2.s16W.s16.i2 != 6)
             {
                 return 101;
             }
-            if (s2.s16.s16.i3 != 7)
+            if (s2.s16W.s16.i3 != 7)
             {
                 return 101;
             }
-            if (s2.s16.s16.i4 != 8)
+            if (s2.s16W.s16.i4 != 8)
             {
                 return 101;
             }
@@ -1286,41 +1391,41 @@ namespace TestStructFields
             s2.i2 = 2;
             s2.i3 = 3;
             s2.i4 = 4;
-            if (s1.s16.s16.i1 != 0)
+            if (s1.s16W.s16.i1 != 0)
             {
                 return 101;
             }
-            if (s1.s16.s16.i2 != 0)
+            if (s1.s16W.s16.i2 != 0)
             {
                 return 101;
             }
-            if (s1.s16.s16.i3 != 0)
+            if (s1.s16W.s16.i3 != 0)
             {
                 return 101;
             }
-            if (s1.s16.s16.i4 != 0)
+            if (s1.s16W.s16.i4 != 0)
             {
                 return 101;
             }
-            s1.s16.s16 = s2;
+            s1.s16W.s16 = s2;
             s2.i1 = 5;
             s2.i2 = 6;
             s2.i3 = 7;
             s2.i4 = 8;
 
-            if (s1.s16.s16.i1 != 1)
+            if (s1.s16W.s16.i1 != 1)
             {
                 return 101;
             }
-            if (s1.s16.s16.i2 != 2)
+            if (s1.s16W.s16.i2 != 2)
             {
                 return 101;
             }
-            if (s1.s16.s16.i3 != 3)
+            if (s1.s16W.s16.i3 != 3)
             {
                 return 101;
             }
-            if (s1.s16.s16.i4 != 4)
+            if (s1.s16W.s16.i4 != 4)
             {
                 return 101;
             }
@@ -1713,7 +1818,8 @@ namespace TestStructFields
             return 100;
         }
 
-        static int Main(string[] args)
+        [Fact]
+        public static int TestEntryPoint()
         {
             return Test();
         }

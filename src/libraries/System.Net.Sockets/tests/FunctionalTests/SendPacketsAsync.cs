@@ -2,30 +2,34 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Buffers;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Test.Common;
+using System.Runtime.CompilerServices;
 using System.Threading;
+
+using Microsoft.DotNet.XUnitExtensions;
 
 using Xunit;
 using Xunit.Abstractions;
 
 namespace System.Net.Sockets.Tests
 {
-    public class SendPacketsAsync
+    [Collection(nameof(DisableParallelization))]
+    [ConditionalClass(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+    public class SendPacketsAsync : IDisposable
     {
         private readonly ITestOutputHelper _log;
 
         private IPAddress _serverAddress = IPAddress.IPv6Loopback;
-        // Accessible directories for UWP app:
-        // C:\Users\<UserName>\AppData\Local\Packages\<ApplicationPackageName>\
-        private string TestFileName = Environment.GetEnvironmentVariable("LocalAppData") + @"\NCLTest.Socket.SendPacketsAsync.testpayload";
-        private static int s_testFileSize = 1024;
 
-        #region Additional test attributes
+        private TempFile _tempFile;
+        private static int s_testFileSize = 1024;
+        private string TestFileName => _tempFile.Path;
 
         public SendPacketsAsync(ITestOutputHelper output)
         {
-            _log = TestLogging.GetInstance();
+            _log = output;
 
             byte[] buffer = new byte[s_testFileSize];
 
@@ -34,22 +38,15 @@ namespace System.Net.Sockets.Tests
                 buffer[i] = (byte)(i % 255);
             }
 
-            try
-            {
-                _log.WriteLine("Creating file {0} with size: {1}", TestFileName, s_testFileSize);
-                using (FileStream fs = new FileStream(TestFileName, FileMode.CreateNew))
-                {
-                    fs.Write(buffer, 0, buffer.Length);
-                }
-            }
-            catch (IOException)
-            {
-                // Test payload file already exists.
-                _log.WriteLine("Payload file exists: {0}", TestFileName);
-            }
+            _tempFile = TempFile.Create(buffer);
+            _log.WriteLine($"Created file {_tempFile.Path} with size: {s_testFileSize}");
         }
 
-        #endregion Additional test attributes
+        public void Dispose()
+        {
+            _tempFile.Dispose();
+        }
+
 
         #region Basic Arguments
 
@@ -227,6 +224,112 @@ namespace System.Net.Sockets.Tests
                         Assert.Equal(SocketError.Success, args.SocketError);
                         Assert.Equal(4, args.BytesTransferred);
                     }
+                }
+            }
+        }
+
+        [Fact]
+        public void BufferListThenSendPackets_BufferListStillReceivesIntoItsBuffers()
+        {
+            Assert.True(Capability.IPv6Support());
+
+            using EventWaitHandle completed = new ManualResetEvent(false);
+
+            int port;
+            using (SocketTestServer.SocketTestServerFactory(SocketImplementationType.Async, _serverAddress, out port))
+            {
+                using (Socket sock = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp))
+                {
+                    sock.Connect(new IPEndPoint(_serverAddress, port));
+                    using (SocketAsyncEventArgs args = new SocketAsyncEventArgs())
+                    {
+                        args.Completed += OnCompleted;
+                        args.UserToken = completed;
+
+                        byte[] receiveBuffer = AllocateAfterGarbage(16);
+                        args.BufferList = new List<ArraySegment<byte>> { new ArraySegment<byte>(receiveBuffer) };
+
+                        // SendPacketsAsync does not use the BufferList, but it must not disturb it either.
+                        args.SendPacketsElements = new[] { new SendPacketsElement(new byte[] { 1, 2, 3 }) };
+                        if (sock.SendPacketsAsync(args))
+                        {
+                            Assert.True(completed.WaitOne(TestSettings.PassingTestTimeout), "Timed out");
+                        }
+
+                        Assert.Equal(SocketError.Success, args.SocketError);
+                        Assert.Equal(3, args.BytesTransferred);
+
+                        completed.Reset();
+
+                        // Compact the heap before receiving into the same BufferList. The server echoes what was sent.
+                        for (int i = 0; i < 3; i++)
+                        {
+                            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                        }
+
+                        if (sock.ReceiveAsync(args))
+                        {
+                            Assert.True(completed.WaitOne(TestSettings.PassingTestTimeout), "Timed out");
+                        }
+
+                        Assert.Equal(SocketError.Success, args.SocketError);
+                        Assert.Equal(3, args.BytesTransferred);
+                        Assert.Equal(1, receiveBuffer[0]);
+                        Assert.Equal(2, receiveBuffer[1]);
+                        Assert.Equal(3, receiveBuffer[2]);
+                    }
+                }
+            }
+        }
+
+        // Allocates an array right after a block of garbage so that a compacting GC has a reason to move it.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static byte[] AllocateAfterGarbage(int size)
+        {
+            object[] garbage = new object[20_000];
+            for (int i = 0; i < garbage.Length; i++)
+            {
+                garbage[i] = new byte[32];
+            }
+
+            byte[] result = new byte[size];
+            GC.KeepAlive(garbage);
+            return result;
+        }
+
+        [Fact]
+        [PlatformSpecific(TestPlatforms.Windows)]
+        public void SendPacketsSetupThrows_ReleasesResources()
+        {
+            Assert.True(Capability.IPv6Support());
+
+            int port;
+            using (SocketTestServer.SocketTestServerFactory(SocketImplementationType.Async, _serverAddress, out port))
+            using (Socket sock = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp))
+            using (SocketAsyncEventArgs args = new SocketAsyncEventArgs())
+            {
+                sock.Connect(new IPEndPoint(_serverAddress, port));
+
+                var retainedMemoryManager = new NativeMemoryManager(3);
+                var throwingMemoryManager = new NativeMemoryManager(3);
+                ((IDisposable)throwingMemoryManager).Dispose();
+                try
+                {
+                    args.SendPacketsElements = new[]
+                    {
+                        new SendPacketsElement(retainedMemoryManager.Memory),
+                        new SendPacketsElement(throwingMemoryManager.Memory),
+                        new SendPacketsElement(TestFileName)
+                    };
+
+                    Assert.Throws<Exception>(() => sock.SendPacketsAsync(args));
+                    Assert.False(retainedMemoryManager.IsRetained);
+
+                    File.OpenHandle(TestFileName, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();
+                }
+                finally
+                {
+                    ((IDisposable)retainedMemoryManager).Dispose();
                 }
             }
         }

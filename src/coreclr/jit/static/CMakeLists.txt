@@ -2,18 +2,17 @@ project(ClrJit)
 
 set_source_files_properties(${JIT_EXPORTS_FILE} PROPERTIES GENERATED TRUE)
 
-add_library_clr(clrjit_obj
+add_library_clr(clrjit_static
     OBJECT
-    ${JIT_CORE_SOURCES}
+    ${JIT_SOURCES}
     ${JIT_ARCH_SOURCES}
+    ${JITSHARED_SOURCES}
 )
+set_target_properties(clrjit_static PROPERTIES IGNORE_FEATURE_INTERPRETER_DIRECT_CALLS TRUE)
 
 if(CLR_CMAKE_HOST_UNIX)
-    add_dependencies(clrjit_obj coreclrpal gcinfo)
+    add_dependencies(clrjit_static gcinfo)
 endif(CLR_CMAKE_HOST_UNIX)
 
-target_include_directories(clrjit_obj PRIVATE ${JIT_SOURCE_DIR})
-target_precompile_headers(clrjit_obj PRIVATE [["jitpch.h"]])
-
-add_library(clrjit_static INTERFACE)
-target_sources(clrjit_static INTERFACE $<TARGET_OBJECTS:clrjit_obj>)
+target_include_directories(clrjit_static PRIVATE ${JIT_SOURCE_DIR})
+target_precompile_headers(clrjit_static PRIVATE [["jitpch.h"]])

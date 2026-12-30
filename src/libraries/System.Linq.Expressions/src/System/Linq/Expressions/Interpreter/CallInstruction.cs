@@ -1,11 +1,11 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.Reflection;
-using System.Dynamic.Utils;
 using System.Collections.Generic;
-using System.Runtime.CompilerServices;
 using System.Diagnostics.CodeAnalysis;
+using System.Dynamic.Utils;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace System.Linq.Expressions.Interpreter
 {
@@ -16,13 +16,22 @@ namespace System.Linq.Expressions.Interpreter
         /// </summary>
         public abstract int ArgumentCount { get; }
 
+        [FeatureGuard(typeof(RequiresDynamicCodeAttribute))]
+        private static bool CanCreateArbitraryDelegates => RuntimeFeature.IsDynamicCodeSupported;
+
+        /// <summary>
+        /// Gets a value indicating whether call instructions for methods with few arguments are created through
+        /// statically referenced generic instantiations. Disabling this avoids precompiling thousands of generic
+        /// instantiations in trimmed and ahead-of-time compiled apps at the cost of using reflection to create them.
+        /// </summary>
+        [FeatureSwitchDefinition("System.Linq.Expressions.Interpreter.IsPrecompiledCallSupported")]
+        private static bool IsPrecompiledCallSupported => true;
+
         #region Construction
 
         public override string InstructionName => "Call";
 
-#if FEATURE_DLG_INVOKE
         private static readonly CacheDict<MethodInfo, CallInstruction> s_cache = new CacheDict<MethodInfo, CallInstruction>(256);
-#endif
 
         public static CallInstruction Create(MethodInfo info)
         {
@@ -47,9 +56,9 @@ namespace System.Linq.Expressions.Interpreter
                 return GetArrayAccessor(info, argumentCount);
             }
 
-#if !FEATURE_DLG_INVOKE
-            return new MethodInfoCallInstruction(info, argumentCount);
-#else
+            if (!CanCreateArbitraryDelegates)
+                return new MethodInfoCallInstruction(info, argumentCount);
+
             if (!info.IsStatic && info.DeclaringType!.IsValueType)
             {
                 return new MethodInfoCallInstruction(info, argumentCount);
@@ -72,24 +81,19 @@ namespace System.Linq.Expressions.Interpreter
 
             // see if we've created one w/ a delegate
             CallInstruction? res;
-            if (ShouldCache(info))
+            if (s_cache.TryGetValue(info, out res))
             {
-                if (s_cache.TryGetValue(info, out res))
-                {
-                    return res;
-                }
+                return res;
             }
 
             // create it
             try
             {
-#if FEATURE_FAST_CREATE
-                if (argumentCount < MaxArgs)
+                if (IsPrecompiledCallSupported && argumentCount < MaxArgs)
                 {
                     res = FastCreate(info, parameters);
                 }
                 else
-#endif
                 {
                     res = SlowCreate(info, parameters);
                 }
@@ -112,14 +116,10 @@ namespace System.Linq.Expressions.Interpreter
                 res = new MethodInfoCallInstruction(info, argumentCount);
             }
 
-            // cache it for future users if it's a reasonable method to cache
-            if (ShouldCache(info))
-            {
-                s_cache[info] = res;
-            }
+            // cache it for future users
+            s_cache[info] = res;
 
             return res;
-#endif
         }
 
         private static CallInstruction GetArrayAccessor(MethodInfo info, int argumentCount)
@@ -171,14 +171,7 @@ namespace System.Linq.Expressions.Interpreter
         {
             array.SetValue(value, index0, index1, index2);
         }
-#if FEATURE_DLG_INVOKE
-        private static bool ShouldCache(MethodInfo info)
-        {
-            return true;
-        }
-#endif
 
-#if FEATURE_FAST_CREATE
         /// <summary>
         /// Gets the next type or null if no more types are available.
         /// </summary>
@@ -213,12 +206,11 @@ namespace System.Linq.Expressions.Interpreter
         {
             return pi.Length != index || (pi.Length == index && !target.IsStatic);
         }
-#endif
 
-#if FEATURE_DLG_INVOKE
         /// <summary>
         /// Uses reflection to create new instance of the appropriate ReflectedCaller
         /// </summary>
+        [RequiresDynamicCode(Expression.DelegateCreationRequiresDynamicCode)]
         private static CallInstruction SlowCreate(MethodInfo info, ParameterInfo[] pis)
         {
             List<Type> types = new List<Type>();
@@ -243,7 +235,6 @@ namespace System.Linq.Expressions.Interpreter
                 throw ContractUtils.Unreachable;
             }
         }
-#endif
 
         #endregion
 

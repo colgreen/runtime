@@ -29,6 +29,21 @@ public interface TestType_IOut_Ref
     void InAttribute_Ref([In] ref string message);
 }
 
+public interface TestType_IRefReadOnlyReturnService
+{
+    ref readonly int GetInt();
+    ref readonly int? GetNullableInt();
+    ref readonly Guid GetGuid();
+    ref readonly string GetString();
+    ref readonly T Echo<T>(T value);
+    ref readonly int ReadOnlyProperty { get; }
+}
+
+public interface TestType_IRefReturnService
+{
+    ref int GetInt();
+}
+
 public interface TestType_IGoodbyeService
 {
     string Goodbye(string message);
@@ -63,10 +78,40 @@ public interface TestType_IOneWay
     void OneWay();
 }
 
+// Demonstrates proxies can be made for static virtual methods.
+public interface TestType_IStaticVirtualMethodService
+{
+    static virtual void TestMethod() { }
+}
+
 // Demonstrates proxies can be made for properties.
 public interface TestType_IPropertyService
 {
     string ReadWrite { get; set; }
+}
+
+// Demonstrates proxies can be made for init-only properties.
+public interface TestType_IInitPropertyService
+{
+    string ReadInit { get; init; }
+}
+
+// Demonstrates proxies can be made for init-only properties of generic interfaces.
+public interface TestType_IGenericInitPropertyService<T>
+{
+    T ReadInit { get; init; }
+}
+
+// Demonstrates proxies can be made for init-only indexed properties.
+public interface TestType_IInitIndexerService
+{
+    string this[string key] { get; init; }
+}
+
+// Demonstrates proxies can be made for static virtual properties.
+public interface TestType_IStaticVirtualPropertyService
+{
+    static virtual string TestProperty { get; set; }
 }
 
 // Demonstrates proxies can be made for events.
@@ -112,11 +157,50 @@ public interface TypeType_GenericMethod
     T Echo<T>(T messages);
 }
 
+public interface TestType_IPointerService
+{
+    unsafe int* Echo(int* p);
+    unsafe void Ref(ref int* p);
+    unsafe void Out(out int* p);
+    unsafe T* EchoGeneric<T>(T* p) where T : unmanaged;
+    unsafe void* EchoVoid(void* p);
+    unsafe int** EchoPointerPointer(int** p);
+    unsafe void In(in int* p);
+}
+
+public class TestType_PointerService : TestType_IPointerService
+{
+    public unsafe int* Echo(int* p) => p + 1;
+    public unsafe void Ref(ref int* p) => p++;
+    public unsafe void Out(out int* p) => p = null;
+    public unsafe T* EchoGeneric<T>(T* p) where T : unmanaged => p + 1;
+    public unsafe void* EchoVoid(void* p) => (byte*)p + 1;
+    public unsafe int** EchoPointerPointer(int** p) => p + 1;
+    public unsafe void In(in int* p) { }
+}
+
+public interface TestType_IPointerReturnService
+{
+    unsafe int* Get();
+}
+
+public interface TestType_IPointerArgumentService
+{
+    unsafe void Set(int* p);
+}
+
+public interface TestType_IPointerRefService
+{
+    unsafe void Ref(ref int* p);
+}
+
 // Negative -- demonstrates trying to use a class for the interface type for the proxy
 public class TestType_ConcreteClass
 {
     public string Echo(string s) { return null; }
 }
+
+class TestType_DipatchProxyGenericConstraint<T> where T : DispatchProxy { }
 
 // Negative -- demonstrates base type that is sealed and should generate exception
 public sealed class Sealed_TestDispatchProxy : DispatchProxy
@@ -188,6 +272,8 @@ public abstract class Abstract_TestDispatchProxy : DispatchProxy
         throw new InvalidOperationException();
     }
 }
+
+abstract class Abstract_GenericDispatchProxy<T> : DispatchProxy { }
 
 // Negative -- demonstrates base type that has no public default ctor
 public class NoDefaultCtor_TestDispatchProxy : DispatchProxy

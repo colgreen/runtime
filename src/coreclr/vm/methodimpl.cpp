@@ -61,7 +61,6 @@ PTR_MethodDesc MethodImpl::FindMethodDesc(DWORD slot, PTR_MethodDesc defaultRetu
     {
         if (FORBIDGC_LOADER_USE_ENABLED()) NOTHROW; else THROWS;
         if (FORBIDGC_LOADER_USE_ENABLED()) GC_NOTRIGGER; else GC_TRIGGERS;
-        if (FORBIDGC_LOADER_USE_ENABLED()) FORBID_FAULT; else { INJECT_FAULT(COMPlusThrowOM()); }
         MODE_ANY;
     }
     CONTRACTL_END
@@ -80,71 +79,20 @@ PTR_MethodDesc MethodImpl::GetMethodDesc(DWORD slotIndex, PTR_MethodDesc default
     {
         if (FORBIDGC_LOADER_USE_ENABLED()) NOTHROW; else THROWS;
         if (FORBIDGC_LOADER_USE_ENABLED()) GC_NOTRIGGER; else GC_TRIGGERS;
-        if (FORBIDGC_LOADER_USE_ENABLED()) FORBID_FAULT; else { INJECT_FAULT(COMPlusThrowOM()); }
         MODE_ANY;
     }
     CONTRACTL_END
 
-    DPTR(RelativePointer<PTR_MethodDesc>) pRelPtrForSlot = GetImpMDsNonNull();
+    DPTR(PTR_MethodDesc) pRelPtrForSlot = GetImpMDsNonNull();
     // The method descs are not offset by one
-    TADDR base = dac_cast<TADDR>(pRelPtrForSlot) + slotIndex * sizeof(RelativePointer<MethodDesc *>);
-    PTR_MethodDesc result = RelativePointer<PTR_MethodDesc>::GetValueMaybeNullAtPtr(base);
-
-    // Prejitted images may leave NULL in this table if
-    // the methoddesc is declared in another module.
-    // In this case we need to manually compute & restore it
-    // from the slot number.
-
-    if (result == NULL)
-#ifndef DACCESS_COMPILE
-        result = RestoreSlot(slotIndex, defaultReturn->GetMethodTable());
-#else // DACCESS_COMPILE
-        DacNotImpl();
-#endif // DACCESS_COMPILE
-
-    return result;
-}
-
-#ifndef DACCESS_COMPILE
-
-MethodDesc *MethodImpl::RestoreSlot(DWORD index, MethodTable *pMT)
-{
-    CONTRACTL
-    {
-        NOTHROW;
-        GC_NOTRIGGER;
-        FORBID_FAULT;
-        PRECONDITION(!pdwSlots.IsNull());
-    }
-    CONTRACTL_END
-
-    MethodDesc *result;
-
-    PREFIX_ASSUME(!pdwSlots.IsNull());
-    DWORD slot = GetSlots()[index];
-
-    // Since the overridden method is in a different module, we
-    // are guaranteed that it is from a different class.  It is
-    // either an override of a parent virtual method or parent-implemented
-    // interface, or of an interface that this class has introduced.
-
-    // In the former 2 cases, the slot number will be in the parent's
-    // vtable section, and we can retrieve the implemented MethodDesc from
-    // there.  In the latter case, we can search through our interface
-    // map to determine which interface it is from.
-
-    MethodTable *pParentMT = pMT->GetParentMethodTable();
-    CONSISTENCY_CHECK(pParentMT != NULL && slot < pParentMT->GetNumVirtuals());
-    {
-        result = pParentMT->GetMethodDescForSlot(slot);
-    }
+    TADDR base = dac_cast<TADDR>(pRelPtrForSlot) + slotIndex * sizeof(MethodDesc *);
+    PTR_MethodDesc result = *dac_cast<DPTR(PTR_MethodDesc)>(base);
 
     _ASSERTE(result != NULL);
-
-    pImplementedMD.GetValue()[index].SetValue(result);
-
     return result;
 }
+
+#ifndef DACCESS_COMPILE
 
 ///////////////////////////////////////////////////////////////////////////////////////
 void MethodImpl::SetSize(LoaderHeap *pHeap, AllocMemTracker *pamTracker, DWORD size)
@@ -153,8 +101,7 @@ void MethodImpl::SetSize(LoaderHeap *pHeap, AllocMemTracker *pamTracker, DWORD s
         THROWS;
         GC_NOTRIGGER;
         PRECONDITION(CheckPointer(this));
-        PRECONDITION(pdwSlots.GetValueMaybeNull()==NULL && pImplementedMD.GetValueMaybeNull()==NULL);
-        INJECT_FAULT(ThrowOutOfMemory());
+        PRECONDITION(pdwSlots==NULL && pImplementedMD==NULL);
     } CONTRACTL_END;
 
     if(size > 0) {
@@ -164,7 +111,7 @@ void MethodImpl::SetSize(LoaderHeap *pHeap, AllocMemTracker *pamTracker, DWORD s
                                     S_SIZE_T(size) * S_SIZE_T(sizeof(mdToken)); // Token each for the method tokens
 
         // MethodDesc* for each of the implemented methods
-        S_SIZE_T cbMethodDescs = S_SIZE_T(size) * S_SIZE_T(sizeof(RelativePointer<MethodDesc *>));
+        S_SIZE_T cbMethodDescs = S_SIZE_T(size) * S_SIZE_T(sizeof(MethodDesc *));
 
         // Need to align-up the slot entries so that the MethodDesc* array starts on a pointer boundary.
         cbCountAndSlots.AlignUp(sizeof(MethodDesc*));
@@ -176,38 +123,38 @@ void MethodImpl::SetSize(LoaderHeap *pHeap, AllocMemTracker *pamTracker, DWORD s
         LPBYTE pAllocData = (BYTE*)pamTracker->Track(pHeap->AllocMem(cbTotal));
 
         // Set the count and slot array
-        pdwSlots.SetValue((DWORD*)pAllocData);
+        pdwSlots = (DWORD*)pAllocData;
 
         // Set the MethodDesc* array. Make sure to adjust for alignment.
-        pImplementedMD.SetValue((RelativePointer<MethodDesc*> *)ALIGN_UP(pAllocData + cbCountAndSlots.Value(), sizeof(RelativePointer <MethodDesc*>)));
+        pImplementedMD = (MethodDesc**)ALIGN_UP(pAllocData + cbCountAndSlots.Value(), sizeof(MethodDesc*));
 
         // Store the count in the first entry
-        *pdwSlots.GetValue() = size;
+        *pdwSlots = size;
     }
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////
-void MethodImpl::SetData(DWORD* slots, mdToken* tokens, RelativePointer<MethodDesc*>* md)
+void MethodImpl::SetData(DWORD* slots, mdToken* tokens, MethodDesc** md)
 {
     CONTRACTL {
         NOTHROW;
         GC_NOTRIGGER;
         PRECONDITION(CheckPointer(this));
-        PRECONDITION(!pdwSlots.IsNull());
+        PRECONDITION(pdwSlots != NULL);
     } CONTRACTL_END;
 
-    DWORD *pdwSize = pdwSlots.GetValue();
+    DWORD *pdwSize = pdwSlots;
     DWORD dwSize = *pdwSize;
     memcpy(&(pdwSize[1]), slots, dwSize*sizeof(DWORD));
 
     // Copy tokens that correspond to the slots above
     memcpy(&(pdwSize[1 + dwSize]), tokens, dwSize*sizeof(mdToken));
 
-    RelativePointer<MethodDesc *> *pImplMD = pImplementedMD.GetValue();
+    MethodDesc **pImplMD = pImplementedMD;
 
     for (uint32_t i = 0; i < dwSize; ++i)
     {
-        pImplMD[i].SetValue(md[i].GetValue());
+        pImplMD[i] = md[i];
     }
 }
 
@@ -234,11 +181,11 @@ MethodImpl::EnumMemoryRegions(CLRDataEnumMemoryFlags flags)
         if (GetImpMDs().IsValid())
         {
             DacEnumMemoryRegion(dac_cast<TADDR>(GetImpMDsNonNull()),
-                                numSlots * sizeof(RelativePointer<MethodDesc *>));
+                                numSlots * sizeof(MethodDesc *));
             for (DWORD i = 0; i < numSlots; i++)
             {
-                DPTR(RelativePointer<PTR_MethodDesc>) pRelPtr = GetImpMDsNonNull();
-                PTR_MethodDesc methodDesc = pRelPtr[i].GetValueMaybeNull();
+                DPTR(PTR_MethodDesc) pRelPtr = GetImpMDsNonNull();
+                PTR_MethodDesc methodDesc = pRelPtr[i];
                 if (methodDesc.IsValid())
                 {
                     methodDesc->EnumMemoryRegions(flags);

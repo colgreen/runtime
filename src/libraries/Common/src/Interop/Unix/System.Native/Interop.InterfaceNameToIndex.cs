@@ -8,7 +8,7 @@ internal static partial class Interop
 {
     internal static partial class Sys
     {
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_InterfaceNameToIndex", SetLastError = true)]
-        public static extern uint InterfaceNameToIndex(string name);
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_InterfaceNameToIndex", SetLastError = true)]
+        public static unsafe partial uint InterfaceNameToIndex(ReadOnlySpan<byte> utf8NullTerminatedName);
     }
 }

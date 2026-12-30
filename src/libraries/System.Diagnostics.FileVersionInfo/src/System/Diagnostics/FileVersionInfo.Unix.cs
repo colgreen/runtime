@@ -16,10 +16,14 @@ namespace System.Diagnostics
             // First make sure it's a file we can actually read from.  Only regular files are relevant,
             // and attempting to open and read from a file such as a named pipe file could cause us to
             // stop responding (waiting for someone else to open and write to the file).
-            if (Interop.Sys.Stat(_fileName, out Interop.Sys.FileStatus fileStatus) != 0 ||
-                (fileStatus.Mode & Interop.Sys.FileTypes.S_IFMT) != Interop.Sys.FileTypes.S_IFREG)
+            // SAFETY: To be audited
+            unsafe
             {
-                throw new FileNotFoundException(SR.Format(SR.IO_FileNotFound_FileName, _fileName), _fileName);
+                if (Interop.Sys.Stat(_fileName, out Interop.Sys.FileStatus fileStatus) != 0 ||
+                    (fileStatus.Mode & Interop.Sys.FileTypes.S_IFMT) != Interop.Sys.FileTypes.S_IFREG)
+                {
+                    throw new FileNotFoundException(SR.Format(SR.IO_FileNotFound_FileName, _fileName), _fileName);
+                }
             }
 
             // For managed assemblies, read the file version information from the assembly's metadata.
@@ -31,13 +35,12 @@ namespace System.Diagnostics
             // that this should match for all intents and purposes.  If this ever becomes a problem,
             // we can implement a full-fledged Win32 resource parser; that would also enable support
             // for native Win32 PE files on Unix, but that should also be an extremely rare case.
-            if (!TryLoadManagedAssemblyMetadata())
-            {
-                // We could try to parse Executable and Linkable Format (ELF) files, but at present
-                // for executables they don't store version information, which is typically just
-                // available in the filename itself.  For now, we won't do anything special, but
-                // we can add more cases here as we find need and opportunity.
-            }
+            _ = TryLoadManagedAssemblyMetadata();
+
+            // If TryLoadManagedAssemblyMetadata returns false, we could try to parse Executable and Linkable
+            // Format (ELF) files, but at present for executables they don't store version information, which
+            // is typically just available in the filename itself. For now, we won't do anything special, but
+            // we can add more cases here as we find need and opportunity.
         }
 
         /// <summary>Attempt to load our fields from the metadata of the file, if it's a managed assembly.</summary>
@@ -200,22 +203,23 @@ namespace System.Diagnostics
 
             major = minor = build = priv = 0;
 
-            if (versionString != null)
+            ReadOnlySpan<char> versionSpan = versionString;
+
+            Span<Range> parts = stackalloc Range[5];
+            parts = parts.Slice(0, versionSpan.Split(parts, '.'));
+
+            if (parts.Length <= 4 && parts.Length > 0)
             {
-                string[] parts = versionString.Split('.');
-                if (parts.Length <= 4 && parts.Length > 0)
+                major = ParseUInt16UntilNonDigit(versionSpan[parts[0]], out bool endedEarly);
+                if (!endedEarly && parts.Length > 1)
                 {
-                    major = ParseUInt16UntilNonDigit(parts[0], out bool endedEarly);
-                    if (!endedEarly && parts.Length > 1)
+                    minor = ParseUInt16UntilNonDigit(versionSpan[parts[1]], out endedEarly);
+                    if (!endedEarly && parts.Length > 2)
                     {
-                        minor = ParseUInt16UntilNonDigit(parts[1], out endedEarly);
-                        if (!endedEarly && parts.Length > 2)
+                        build = ParseUInt16UntilNonDigit(versionSpan[parts[2]], out endedEarly);
+                        if (!endedEarly && parts.Length > 3)
                         {
-                            build = ParseUInt16UntilNonDigit(parts[2], out endedEarly);
-                            if (!endedEarly && parts.Length > 3)
-                            {
-                                priv = ParseUInt16UntilNonDigit(parts[3], out _);
-                            }
+                            priv = ParseUInt16UntilNonDigit(versionSpan[parts[3]], out _);
                         }
                     }
                 }
@@ -226,7 +230,7 @@ namespace System.Diagnostics
         /// <param name="s">The string to parse.</param>
         /// <param name="endedEarly">Whether parsing ended prior to reaching the end of the input.</param>
         /// <returns>The parsed value.</returns>
-        private static ushort ParseUInt16UntilNonDigit(string s, out bool endedEarly)
+        private static ushort ParseUInt16UntilNonDigit(ReadOnlySpan<char> s, out bool endedEarly)
         {
             endedEarly = false;
             ushort result = 0;
@@ -234,7 +238,7 @@ namespace System.Diagnostics
             for (int index = 0; index < s.Length; index++)
             {
                 char c = s[index];
-                if (c < '0' || c > '9')
+                if (!char.IsAsciiDigit(c))
                 {
                     endedEarly = true;
                     break;

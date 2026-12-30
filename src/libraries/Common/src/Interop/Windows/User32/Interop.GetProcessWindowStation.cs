@@ -8,7 +8,8 @@ internal static partial class Interop
 {
     internal static partial class User32
     {
-        [DllImport(Libraries.User32, ExactSpelling = true)]
-        internal static extern IntPtr GetProcessWindowStation();
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.User32)]
+        internal static unsafe partial IntPtr GetProcessWindowStation();
     }
 }

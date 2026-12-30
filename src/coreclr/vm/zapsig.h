@@ -2,20 +2,18 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 // ---------------------------------------------------------------------------
-// zapsig.h
-// ---------------------------------------------------------------------------
-//
 // This module contains helper functions used to encode and manipulate
-// signatures for the zapper (ngen).
-//
-
+// signatures for scenarios where runtime-specific signatures
+// including specific generic instantiations are persisted,
+// like Ready-To-Run decoding, and Multi-core JIT recording/playback
 // ---------------------------------------------------------------------------
-
 
 #ifndef ZAPSIG_H
 #define ZAPSIG_H
 
 #include "common.h"
+
+class SigBuilder;
 
 typedef DWORD(*ENCODEMODULE_CALLBACK)(LPVOID pModuleContext, CORINFO_MODULE_HANDLE moduleHandle);
 typedef DWORD (*EncodeModuleCallback)(void* pModuleContext, Module *pReferencedModule);
@@ -36,13 +34,12 @@ public:
     {
         IllegalValue,
         NormalTokens,
-        IbcTokens,
         MulticoreJitTokens
     };
 
     struct Context
     {
-        Module *        pInfoModule;              // The tokens in this ZapSig are expressed relative to context.pInfoModule
+        ModuleBase *        pInfoModule;              // The tokens in this ZapSig are expressed relative to context.pInfoModule
 
         // This is a code:Module* when we are resolving Ngen fixups or doing an Ibc Profiling run.
         // And this is a MulticoreJitProfilePlayer or a MulticoreJitRecorder when we are doing multicorejit
@@ -53,7 +50,7 @@ public:
         Module * GetZapSigModule() const        { return (Module*) pModuleContext; }
 
         Context(
-                Module* _pInfoModule,
+                ModuleBase* _pInfoModule,
                 void* _pModuleContext, ExternalTokens _externalTokens)
             : pInfoModule(_pInfoModule),
               pModuleContext(_pModuleContext),
@@ -61,7 +58,7 @@ public:
         { LIMITED_METHOD_CONTRACT; _ASSERTE(externalTokens != IllegalValue); }
 
         Context(
-                Module* _pInfoModule,
+                ModuleBase* _pInfoModule,
                 Module* _pZapSigModule)
             : pInfoModule(_pInfoModule),
               pModuleContext((void*) _pZapSigModule),
@@ -72,7 +69,7 @@ public:
 public:
 
     ZapSig(
-           Module *                _pInfoModule,
+           ModuleBase *            _pInfoModule,
            void *                  _pModuleContext,
            ExternalTokens          _externalTokens,
            EncodeModuleCallback    _pfnEncodeModule,
@@ -88,7 +85,7 @@ public:
     // Compare a type handle with a signature whose tokens are resolved with respect to pModule
     // pZapSigContext is used to resolve ELEMENT_TYPE_MODULE_ZAPSIG encodings
     static BOOL CompareSignatureToTypeHandle(PCCOR_SIGNATURE  pSig,
-        Module*          pModule,
+        ModuleBase*          pModule,
         TypeHandle       handle,
         const ZapSig::Context *  pZapSigContext);
 
@@ -105,8 +102,6 @@ public:
     //
     BOOL GetSignatureForTypeHandle(TypeHandle typeHandle,
                                    SigBuilder * pSigBuilder);
-
-    static BOOL CompareTypeHandleFieldToTypeHandle(TypeHandle *pTypeHnd, TypeHandle typeHnd2);
 
 private:
     BOOL GetSignatureForTypeDesc(TypeDesc * desc, SigBuilder * pSigBuilder);
@@ -134,10 +129,10 @@ public:
     //--------------------------------------------------------------------
     // Static helper encode/decode helper methods
 
-    static Module *DecodeModuleFromIndex(Module *fromModule,
+    static ModuleBase *DecodeModuleFromIndex(Module *fromModule,
         DWORD index);
 
-    static Module *DecodeModuleFromIndexIfLoaded(Module *fromModule,
+    static ModuleBase *DecodeModuleFromIndexIfLoaded(Module *fromModule,
         DWORD index);
 
     // referencingModule is the module that references the type.
@@ -146,19 +141,19 @@ public:
     // level is the class load level (see classloadlevel.h) to which the type should be loaded
     static TypeHandle DecodeType(
         Module              *referencingModule,
-        Module              *fromModule,
+        ModuleBase          *fromModule,
         PCCOR_SIGNATURE     pBuffer,
         ClassLoadLevel      level = CLASS_LOADED,
         PCCOR_SIGNATURE     *ppAfterSig = NULL);
 
     static MethodDesc *DecodeMethod(
         Module              *referencingModule,
-        Module              *fromModule,
+        ModuleBase          *fromModule,
         PCCOR_SIGNATURE     pBuffer,
         TypeHandle          *ppTH = NULL);
 
     static MethodDesc *DecodeMethod(
-        Module              *pInfoModule,
+        ModuleBase          *pInfoModule,
         PCCOR_SIGNATURE     pBuffer,
         SigTypeContext      *pContext,
         ZapSig::Context     *pZapSigContext,
@@ -170,13 +165,13 @@ public:
 
     static FieldDesc *DecodeField(
         Module              *referencingModule,
-        Module              *fromModule,
+        ModuleBase          *fromModule,
         PCCOR_SIGNATURE     pBuffer,
         TypeHandle          *ppTH = NULL);
 
     static FieldDesc *DecodeField(
         Module              *pReferencingModule,
-        Module              *pInfoModule,
+        ModuleBase          *pInfoModule,
         PCCOR_SIGNATURE     pBuffer,
         SigTypeContext      *pContext,
         TypeHandle          *ppTH = NULL);
@@ -191,16 +186,6 @@ public:
         CORINFO_RESOLVED_TOKEN *pResolvedToken = NULL,
         CORINFO_RESOLVED_TOKEN *pConstrainedResolvedToken = NULL,
         BOOL                   fEncodeUsingResolvedTokenSpecStreams = FALSE);
-
-    static void EncodeField(
-        FieldDesc              *pField,
-        Module                 *pInfoModule,
-        SigBuilder             *pSigBuilder,
-        LPVOID                 pReferencingModule,
-        ENCODEMODULE_CALLBACK  pfnEncodeModule,
-        CORINFO_RESOLVED_TOKEN *pResolvedToken = NULL,
-        BOOL                   fEncodeUsingResolvedTokenSpecStreams = FALSE);
-
 };
 
 #endif // ZAPGSIG_H

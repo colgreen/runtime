@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text;
 
 namespace R2RTest
@@ -207,7 +206,7 @@ namespace R2RTest
 
             if (!string.IsNullOrEmpty(_options.GCStress))
             {
-                processParameters.EnvironmentOverrides["COMPlus_GCStress"] = _options.GCStress;
+                processParameters.EnvironmentOverrides["DOTNET_GCStress"] = _options.GCStress;
             }
 
             if (_options.ExecutionTimeoutMinutes != 0)
@@ -224,7 +223,8 @@ namespace R2RTest
             }
 
             // TODO: support for tier jitting - for now we just turn it off as it may distort the JIT statistics
-            processParameters.EnvironmentOverrides["COMPLUS_TieredCompilation"] = "0";
+            processParameters.EnvironmentOverrides["DOTNET_TieredCompilation"] = "0";
+            processParameters.EnvironmentOverrides["COMPlus_TieredCompilation"] = "0";
 
             processParameters.CollectJittedMethods = !noEtw;
             if (!noEtw)
@@ -241,7 +241,7 @@ namespace R2RTest
             string scriptToRun = GetOutputFileName(outputRoot, scriptPath);
             ProcessParameters processParameters = ExecutionProcess(modules, folders, _options.NoEtw);
 
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            if (OperatingSystem.IsWindows())
             {
                 processParameters.ProcessPath = scriptToRun;
                 processParameters.Arguments = null;

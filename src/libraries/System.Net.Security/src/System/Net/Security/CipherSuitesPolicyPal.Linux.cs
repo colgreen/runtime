@@ -1,75 +1,75 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Microsoft.Win32.SafeHandles;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Authentication;
 using System.Text;
-using Ssl = Interop.Ssl;
+using Microsoft.Win32.SafeHandles;
 using OpenSsl = Interop.OpenSsl;
+using Ssl = Interop.Ssl;
 
 namespace System.Net.Security
 {
     internal sealed class CipherSuitesPolicyPal
     {
-        private static readonly byte[] AllowNoEncryptionDefault =
-            Encoding.ASCII.GetBytes("ALL:eNULL\0");
-
-        private static readonly byte[] NoEncryptionDefault =
-            Encoding.ASCII.GetBytes("eNULL\0");
-
-        private byte[] _cipherSuites;
-        private byte[] _tls13CipherSuites;
-        private List<TlsCipherSuite> _tlsCipherSuites = new List<TlsCipherSuite>();
+        private readonly byte[] _cipherSuites;
+        private readonly byte[] _tls13CipherSuites;
+        private readonly List<TlsCipherSuite> _tlsCipherSuites = new List<TlsCipherSuite>();
 
         internal IEnumerable<TlsCipherSuite> GetCipherSuites() => _tlsCipherSuites;
 
         internal CipherSuitesPolicyPal(IEnumerable<TlsCipherSuite> allowedCipherSuites)
         {
-            if (!Interop.Ssl.Tls13Supported)
+            if (!Interop.Ssl.Capabilities.Tls13Supported)
             {
                 throw new PlatformNotSupportedException(SR.net_ssl_ciphersuites_policy_not_supported);
             }
 
-            using (SafeSslContextHandle innerContext = Ssl.SslCtxCreate(Ssl.SslMethods.SSLv23_method))
+            // SAFETY: To be audited
+            unsafe
             {
-                if (innerContext.IsInvalid)
+                using (SafeSslContextHandle innerContext = Ssl.SslCtxCreate(Ssl.SslMethods.SSLv23_method))
                 {
-                    throw OpenSsl.CreateSslException(SR.net_allocate_ssl_context_failed);
-                }
-
-                using (SafeSslHandle ssl = SafeSslHandle.Create(innerContext, false))
-                {
-                    if (ssl.IsInvalid)
+                    if (innerContext.IsInvalid)
                     {
                         throw OpenSsl.CreateSslException(SR.net_allocate_ssl_context_failed);
                     }
 
-                    using (var tls13CipherSuites = new OpenSslStringBuilder())
-                    using (var cipherSuites = new OpenSslStringBuilder())
+                    // Create a client SSL object (so that we don't need to worry about certificates)
+                    // and use it to get the OpenSSL names for the cipher suites.
+                    using (SafeSslHandle ssl = SafeSslHandle.Create(innerContext, new SslAuthenticationOptions() { IsServer = false }))
                     {
-                        foreach (TlsCipherSuite cs in allowedCipherSuites)
+                        if (ssl.IsInvalid)
                         {
-                            string? name = Interop.Ssl.GetOpenSslCipherSuiteName(
-                                ssl,
-                                cs,
-                                out bool isTls12OrLower);
-
-                            if (name == null)
-                            {
-                                // we do not have a corresponding name
-                                // allowing less than user requested is OK
-                                continue;
-                            }
-
-                            _tlsCipherSuites.Add(cs);
-                            (isTls12OrLower ? cipherSuites : tls13CipherSuites).AllowCipherSuite(name);
+                            throw OpenSsl.CreateSslException(SR.net_allocate_ssl_context_failed);
                         }
 
-                        _cipherSuites = cipherSuites.GetOpenSslString();
-                        _tls13CipherSuites = tls13CipherSuites.GetOpenSslString();
+                        using (var tls13CipherSuites = new OpenSslStringBuilder())
+                        using (var cipherSuites = new OpenSslStringBuilder())
+                        {
+                            foreach (TlsCipherSuite cs in allowedCipherSuites)
+                            {
+                                string? name = Interop.Ssl.GetOpenSslCipherSuiteName(
+                                    ssl,
+                                    cs,
+                                    out bool isTls12OrLower);
+
+                                if (name == null)
+                                {
+                                    // we do not have a corresponding name
+                                    // allowing less than user requested is OK
+                                    continue;
+                                }
+
+                                _tlsCipherSuites.Add(cs);
+                                (isTls12OrLower ? cipherSuites : tls13CipherSuites).AllowCipherSuite(name);
+                            }
+
+                            _cipherSuites = cipherSuites.GetOpenSslString();
+                            _tls13CipherSuites = tls13CipherSuites.GetOpenSslString();
+                        }
                     }
                 }
             }
@@ -80,12 +80,14 @@ namespace System.Net.Security
             // if TLS 1.3 was explicitly requested the underlying code will throw
             // if default option (SslProtocols.None) is used we will opt-out of TLS 1.3
 
+#pragma warning disable SYSLIB0040 // NoEncryption and AllowNoEncryption are obsolete
             if (encryptionPolicy == EncryptionPolicy.NoEncryption)
             {
                 // TLS 1.3 uses different ciphersuite restrictions than previous versions.
                 // It has no equivalent to a NoEncryption option.
                 return true;
             }
+#pragma warning restore SYSLIB0040
 
             if (policy == null)
             {
@@ -102,7 +104,7 @@ namespace System.Net.Security
             return policy.Pal._tls13CipherSuites.Length == 1;
         }
 
-        internal static bool ShouldOptOutOfLowerThanTls13(CipherSuitesPolicy? policy, EncryptionPolicy encryptionPolicy)
+        internal static bool ShouldOptOutOfLowerThanTls13(CipherSuitesPolicy? policy)
         {
             if (policy == null)
             {
@@ -125,7 +127,7 @@ namespace System.Net.Security
         internal static bool WantsTls13(SslProtocols protocols)
             => protocols == SslProtocols.None || (protocols & SslProtocols.Tls13) != 0;
 
-        internal static byte[]? GetOpenSslCipherList(
+        internal static ReadOnlySpan<byte> GetOpenSslCipherList(
             CipherSuitesPolicy? policy,
             SslProtocols protocols,
             EncryptionPolicy encryptionPolicy)
@@ -133,7 +135,7 @@ namespace System.Net.Security
             if (IsOnlyTls13(protocols))
             {
                 // older cipher suites will be disabled through protocols
-                return null;
+                return default;
             }
 
             if (policy == null)
@@ -141,10 +143,12 @@ namespace System.Net.Security
                 return CipherListFromEncryptionPolicy(encryptionPolicy);
             }
 
+#pragma warning disable SYSLIB0040 // NoEncryption and AllowNoEncryption are obsolete
             if (encryptionPolicy == EncryptionPolicy.NoEncryption)
             {
                 throw new PlatformNotSupportedException(SR.net_ssl_ciphersuites_policy_not_supported);
             }
+#pragma warning restore SYSLIB0040
 
             return policy.Pal._cipherSuites;
         }
@@ -160,27 +164,31 @@ namespace System.Net.Security
                 return null;
             }
 
+#pragma warning disable SYSLIB0040 // NoEncryption and AllowNoEncryption are obsolete
             if (encryptionPolicy == EncryptionPolicy.NoEncryption)
             {
                 throw new PlatformNotSupportedException(SR.net_ssl_ciphersuites_policy_not_supported);
             }
+#pragma warning restore SYSLIB0040
 
             return policy.Pal._tls13CipherSuites;
         }
 
-        private static byte[]? CipherListFromEncryptionPolicy(EncryptionPolicy policy)
+        private static ReadOnlySpan<byte> CipherListFromEncryptionPolicy(EncryptionPolicy policy)
         {
             switch (policy)
             {
                 case EncryptionPolicy.RequireEncryption:
-                    return null;
+                    return default;
+#pragma warning disable SYSLIB0040 // NoEncryption and AllowNoEncryption are obsolete
                 case EncryptionPolicy.AllowNoEncryption:
-                    return AllowNoEncryptionDefault;
+                    return "ALL:eNULL\0"u8;
                 case EncryptionPolicy.NoEncryption:
-                    return NoEncryptionDefault;
+                    return "eNULL\0"u8;
+#pragma warning restore SYSLIB0040
                 default:
                     Debug.Fail($"Unknown EncryptionPolicy value ({policy})");
-                    return null;
+                    return default;
             }
         }
 
@@ -189,7 +197,7 @@ namespace System.Net.Security
             private const string SSL_TXT_Separator = ":";
             private static readonly byte[] EmptyString = new byte[1] { 0 };
 
-            private MemoryStream _ms;
+            private readonly MemoryStream _ms;
             private bool _first = true;
 
             public OpenSslStringBuilder() : base(new MemoryStream(), Encoding.ASCII)

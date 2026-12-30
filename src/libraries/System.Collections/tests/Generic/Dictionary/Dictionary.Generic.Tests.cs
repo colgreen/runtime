@@ -1,11 +1,12 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Common.System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
+using Microsoft.DotNet.XUnitExtensions;
 using Xunit;
 
 namespace System.Collections.Tests
@@ -15,6 +16,10 @@ namespace System.Collections.Tests
     /// </summary>
     public abstract class Dictionary_Generic_Tests<TKey, TValue> : IDictionary_Generic_Tests<TKey, TValue>
     {
+        protected override bool Enumerator_Empty_UsesSingletonInstance => true;
+        protected override bool Enumerator_Empty_Current_UndefinedOperation_Throws => true;
+        protected override bool Enumerator_Empty_ModifiedDuringEnumeration_ThrowsInvalidOperationException => false;
+
         protected override ModifyOperation ModifyEnumeratorThrows => ModifyOperation.Add | ModifyOperation.Insert;
 
         protected override ModifyOperation ModifyEnumeratorAllowed => ModifyOperation.Overwrite | ModifyOperation.Remove | ModifyOperation.Clear;
@@ -80,8 +85,36 @@ namespace System.Collections.Tests
             Assert.Equal(comparer, dictionary.Comparer);
         }
 
+        [Theory]
+        [InlineData(1)]
+        [InlineData(100)]
+        public void Dictionary_CreateWithCapacity_CapacityAtLeastPassedValue(int capacity)
+        {
+            Dictionary<TKey, TValue> dict = new Dictionary<TKey, TValue>(capacity);
+            Assert.True(capacity <= dict.Capacity);
+        }
+
         #endregion
 
+        #region Properties
+
+        public void DictResized_CapacityChanged()
+        {
+            var dict = (Dictionary<TKey, TValue>)GenericIDictionaryFactory(1);
+            int initialCapacity = dict.Capacity;
+
+            int seed = 85877;
+            for (int i = 0; i < dict.Capacity; i++)
+            {
+                dict.Add(CreateTKey(seed++), CreateTValue(seed++));
+            }
+
+            int afterCapacity = dict.Capacity;
+
+            Assert.True(afterCapacity > initialCapacity);
+        }
+
+        #endregion
         #region ContainsValue
 
         [Theory]
@@ -278,19 +311,69 @@ namespace System.Collections.Tests
 
         #endregion
 
+        #region Clear
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(17)]
+        [InlineData(100)]
+        public void Clear_AfterRemovingEntries_CanRefill(int count)
+        {
+            var dictionary = (Dictionary<TKey, TValue>)GenericIDictionaryFactory(count);
+            KeyValuePair<TKey, TValue>[] entries = dictionary.ToArray();
+            int capacity = dictionary.Capacity;
+
+            for (int cycle = 0; cycle < 3; cycle++)
+            {
+                for (int i = 0; i < entries.Length; i += 2)
+                {
+                    Assert.True(dictionary.Remove(entries[i].Key));
+                }
+
+                Dictionary<TKey, TValue>.Enumerator enumerator = dictionary.GetEnumerator();
+                dictionary.Clear();
+
+                Assert.Empty(dictionary);
+                Assert.Empty(dictionary.Keys);
+                Assert.Empty(dictionary.Values);
+                Assert.Equal(capacity, dictionary.Capacity);
+                Assert.False(enumerator.MoveNext());
+
+                foreach (KeyValuePair<TKey, TValue> entry in entries)
+                {
+                    Assert.False(dictionary.ContainsKey(entry.Key));
+                    ref TValue value = ref CollectionsMarshal.GetValueRefOrAddDefault(dictionary, entry.Key, out bool exists);
+                    Assert.False(exists);
+                    Assert.Equal(default(TValue), value);
+                    value = entry.Value;
+                }
+
+                CollectionAsserts.EqualUnordered<KeyValuePair<TKey, TValue>>(entries, dictionary);
+            }
+        }
+
+        #endregion
+
         #region EnsureCapacity
 
         [Theory]
         [MemberData(nameof(ValidCollectionSizes))]
-        public void EnsureCapacity_Generic_RequestingLargerCapacity_DoesInvalidateEnumeration(int count)
+        public void EnsureCapacity_Generic_RequestingLargerCapacity_DoesNotInvalidateEnumeration(int count)
         {
             var dictionary = (Dictionary<TKey, TValue>)(GenericIDictionaryFactory(count));
             var capacity = dictionary.EnsureCapacity(0);
+            var expected = new List<KeyValuePair<TKey, TValue>>(dictionary);
             var enumerator = dictionary.GetEnumerator();
 
-            dictionary.EnsureCapacity(capacity + 1); // Verify EnsureCapacity does invalidate enumeration
+            dictionary.EnsureCapacity(capacity + 1); // Growing keeps the entries at the same indices
 
-            Assert.Throws<InvalidOperationException>(() => enumerator.MoveNext());
+            foreach (KeyValuePair<TKey, TValue> pair in expected)
+            {
+                Assert.True(enumerator.MoveNext());
+                Assert.Equal(pair, enumerator.Current);
+            }
+            Assert.False(enumerator.MoveNext());
         }
 
         [Fact]
@@ -434,6 +517,16 @@ namespace System.Collections.Tests
             var dictionary = new Dictionary<TKey, TValue>(20);
             dictionary.TrimExcess(7);
             Assert.Equal(7, dictionary.EnsureCapacity(0));
+        }
+
+        [Theory]
+        [InlineData(132, 137)]
+        [InlineData(607, 613)]
+        public void TrimExcess_Generic_UsesNearestValidPrime(int requestedCapacity, int expectedCapacity)
+        {
+            var dictionary = new Dictionary<TKey, TValue>(1000);
+            dictionary.TrimExcess(requestedCapacity);
+            Assert.Equal(expectedCapacity, dictionary.Capacity);
         }
 
         [Theory]
@@ -612,8 +705,138 @@ namespace System.Collections.Tests
 
         #endregion
 
-        #region Non-randomized comparers
+        #region GetAlternateComparer
         [Fact]
+        public void GetAlternateLookup_FailsWhenIncompatible()
+        {
+            var dictionary = new Dictionary<string, string>(StringComparer.Ordinal);
+
+            dictionary.GetAlternateLookup<ReadOnlySpan<char>>();
+            Assert.True(dictionary.TryGetAlternateLookup<ReadOnlySpan<char>>(out _));
+
+            Assert.Throws<InvalidOperationException>(() => dictionary.GetAlternateLookup<ReadOnlySpan<byte>>());
+            Assert.Throws<InvalidOperationException>(() => dictionary.GetAlternateLookup<string>());
+            Assert.Throws<InvalidOperationException>(() => dictionary.GetAlternateLookup<int>());
+
+            Assert.False(dictionary.TryGetAlternateLookup<ReadOnlySpan<byte>>(out _));
+            Assert.False(dictionary.TryGetAlternateLookup<string>(out _));
+            Assert.False(dictionary.TryGetAlternateLookup<int>(out _));
+        }
+
+        public static IEnumerable<object[]> Dictionary_GetAlternateLookup_OperationsMatchUnderlyingDictionary_MemberData()
+        {
+            yield return new object[] { EqualityComparer<string>.Default };
+            yield return new object[] { StringComparer.Ordinal };
+            yield return new object[] { StringComparer.OrdinalIgnoreCase };
+            yield return new object[] { StringComparer.InvariantCulture };
+            yield return new object[] { StringComparer.InvariantCultureIgnoreCase };
+            yield return new object[] { StringComparer.CurrentCulture };
+            yield return new object[] { StringComparer.CurrentCultureIgnoreCase };
+        }
+
+        [Theory]
+        [MemberData(nameof(Dictionary_GetAlternateLookup_OperationsMatchUnderlyingDictionary_MemberData))]
+        public void Dictionary_GetAlternateLookup_OperationsMatchUnderlyingDictionary(IEqualityComparer<string> comparer)
+        {
+            // Test with a variety of comparers to ensure that the alternate lookup is consistent with the underlying dictionary
+            Dictionary<string, int> dictionary = new(comparer);
+            Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> lookup = dictionary.GetAlternateLookup<ReadOnlySpan<char>>();
+            Assert.Same(dictionary, lookup.Dictionary);
+            Assert.Same(lookup.Dictionary, lookup.Dictionary);
+
+            string actualKey;
+            int value;
+
+            // Add to the dictionary and validate that the lookup reflects the changes
+            dictionary["123"] = 123;
+            Assert.True(lookup.ContainsKey("123".AsSpan()));
+            Assert.True(lookup.TryGetValue("123".AsSpan(), out value));
+            Assert.Equal(123, value);
+            Assert.Equal(123, lookup["123".AsSpan()]);
+            Assert.False(lookup.TryAdd("123".AsSpan(), 321));
+            Assert.True(lookup.Remove("123".AsSpan()));
+            Assert.False(dictionary.ContainsKey("123"));
+            Assert.Throws<KeyNotFoundException>(() => lookup["123".AsSpan()]);
+
+            // Add via the lookup and validate that the dictionary reflects the changes
+            Assert.True(lookup.TryAdd("123".AsSpan(), 123));
+            Assert.True(dictionary.ContainsKey("123"));
+            lookup.TryGetValue("123".AsSpan(), out value);
+            Assert.Equal(123, value);
+            Assert.False(lookup.Remove("321".AsSpan(), out actualKey, out value));
+            Assert.Null(actualKey);
+            Assert.Equal(0, value);
+            Assert.True(lookup.Remove("123".AsSpan(), out actualKey, out value));
+            Assert.Equal("123", actualKey);
+            Assert.Equal(123, value);
+
+            // Ensure that case-sensitivity of the comparer is respected
+            lookup["a".AsSpan()] = 42;
+            if (dictionary.Comparer.Equals(EqualityComparer<string>.Default) ||
+                dictionary.Comparer.Equals(StringComparer.Ordinal) ||
+                dictionary.Comparer.Equals(StringComparer.InvariantCulture) ||
+                dictionary.Comparer.Equals(StringComparer.CurrentCulture))
+            {
+                Assert.True(lookup.TryGetValue("a".AsSpan(), out actualKey, out value));
+                Assert.Equal("a", actualKey);
+                Assert.Equal(42, value);
+                Assert.True(lookup.TryAdd("A".AsSpan(), 42));
+                Assert.True(lookup.Remove("a".AsSpan()));
+                Assert.False(lookup.Remove("a".AsSpan()));
+                Assert.True(lookup.Remove("A".AsSpan()));
+            }
+            else
+            {
+                Assert.True(lookup.TryGetValue("A".AsSpan(), out actualKey, out value));
+                Assert.Equal("a", actualKey);
+                Assert.Equal(42, value);
+                Assert.False(lookup.TryAdd("A".AsSpan(), 42));
+                Assert.True(lookup.Remove("A".AsSpan()));
+                Assert.False(lookup.Remove("a".AsSpan()));
+                Assert.False(lookup.Remove("A".AsSpan()));
+            }
+
+            // Validate overwrites
+            lookup["a".AsSpan()] = 42;
+            Assert.Equal(42, dictionary["a"]);
+            lookup["a".AsSpan()] = 43;
+            Assert.True(lookup.Remove("a".AsSpan(), out actualKey, out value));
+            Assert.Equal("a", actualKey);
+            Assert.Equal(43, value);
+
+            // Test adding multiple entries via the lookup
+            for (int i = 0; i < 10; i++)
+            {
+                Assert.Equal(i, dictionary.Count);
+                Assert.True(lookup.TryAdd(i.ToString().AsSpan(), i));
+                Assert.False(lookup.TryAdd(i.ToString().AsSpan(), i));
+            }
+
+            Assert.Equal(10, dictionary.Count);
+
+            // Test that the lookup and the dictionary agree on what's in and not in
+            for (int i = -1; i <= 10; i++)
+            {
+                Assert.Equal(dictionary.TryGetValue(i.ToString(), out int dv), lookup.TryGetValue(i.ToString().AsSpan(), out int lv));
+                Assert.Equal(dv, lv);
+            }
+
+            // Test removing multiple entries via the lookup
+            for (int i = 9; i >= 0; i--)
+            {
+                Assert.True(lookup.Remove(i.ToString().AsSpan(), out actualKey, out value));
+                Assert.Equal(i.ToString(), actualKey);
+                Assert.Equal(i, value);
+                Assert.False(lookup.Remove(i.ToString().AsSpan(), out actualKey, out value));
+                Assert.Null(actualKey);
+                Assert.Equal(0, value);
+                Assert.Equal(i, dictionary.Count);
+            }
+        }
+        #endregion
+
+        #region Non-randomized comparers
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsBinaryFormatterSupported))]
         public void Dictionary_Comparer_NonRandomizedStringComparers()
         {
             RunTest(null);

@@ -1,11 +1,13 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Xunit;
 using TestLibrary;
 
-class SetLastErrorTest
+public class SetLastErrorTest
 {
     private static class SetLastErrorNative
     {
@@ -28,7 +30,7 @@ class SetLastErrorTest
             int expected = Marshal.GetLastPInvokeError();
             SetLastErrorNative.SetError_Default(expected + 1, shouldSetError: true);
             int actual = Marshal.GetLastPInvokeError();
-            Assert.AreEqual(expected, actual);
+            Assert.Equal(expected, actual);
         }
 
         // SetLastError=false
@@ -36,7 +38,7 @@ class SetLastErrorTest
             int expected = Marshal.GetLastPInvokeError();
             SetLastErrorNative.SetError_False(expected + 1, shouldSetError: true);
             int actual = Marshal.GetLastPInvokeError();
-            Assert.AreEqual(expected, actual);
+            Assert.Equal(expected, actual);
         }
 
         // SetLastError=true
@@ -45,7 +47,7 @@ class SetLastErrorTest
             expected++;
             SetLastErrorNative.SetError_True(expected, shouldSetError: true);
             int actual = Marshal.GetLastPInvokeError();
-            Assert.AreEqual(expected, actual);
+            Assert.Equal(expected, actual);
         }
     }
 
@@ -59,10 +61,24 @@ class SetLastErrorTest
         // Calling a P/Invoke with SetLastError=true should clear any existing error.
         SetLastErrorNative.SetError_True(error, shouldSetError: false);
         int actual = Marshal.GetLastPInvokeError();
-        Assert.AreEqual(0, actual);
+        Assert.Equal(0, actual);
     }
 
-    static int Main(string[] args)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ReadLastSystemError() => Marshal.GetLastSystemError();
+
+    [Fact]
+    public static void ColdCallPreservesLastSystemError()
+    {
+        const int ExpectedError = 1234;
+        Marshal.SetLastSystemError(ExpectedError);
+        int actual = ReadLastSystemError();
+        Assert.Equal(ExpectedError, actual);
+    }
+    [ActiveIssue("needs triage", TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst)]
+    [Fact]
+    [ActiveIssue("https://github.com/dotnet/runtime/issues/91388", typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.PlatformDoesNotSupportNativeTestAssets))]
+    public static int TestEntryPoint()
     {
         try
         {

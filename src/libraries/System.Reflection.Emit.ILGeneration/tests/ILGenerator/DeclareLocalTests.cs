@@ -94,7 +94,6 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2383", TestRuntimes.Mono)]
         public void DeclareLocal_TypeCreated_ThrowsInvalidOperationException()
         {
             TypeBuilder type = Helpers.DynamicType(TypeAttributes.NotPublic);
@@ -107,7 +106,6 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2383", TestRuntimes.Mono)]
         public void DeclareLocal_GlobalFunctionsCreated_ThrowsInvalidOperationException()
         {
             ModuleBuilder module = Helpers.DynamicModule();
@@ -117,6 +115,17 @@ namespace System.Reflection.Emit.Tests
 
             module.CreateGlobalFunctions();
             Assert.Throws<InvalidOperationException>(() => ilGenerator.DeclareLocal(typeof(int)));
+        }
+
+        [Fact]
+        public void DeclareLocal_Pinned()
+        {
+            TypeBuilder type = Helpers.DynamicType(TypeAttributes.NotPublic);
+            MethodBuilder method = type.DefineMethod("TestMethod_Pinning", MethodAttributes.Public | MethodAttributes.Static);
+            ILGenerator generator = method.GetILGenerator();
+            Assert.True(generator.DeclareLocal(typeof(int).MakeByRefType(), true).IsPinned);
+            Assert.True(generator.DeclareLocal(typeof(object), true).IsPinned);
+            Assert.True(generator.DeclareLocal(typeof(byte), true).IsPinned);
         }
 
         private void VerifyDeclareLocal(ILGenerator generator)

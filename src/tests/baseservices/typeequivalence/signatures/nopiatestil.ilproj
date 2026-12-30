@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk.IL">
+  <ItemGroup>
+    <Compile Include="nopiatestil.il" />
+    <ProjectReference Include="basetestclassesil.ilproj" />
+    <ProjectReference Include="testclassesil.ilproj" />
+    <ProjectReference Include="$(TestLibraryProjectPath)" />
+  </ItemGroup>
+</Project>

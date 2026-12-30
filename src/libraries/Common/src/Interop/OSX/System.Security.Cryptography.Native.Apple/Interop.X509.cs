@@ -14,38 +14,44 @@ internal static partial class Interop
 {
     internal static partial class AppleCrypto
     {
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern int AppleCryptoNative_X509GetRawData(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_X509GetRawData(
             SafeSecCertificateHandle cert,
             out SafeCFDataHandle cfDataOut,
             out int pOSStatus);
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern int AppleCryptoNative_X509GetSubjectSummary(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_X509GetSubjectSummary(
             SafeSecCertificateHandle cert,
             out SafeCFStringHandle cfSubjectSummaryOut);
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern int AppleCryptoNative_X509GetPublicKey(SafeSecCertificateHandle cert, out SafeSecKeyRefHandle publicKey, out int pOSStatus);
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_X509GetPublicKey(SafeSecCertificateHandle cert, out SafeSecKeyRefHandle publicKey);
 
         internal static X509ContentType X509GetContentType(ReadOnlySpan<byte> data)
-            => X509GetContentType(ref MemoryMarshal.GetReference(data), data.Length);
+        {
+            // SAFETY: To be audited
+            unsafe
+            {
+                return X509GetContentType(ref MemoryMarshal.GetReference(data), data.Length);
+            }
+        }
 
-        [DllImport(Libraries.AppleCryptoNative, EntryPoint = "AppleCryptoNative_X509GetContentType")]
-        private static extern X509ContentType X509GetContentType(ref byte pbData, int cbData);
+        [LibraryImport(Libraries.AppleCryptoNative, EntryPoint = "AppleCryptoNative_X509GetContentType")]
+        private static unsafe partial X509ContentType X509GetContentType(ref byte pbData, int cbData);
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern int AppleCryptoNative_X509CopyCertFromIdentity(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_X509CopyCertFromIdentity(
             SafeSecIdentityHandle identity,
             out SafeSecCertificateHandle cert);
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern int AppleCryptoNative_X509CopyPrivateKeyFromIdentity(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_X509CopyPrivateKeyFromIdentity(
             SafeSecIdentityHandle identity,
             out SafeSecKeyRefHandle key);
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern int AppleCryptoNative_X509DemuxAndRetainHandle(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_X509DemuxAndRetainHandle(
             IntPtr handle,
             out SafeSecCertificateHandle certHandle,
             out SafeSecIdentityHandle identityHandle);
@@ -55,10 +61,15 @@ internal static partial class Interop
             int osStatus;
             SafeCFDataHandle data;
 
-            int ret = AppleCryptoNative_X509GetRawData(
-                cert,
-                out data,
-                out osStatus);
+            int ret;
+            // SAFETY: To be audited
+            unsafe
+            {
+                ret = AppleCryptoNative_X509GetRawData(
+                    cert,
+                    out data,
+                    out osStatus);
+            }
 
             using (data)
             {
@@ -81,9 +92,14 @@ internal static partial class Interop
         {
             SafeCFStringHandle subjectSummary;
 
-            int ret = AppleCryptoNative_X509GetSubjectSummary(
-                cert,
-                out subjectSummary);
+            int ret;
+            // SAFETY: To be audited
+            unsafe
+            {
+                ret = AppleCryptoNative_X509GetSubjectSummary(
+                    cert,
+                    out subjectSummary);
+            }
 
             using (subjectSummary)
             {
@@ -105,7 +121,12 @@ internal static partial class Interop
         internal static SafeSecKeyRefHandle X509GetPrivateKeyFromIdentity(SafeSecIdentityHandle identity)
         {
             SafeSecKeyRefHandle key;
-            int osStatus = AppleCryptoNative_X509CopyPrivateKeyFromIdentity(identity, out key);
+            int osStatus;
+            // SAFETY: To be audited
+            unsafe
+            {
+                osStatus = AppleCryptoNative_X509CopyPrivateKeyFromIdentity(identity, out key);
+            }
 
             if (osStatus != 0)
             {
@@ -125,8 +146,12 @@ internal static partial class Interop
         internal static SafeSecKeyRefHandle X509GetPublicKey(SafeSecCertificateHandle cert)
         {
             SafeSecKeyRefHandle publicKey;
-            int osStatus;
-            int ret = AppleCryptoNative_X509GetPublicKey(cert, out publicKey, out osStatus);
+            int ret;
+            // SAFETY: To be audited
+            unsafe
+            {
+                ret = AppleCryptoNative_X509GetPublicKey(cert, out publicKey);
+            }
 
             if (ret == 1)
             {
@@ -134,11 +159,6 @@ internal static partial class Interop
             }
 
             publicKey.Dispose();
-
-            if (ret == 0)
-            {
-                throw CreateExceptionForOSStatus(osStatus);
-            }
 
             Debug.Fail($"Unexpected return value {ret}");
             throw new CryptographicException();

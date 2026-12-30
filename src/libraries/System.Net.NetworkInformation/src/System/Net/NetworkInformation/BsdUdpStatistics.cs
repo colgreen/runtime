@@ -16,9 +16,13 @@ namespace System.Net.NetworkInformation
         public BsdUdpStatistics()
         {
             Interop.Sys.UdpGlobalStatistics statistics;
-            if (Interop.Sys.GetUdpGlobalStatistics(out statistics) == -1)
+            // SAFETY: To be audited
+            unsafe
             {
-                throw new NetworkInformationException(SR.net_PInvokeError);
+                if (Interop.Sys.GetUdpGlobalStatistics(&statistics) == -1)
+                {
+                    throw new NetworkInformationException(SR.net_PInvokeError);
+                }
             }
 
             _datagramsReceived = (long)statistics.DatagramsReceived;

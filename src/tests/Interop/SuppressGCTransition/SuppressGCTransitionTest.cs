@@ -6,6 +6,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Xunit;
 using TestLibrary;
 
 unsafe static class SuppressGCTransitionNative
@@ -94,7 +95,10 @@ unsafe static class SuppressGCTransitionNative
             $"lib{nameof(SuppressGCTransitionNative)}.dylib",
         };
 
-        string binDir = AppContext.BaseDirectory;
+        // NativeAOT executables are in a native subdirectory of the test assets.
+        string binDir = Utilities.IsNativeAot
+            ? new DirectoryInfo(AppContext.BaseDirectory).Parent.FullName
+            : Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
         foreach (var ln in libNames)
         {
             if (NativeLibrary.TryLoad(Path.Combine(binDir, ln), out IntPtr mod))
@@ -107,7 +111,7 @@ unsafe static class SuppressGCTransitionNative
     }
 }
 
-unsafe class SuppressGCTransitionTest
+public unsafe class SuppressGCTransitionTest
 {
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int Inline_NoGCTransition(int expected)
@@ -115,7 +119,7 @@ unsafe class SuppressGCTransitionTest
         Console.WriteLine($"{nameof(Inline_NoGCTransition)} ({expected}) ...");
         int n;
         int ret = SuppressGCTransitionNative.NextUInt_Inline_NoGCTransition(&n);
-        Assert.AreEqual(expected, n);
+        Assert.Equal(expected, n);
         CheckGCMode.Validate(transitionSuppressed: true, ret);
         return n + 1;
     }
@@ -125,7 +129,7 @@ unsafe class SuppressGCTransitionTest
         Console.WriteLine($"{nameof(Inline_GCTransition)} ({expected}) ...");
         int n;
         int ret = SuppressGCTransitionNative.NextUInt_Inline_GCTransition(&n);
-        Assert.AreEqual(expected, n);
+        Assert.Equal(expected, n);
         CheckGCMode.Validate(transitionSuppressed: false, ret);
         return n + 1;
     }
@@ -135,7 +139,7 @@ unsafe class SuppressGCTransitionTest
         Console.WriteLine($"{nameof(NoInline_NoGCTransition)} ({expected}) ...");
         int n;
         bool ret = SuppressGCTransitionNative.NextUInt_NoInline_NoGCTransition(&n);
-        Assert.AreEqual(expected, n);
+        Assert.Equal(expected, n);
         CheckGCMode.Validate(transitionSuppressed: true, ret);
         return n + 1;
     }
@@ -145,7 +149,7 @@ unsafe class SuppressGCTransitionTest
         Console.WriteLine($"{nameof(NoInline_GCTransition)} ({expected}) ...");
         int n;
         bool ret = SuppressGCTransitionNative.NextUInt_NoInline_GCTransition(&n);
-        Assert.AreEqual(expected, n);
+        Assert.Equal(expected, n);
         CheckGCMode.Validate(transitionSuppressed: false, ret);
         return n + 1;
     }
@@ -157,18 +161,18 @@ unsafe class SuppressGCTransitionTest
 
         {
             bool ret = SuppressGCTransitionNative.NextUInt_NoInline_GCTransition(&n);
-            Assert.AreEqual(expected++, n);
+            Assert.Equal(expected++, n);
             CheckGCMode.Validate(transitionSuppressed: false, ret);
             ret = SuppressGCTransitionNative.NextUInt_NoInline_NoGCTransition(&n);
-            Assert.AreEqual(expected++, n);
+            Assert.Equal(expected++, n);
             CheckGCMode.Validate(transitionSuppressed: true, ret);
         }
         {
             int ret = SuppressGCTransitionNative.NextUInt_Inline_GCTransition(&n);
-            Assert.AreEqual(expected++, n);
+            Assert.Equal(expected++, n);
             CheckGCMode.Validate(transitionSuppressed: false, ret);
             ret = SuppressGCTransitionNative.NextUInt_Inline_NoGCTransition(&n);
-            Assert.AreEqual(expected++, n);
+            Assert.Equal(expected++, n);
             CheckGCMode.Validate(transitionSuppressed: true, ret);
         }
         return n + 1;
@@ -187,7 +191,7 @@ unsafe class SuppressGCTransitionTest
         // Use the non-optimized version at the end so a GC poll is not
         // inserted here as well.
         SuppressGCTransitionNative.NextUInt_NoInline_GCTransition(&n);
-        Assert.AreEqual(expected + count, n);
+        Assert.Equal(expected + count, n);
         return n + 1;
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -196,7 +200,7 @@ unsafe class SuppressGCTransitionTest
         Console.WriteLine($"{nameof(Inline_NoGCTransition)} ({expected}) ...");
         int n;
         int ret = SuppressGCTransitionNative.GetNextUIntFunctionPointer_Inline_NoGCTransition()(&n);
-        Assert.AreEqual(expected, n);
+        Assert.Equal(expected, n);
         CheckGCMode.Validate(transitionSuppressed: true, ret);
         return n + 1;
     }
@@ -206,7 +210,7 @@ unsafe class SuppressGCTransitionTest
         Console.WriteLine($"{nameof(Inline_GCTransition)} ({expected}) ...");
         int n;
         int ret = SuppressGCTransitionNative.GetNextUIntFunctionPointer_Inline_GCTransition()(&n);
-        Assert.AreEqual(expected, n);
+        Assert.Equal(expected, n);
         CheckGCMode.Validate(transitionSuppressed: false, ret);
         return n + 1;
     }
@@ -216,7 +220,7 @@ unsafe class SuppressGCTransitionTest
         Console.WriteLine($"{nameof(NoInline_NoGCTransition)} ({expected}) ...");
         int n;
         bool ret = SuppressGCTransitionNative.GetNextUIntFunctionPointer_NoInline_NoGCTransition()(&n);
-        Assert.AreEqual(expected, n);
+        Assert.Equal(expected, n);
         CheckGCMode.Validate(transitionSuppressed: true, ret);
         return n + 1;
     }
@@ -226,7 +230,7 @@ unsafe class SuppressGCTransitionTest
         Console.WriteLine($"{nameof(NoInline_GCTransition)} ({expected}) ...");
         int n;
         bool ret = SuppressGCTransitionNative.GetNextUIntFunctionPointer_NoInline_GCTransition()(&n);
-        Assert.AreEqual(expected, n);
+        Assert.Equal(expected, n);
         CheckGCMode.Validate(transitionSuppressed: false, ret);
         return n + 1;
     }
@@ -244,11 +248,11 @@ unsafe class SuppressGCTransitionTest
 
         MethodInfo callNextUInt = typeof(FunctionPointer).GetMethod("Call_NextUInt");
         int ret = (int)callNextUInt.Invoke(null, new object[] { fptr, boxedN });
-        Assert.AreEqual(expected, n);
+        Assert.Equal(expected, n);
         CheckGCMode.Validate(transitionSuppressed: false, ret);
         return n + 1;
     }
-    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int ReturnInt(int value)
     {
         return value;
@@ -273,7 +277,7 @@ unsafe class SuppressGCTransitionTest
         // Call function with same (blittable) signature, but without SuppressGCTransition.
         // IL stub should not be re-used, GC transition should occur, and callback should be invoked.
         SuppressGCTransitionNative.InvokeCallbackFuncPtr_Inline_GCTransition(&ReturnInt, &n);
-        Assert.AreEqual(expected++, n);
+        Assert.Equal(expected++, n);
 
         // Call function that has SuppressGCTransition
         SuppressGCTransitionNative.InvokeCallbackFuncPtr_NoInline_NoGCTransition(null, null);
@@ -281,76 +285,33 @@ unsafe class SuppressGCTransitionTest
         // Call function with same (non-blittable) signature, but without SuppressGCTransition
         // IL stub should not be re-used, GC transition should occur, and callback should be invoked.
         SuppressGCTransitionNative.InvokeCallbackFuncPtr_NoInline_GCTransition(&ReturnInt, &n);
-        Assert.AreEqual(expected++, n);
+        Assert.Equal(expected++, n);
 
         return n + 1;
     }
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int ILStubCache_GCTransition_NoGCTransition(int expected)
+
+    [ActiveIssue("https://github.com/dotnet/runtime/issues/64127", typeof(PlatformDetection), nameof(PlatformDetection.PlatformDoesNotSupportNativeTestAssets))]
+    [Xunit.SkipOnCoreClrAttribute("Depends on marshalled pinvoke calli", RuntimeTestModes.InterpreterActive)]
+    [Fact]
+    public static void TestEntryPoint()
     {
-        // This test uses a callback marked UnmanagedCallersOnly as a way to verify that
-        // SuppressGCTransition is taken into account when caching IL stubs.
-        // It calls functions with the same signature, differing only in SuppressGCTransition.
-        // When calling an UnmanagedCallersOnly method, the runtime validates that the GC is in
-        // pre-emptive mode. If not, it throws a fatal error that cannot be caught and crashes.
-        Console.WriteLine($"{nameof(ILStubCache_GCTransition_NoGCTransition)} ({expected}) ...");
+        CheckGCMode.Initialize(&SuppressGCTransitionNative.SetIsInCooperativeModeFunction);
 
-        int n;
-
-        void* cb = (delegate* unmanaged[Cdecl]<int, int>)&ReturnInt;
-
-        // Call function that does not have SuppressGCTransition
-        SuppressGCTransitionNative.InvokeCallbackVoidPtr_Inline_GCTransition(cb, &n);
-        Assert.AreEqual(expected++, n);
-
-        // Call function with same (blittable) signature, but with SuppressGCTransition.
-        // IL stub should not be re-used, GC transition not should occur, and callback invocation should fail.
-        SuppressGCTransitionNative.InvokeCallbackVoidPtr_Inline_NoGCTransition(cb, &n);
-        Assert.AreEqual(expected++, n);
-
-        // Call function that does not have SuppressGCTransition
-        SuppressGCTransitionNative.InvokeCallbackVoidPtr_NoInline_GCTransition(cb, &n);
-        Assert.AreEqual(expected++, n);
-
-        // Call function with same (non-blittable) signature, but with SuppressGCTransition
-        // IL stub should not be re-used, GC transition not should occur, and callback invocation should fail.
-        expected = n + 1;
-        SuppressGCTransitionNative.InvokeCallbackVoidPtr_NoInline_NoGCTransition(cb, &n);
-        Assert.AreEqual(expected++, n);
-
-        return n + 1;
-    }
-    public static int Main(string[] args)
-    {
-        try
+        int n = 1;
+        n = Inline_NoGCTransition(n);
+        n = Inline_GCTransition(n);
+        n = NoInline_NoGCTransition(n);
+        n = NoInline_GCTransition(n);
+        n = Mixed(n);
+        n = Mixed_TightLoop(n);
+        if (PlatformDetection.SupportsNativeLibraryLoad)
         {
-            CheckGCMode.Initialize(&SuppressGCTransitionNative.SetIsInCooperativeModeFunction);
-
-            int n = 1;
-            n = Inline_NoGCTransition(n);
-            n = Inline_GCTransition(n);
-            n = NoInline_NoGCTransition(n);
-            n = NoInline_GCTransition(n);
-            n = Mixed(n);
-            n = Mixed_TightLoop(n);
             n = Inline_NoGCTransition_FunctionPointer(n);
             n = Inline_GCTransition_FunctionPointer(n);
             n = NoInline_NoGCTransition_FunctionPointer(n);
             n = NoInline_GCTransition_FunctionPointer(n);
             n = CallAsFunctionPointer(n);
-            n = ILStubCache_NoGCTransition_GCTransition(n);
-
-            if (args.Length != 0 && args[0].Equals("ILStubCache", StringComparison.OrdinalIgnoreCase))
-            {
-                // This test intentionally results in a fatal error, so only run when manually specified
-                n = ILStubCache_GCTransition_NoGCTransition(n);
-            }
         }
-        catch (Exception e)
-        {
-            Console.WriteLine(e.ToString());
-            return 101;
-        }
-        return 100;
+        n = ILStubCache_NoGCTransition_GCTransition(n);
     }
 }

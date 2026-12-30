@@ -11,12 +11,13 @@ internal static partial class Interop
 {
     internal static partial class CoreFoundation
     {
-        internal enum CFNumberType
+        // CFNumberType is based on CFIndex, which is 64-bit on supported Apple platforms.
+        internal enum CFNumberType : long
         {
             kCFNumberIntType = 9,
         }
 
-        [DllImport(Libraries.CoreFoundationLibrary)]
-        private static extern int CFNumberGetValue(IntPtr handle, CFNumberType type, out int value);
+        [LibraryImport(Libraries.CoreFoundationLibrary)]
+        private static unsafe partial byte CFNumberGetValue(IntPtr handle, CFNumberType type, int* value);
     }
 }

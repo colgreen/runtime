@@ -4,13 +4,9 @@
 using System;
 using System.IO;
 
-#if MS_IO_REDIST
-namespace Microsoft.IO.Enumeration
-#else
 namespace System.IO.Enumeration
-#endif
 {
-    /// <summary>Provides a lower level view of <see cref="System.IO.FileSystemInfo" /> to help process and filter find results.</summary>
+    /// <summary>Provides a lower level view of <see cref="FileSystemInfo" /> to help process and filter find results.</summary>
     public ref partial struct FileSystemEntry
     {
         /// <summary>Returns the full path for the find results, based on the initially provided path.</summary>
@@ -43,7 +39,7 @@ namespace System.IO.Enumeration
             if (Path.EndsInDirectorySeparator(OriginalRootDirectory) && PathInternal.StartsWithDirectorySeparator(relativePath))
                 relativePath = relativePath.Slice(1);
 
-            return Path.Join(OriginalRootDirectory, relativePath, FileName);
+            return Join(OriginalRootDirectory, relativePath, FileName);
         }
     }
 }

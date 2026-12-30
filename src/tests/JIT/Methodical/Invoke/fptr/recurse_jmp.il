@@ -5,13 +5,15 @@
 
 
 
+.assembly extern Microsoft.DotNet.XUnitExtensions { .publickeytoken = (31 BF 38 56 AD 36 4E 35 ) }
+.assembly extern TestLibrary { .ver 0:0:0:0 }
 .assembly extern mscorlib { }
 .assembly extern System.Console
 {
   .publickeytoken = (B0 3F 5F 7F 11 D5 0A 3A )
   .ver 4:0:0:0
 }
-.assembly 'recurse'// as "recurse"
+.assembly ASSEMBLY_NAME// as "recurse"
 {
 
   //  .custom instance void ['mscorlib']System.Diagnostics.DebuggableAttribute::.ctor(bool,
@@ -19,11 +21,11 @@
   
   
 }
-.module 'recurse.exe'
+.assembly extern xunit.core {}
 // MVID: {885F4995-E80A-480B-BB9B-30139BED90E1}
-.namespace TestCase
+.namespace TestCase_recurse_jmp_il
 {
-  .class private auto ansi Test extends ['mscorlib']System.Object
+  .class public auto ansi Test extends ['mscorlib']System.Object
   {
     .method private hidebysig static int32 
             Fact1(int32& arg,
@@ -53,7 +55,7 @@
       IL_0010:  sub
       IL_0011:  stind.i4
       			
-      			jmp			int32 TestCase.Test::Fact1(int32&, int32&)
+      			jmp			int32 TestCase_recurse_jmp_il.Test::Fact1(int32&, int32&)
       			ldc.i4.0
       			
       end_of_method:
@@ -61,9 +63,13 @@
 
     } // end of method 'Test::Fact1'
 
-    .method private hidebysig static int32
+    .method public hidebysig static int32
             Main() il managed
     {
+      .custom instance void [Microsoft.DotNet.XUnitExtensions]Xunit.ConditionalFactAttribute::.ctor(class [mscorlib]System.Type, string[]) = {
+          type([TestLibrary]TestLibrary.PlatformDetection)
+          string[1] ('IsJmpInstructionSupported')
+      }
       .entrypoint
       // Code size       72 (0x48)
       .maxstack  2
@@ -76,7 +82,7 @@
       IL_0003:  stloc.1
       IL_0004:  ldloca.s   V_0
       IL_0006:  ldloca.s   V_1
-      IL_0008:  call       int32 TestCase.Test::Fact1(int32&,
+      IL_0008:  call       int32 TestCase_recurse_jmp_il.Test::Fact1(int32&,
                                                       int32&)
       IL_000d:  ldc.i4     0x12345
       IL_0012:  beq.s      IL_0022
@@ -121,6 +127,6 @@
 
   } // end of class 'Test'
 
-} // end of namespace 'TestCase'
+} // end of namespace 'TestCase_recurse_jmp_il'
 
 //*********** DISASSEMBLY COMPLETE ***********************

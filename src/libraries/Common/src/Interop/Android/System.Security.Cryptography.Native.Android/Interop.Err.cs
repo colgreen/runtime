@@ -4,37 +4,45 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
 using System.Security.Cryptography;
 
 internal static partial class Interop
 {
     internal static partial class Crypto
     {
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "CryptoNative_ErrClearError")]
-        internal static extern ulong ErrClearError();
+        // SAFETY: No-op.
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "CryptoNative_ErrClearError")]
+        internal static safe partial void ErrClearError();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "CryptoNative_ErrGetErrorAlloc")]
-        private static extern ulong ErrGetErrorAlloc([MarshalAs(UnmanagedType.Bool)] out bool isAllocFailure);
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "CryptoNative_ErrGetErrorAlloc")]
+        private static unsafe partial ulong ErrGetErrorAlloc([MarshalAs(UnmanagedType.Bool)] out bool isAllocFailure);
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "CryptoNative_ErrPeekError")]
-        internal static extern ulong ErrPeekError();
+        // SAFETY: Returns a constant.
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "CryptoNative_ErrPeekError")]
+        internal static safe partial ulong ErrPeekError();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "CryptoNative_ErrPeekLastError")]
-        internal static extern ulong ErrPeekLastError();
+        // SAFETY: Returns a constant.
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "CryptoNative_ErrPeekLastError")]
+        internal static safe partial ulong ErrPeekLastError();
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "CryptoNative_ErrReasonErrorString")]
-        internal static extern IntPtr ErrReasonErrorString(ulong error);
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "CryptoNative_ErrReasonErrorString")]
+        internal static unsafe partial IntPtr ErrReasonErrorString(ulong error);
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "CryptoNative_ErrErrorStringN")]
-        private static extern unsafe void ErrErrorStringN(ulong e, byte* buf, int len);
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "CryptoNative_ErrErrorStringN")]
+        private static unsafe partial void ErrErrorStringN(ulong e, byte* buf, int len);
 
-        private static unsafe string ErrErrorStringN(ulong error)
+        private static string ErrErrorStringN(ulong error)
         {
             var buffer = new byte[1024];
             fixed (byte* buf = &buffer[0])
             {
-                ErrErrorStringN(error, buf, buffer.Length);
-                return Marshal.PtrToStringAnsi((IntPtr)buf)!;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    ErrErrorStringN(error, buf, buffer.Length);
+                }
+                return Utf8StringMarshaller.ConvertToManaged(buf)!;
             }
         }
 
@@ -54,7 +62,12 @@ internal static partial class Interop
             // whenever an Exception is desired, and report the exception
             // related to the last value in the queue.
             bool isAllocFailure;
-            ulong error = ErrGetErrorAlloc(out isAllocFailure);
+            ulong error;
+            // SAFETY: To be audited
+            unsafe
+            {
+                error = ErrGetErrorAlloc(out isAllocFailure);
+            }
             ulong lastRead = error;
             bool lastIsAllocFailure = isAllocFailure;
 
@@ -65,7 +78,11 @@ internal static partial class Interop
                 error = lastRead;
                 isAllocFailure = lastIsAllocFailure;
 
-                lastRead = ErrGetErrorAlloc(out lastIsAllocFailure);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    lastRead = ErrGetErrorAlloc(out lastIsAllocFailure);
+                }
             }
 
             // If we're in an error flow which results in an Exception, but
@@ -94,7 +111,9 @@ internal static partial class Interop
         {
             if (handle == null || handle.IsInvalid)
             {
-                throw CreateOpenSslCryptographicException();
+                Exception e = CreateOpenSslCryptographicException();
+                handle?.Dispose();
+                throw e;
             }
         }
 

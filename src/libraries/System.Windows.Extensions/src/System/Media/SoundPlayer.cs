@@ -3,6 +3,7 @@
 
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
@@ -18,7 +19,7 @@ namespace System.Media
         private const int BlockSize = 1024;
         private const int DefaultLoadTimeout = 10000; // 10 secs
 
-        private Uri _uri;
+        private Uri? _uri;
         private string _soundLocation = string.Empty;
         private int _loadTimeout = DefaultLoadTimeout;
 
@@ -28,16 +29,16 @@ namespace System.Media
         // the worker copyTask
         // we start the worker copyTask ONLY from entry points in the SoundPlayer API
         // we also set the tread to null only from the entry points in the SoundPlayer API
-        private Task _copyTask;
-        private CancellationTokenSource _copyTaskCancellation;
+        private Task? _copyTask;
+        private CancellationTokenSource? _copyTaskCancellation;
 
         // local buffer information
         private int _currentPos;
-        private Stream _stream;
-        private Exception _lastLoadException;
+        private Stream? _stream;
+        private Exception? _lastLoadException;
         private bool _doesLoadAppearSynchronous;
-        private byte[] _streamData;
-        private AsyncOperation _asyncOperation;
+        private byte[]? _streamData;
+        private AsyncOperation? _asyncOperation;
         private readonly SendOrPostCallback _loadAsyncOperationCompleted;
 
         // event
@@ -55,11 +56,15 @@ namespace System.Media
             SetupSoundLocation(soundLocation ?? string.Empty);
         }
 
-        public SoundPlayer(Stream stream) : this()
+        public SoundPlayer(Stream? stream) : this()
         {
             _stream = stream;
         }
 
+#if NET
+        [Obsolete(Obsoletions.LegacyFormatterImplMessage, DiagnosticId = Obsoletions.LegacyFormatterImplDiagId, UrlFormat = Obsoletions.SharedUrlFormat)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
+#endif
         protected SoundPlayer(SerializationInfo serializationInfo, StreamingContext context)
         {
             throw new PlatformNotSupportedException();
@@ -84,10 +89,7 @@ namespace System.Media
             get => _soundLocation;
             set
             {
-                if (value == null)
-                {
-                    value = string.Empty;
-                }
+                value ??= string.Empty;
 
                 if (_soundLocation.Equals(value))
                 {
@@ -99,7 +101,7 @@ namespace System.Media
             }
         }
 
-        public Stream Stream
+        public Stream? Stream
         {
             get
             {
@@ -126,7 +128,7 @@ namespace System.Media
 
         public bool IsLoadCompleted { get; private set; }
 
-        public object Tag { get; set; }
+        public object? Tag { get; set; }
 
         public void LoadAsync()
         {
@@ -161,9 +163,9 @@ namespace System.Media
             LoadStream(false);
         }
 
-        private void LoadAsyncOperationCompleted(object arg)
+        private void LoadAsyncOperationCompleted(object? arg)
         {
-            OnLoadCompleted((AsyncCompletedEventArgs)arg);
+            OnLoadCompleted((AsyncCompletedEventArgs)arg!);
         }
 
         // called for loading a stream synchronously
@@ -222,13 +224,22 @@ namespace System.Media
                 IsLoadCompleted = true;
 
                 ValidateSoundFile(localPath);
-                Interop.WinMM.PlaySound(localPath, IntPtr.Zero, Interop.WinMM.SND_NODEFAULT | flags);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Interop.WinMM.PlaySound(localPath, IntPtr.Zero, Interop.WinMM.SND_NODEFAULT | flags);
+                }
             }
             else
             {
                 LoadSync();
+                Debug.Assert(_streamData != null);
                 ValidateSoundData(_streamData);
-                Interop.WinMM.PlaySound(_streamData, IntPtr.Zero, Interop.WinMM.SND_MEMORY | Interop.WinMM.SND_NODEFAULT | flags);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Interop.WinMM.PlaySound(_streamData, IntPtr.Zero, Interop.WinMM.SND_MEMORY | Interop.WinMM.SND_NODEFAULT | flags);
+                }
             }
         }
 
@@ -271,7 +282,9 @@ namespace System.Media
                 _stream = webResponse.GetResponseStream();
             }
 
-            if (_stream.CanSeek)
+            // DO NOT assert - NRE is expected for null stream
+            // See SoundPlayerTests.Load_NullStream_ThrowsNullReferenceException
+            if (_stream!.CanSeek)
             {
                 // if we can get data synchronously, then get it
                 LoadStream(true);
@@ -304,12 +317,12 @@ namespace System.Media
 
         private void LoadStream(bool loadSync)
         {
-            if (loadSync && _stream.CanSeek)
+            if (loadSync && _stream!.CanSeek)
             {
                 int streamLen = (int)_stream.Length;
                 _currentPos = 0;
                 _streamData = new byte[streamLen];
-                _stream.Read(_streamData, 0, streamLen);
+                _stream.ReadExactly(_streamData);
                 IsLoadCompleted = true;
                 OnLoadCompleted(new AsyncCompletedEventArgs(null, false, null));
             }
@@ -339,9 +352,9 @@ namespace System.Media
             LoadAndPlay(Interop.WinMM.SND_LOOP | Interop.WinMM.SND_ASYNC);
         }
 
-        private static Uri ResolveUri(string partialUri)
+        private static Uri? ResolveUri(string partialUri)
         {
-            Uri result = null;
+            Uri? result = null;
             try
             {
                 result = new Uri(partialUri);
@@ -399,7 +412,7 @@ namespace System.Media
             }
         }
 
-        private void SetupStream(Stream stream)
+        private void SetupStream(Stream? stream)
         {
             if (_copyTask != null)
             {
@@ -420,10 +433,14 @@ namespace System.Media
 
         public void Stop()
         {
-            Interop.WinMM.PlaySound((byte[])null, IntPtr.Zero, Interop.WinMM.SND_PURGE);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.WinMM.PlaySound((byte[]?)null, IntPtr.Zero, Interop.WinMM.SND_PURGE);
+            }
         }
 
-        public event AsyncCompletedEventHandler LoadCompleted
+        public event AsyncCompletedEventHandler? LoadCompleted
         {
             add
             {
@@ -435,7 +452,7 @@ namespace System.Media
             }
         }
 
-        public event EventHandler SoundLocationChanged
+        public event EventHandler? SoundLocationChanged
         {
             add
             {
@@ -447,7 +464,7 @@ namespace System.Media
             }
         }
 
-        public event EventHandler StreamChanged
+        public event EventHandler? StreamChanged
         {
             add
             {
@@ -461,21 +478,22 @@ namespace System.Media
 
         protected virtual void OnLoadCompleted(AsyncCompletedEventArgs e)
         {
-            ((AsyncCompletedEventHandler)Events[s_eventLoadCompleted])?.Invoke(this, e);
+            ((AsyncCompletedEventHandler?)Events[s_eventLoadCompleted])?.Invoke(this, e);
         }
 
         protected virtual void OnSoundLocationChanged(EventArgs e)
         {
-            ((EventHandler)Events[s_eventSoundLocationChanged])?.Invoke(this, e);
+            ((EventHandler?)Events[s_eventSoundLocationChanged])?.Invoke(this, e);
         }
 
         protected virtual void OnStreamChanged(EventArgs e)
         {
-            ((EventHandler)Events[s_eventStreamChanged])?.Invoke(this, e);
+            ((EventHandler?)Events[s_eventStreamChanged])?.Invoke(this, e);
         }
 
         private async Task CopyStreamAsync(CancellationToken cancellationToken)
         {
+            Exception? exception = null;
             try
             {
                 // setup the http stream
@@ -484,7 +502,7 @@ namespace System.Media
 #pragma warning disable SYSLIB0014 // WebRequest, HttpWebRequest, ServicePoint, and WebClient are obsolete. Use HttpClient instead.
                     WebRequest webRequest = WebRequest.Create(_uri);
 #pragma warning restore SYSLIB0014
-                    using (cancellationToken.Register(r => ((WebRequest)r).Abort(), webRequest))
+                    using (cancellationToken.Register(r => ((WebRequest)r!).Abort(), webRequest))
                     {
                         WebResponse webResponse = await webRequest.GetResponseAsync().ConfigureAwait(false);
                         _stream = webResponse.GetResponseStream();
@@ -493,6 +511,7 @@ namespace System.Media
 
                 _streamData = new byte[BlockSize];
 
+                Debug.Assert(_stream != null);
                 int readBytes = await _stream.ReadAsync(_streamData.AsMemory(_currentPos, BlockSize), cancellationToken).ConfigureAwait(false);
                 int totalBytes = readBytes;
 
@@ -508,30 +527,35 @@ namespace System.Media
                     readBytes = await _stream.ReadAsync(_streamData.AsMemory(_currentPos, BlockSize), cancellationToken).ConfigureAwait(false);
                     totalBytes += readBytes;
                 }
-
-                _lastLoadException = null;
             }
-            catch (Exception exception)
+            catch (Exception ex)
             {
-                _lastLoadException = exception;
+                exception = ex;
             }
 
+            _lastLoadException = exception;
             IsLoadCompleted = true;
             _semaphore.Set();
 
             if (!_doesLoadAppearSynchronous)
             {
                 // Post notification back to the UI thread.
-                AsyncCompletedEventArgs ea = _lastLoadException is OperationCanceledException ?
+                AsyncCompletedEventArgs ea = exception is OperationCanceledException ?
                     new AsyncCompletedEventArgs(null, cancelled: true, null) :
-                    new AsyncCompletedEventArgs(_lastLoadException, cancelled: false, null);
+                    new AsyncCompletedEventArgs(exception, cancelled: false, null);
+                Debug.Assert(_asyncOperation != null);
                 _asyncOperation.PostOperationCompleted(_loadAsyncOperationCompleted, ea);
             }
         }
 
-        private unsafe void ValidateSoundFile(string fileName)
+        private void ValidateSoundFile(string fileName)
         {
-            IntPtr hMIO = Interop.WinMM.mmioOpen(fileName, IntPtr.Zero, Interop.WinMM.MMIO_READ | Interop.WinMM.MMIO_ALLOCBUF);
+            IntPtr hMIO;
+            // SAFETY: To be audited
+            unsafe
+            {
+                hMIO = Interop.WinMM.mmioOpen(fileName, IntPtr.Zero, Interop.WinMM.MMIO_READ | Interop.WinMM.MMIO_ALLOCBUF);
+            }
             if (hMIO == IntPtr.Zero)
             {
                 throw new FileNotFoundException(SR.SoundAPIFileDoesNotExist, _soundLocation);
@@ -539,52 +563,60 @@ namespace System.Media
 
             try
             {
-                Interop.WinMM.WAVEFORMATEX waveFormat = null;
+                Interop.WinMM.WAVEFORMATEX? waveFormat = null;
                 var ckRIFF = new Interop.WinMM.MMCKINFO()
                 {
                     fccType = mmioFOURCC('W', 'A', 'V', 'E')
                 };
-                var ck = new Interop.WinMM.MMCKINFO();
-                if (Interop.WinMM.mmioDescend(hMIO, ckRIFF, null, Interop.WinMM.MMIO_FINDRIFF) != 0)
+                var ck = default(Interop.WinMM.MMCKINFO);
+                // SAFETY: To be audited
+                unsafe
                 {
-                    throw new InvalidOperationException(SR.Format(SR.SoundAPIInvalidWaveFile, _soundLocation));
+                    if (Interop.WinMM.mmioDescend(hMIO, &ckRIFF, null, Interop.WinMM.MMIO_FINDRIFF) != 0)
+                    {
+                        throw new InvalidOperationException(SR.Format(SR.SoundAPIInvalidWaveFile, _soundLocation));
+                    }
                 }
 
-                while (Interop.WinMM.mmioDescend(hMIO, ck, ckRIFF, 0) == 0)
+                // SAFETY: To be audited
+                unsafe
                 {
-                    if (ck.dwDataOffset + ck.cksize > ckRIFF.dwDataOffset + ckRIFF.cksize)
+                    while (Interop.WinMM.mmioDescend(hMIO, &ck, &ckRIFF, 0) == 0)
                     {
-                        throw new InvalidOperationException(SR.SoundAPIInvalidWaveHeader);
-                    }
-
-                    if (ck.ckID == mmioFOURCC('f', 'm', 't', ' '))
-                    {
-                        if (waveFormat == null)
+                        if (ck.dwDataOffset + ck.cksize > ckRIFF.dwDataOffset + ckRIFF.cksize)
                         {
-                            int dw = ck.cksize;
-                            if (dw < Marshal.SizeOf(typeof(Interop.WinMM.WAVEFORMATEX)))
-                            {
-                                dw = Marshal.SizeOf(typeof(Interop.WinMM.WAVEFORMATEX));
-                            }
+                            throw new InvalidOperationException(SR.SoundAPIInvalidWaveHeader);
+                        }
 
-                            waveFormat = new Interop.WinMM.WAVEFORMATEX();
-                            var data = new byte[dw];
-                            if (Interop.WinMM.mmioRead(hMIO, data, dw) != dw)
+                        if (ck.ckID == mmioFOURCC('f', 'm', 't', ' '))
+                        {
+                            if (waveFormat == null)
                             {
-                                throw new InvalidOperationException(SR.Format(SR.SoundAPIReadError, _soundLocation));
-                            }
+                                int dw = ck.cksize;
+                                if (dw < Marshal.SizeOf<Interop.WinMM.WAVEFORMATEX>())
+                                {
+                                    dw = Marshal.SizeOf<Interop.WinMM.WAVEFORMATEX>();
+                                }
 
-                            fixed (byte* pdata = data)
+                                waveFormat = new Interop.WinMM.WAVEFORMATEX();
+                                var data = new byte[dw];
+                                if (Interop.WinMM.mmioRead(hMIO, data, dw) != dw)
+                                {
+                                    throw new InvalidOperationException(SR.Format(SR.SoundAPIReadError, _soundLocation));
+                                }
+
+                                fixed (byte* pdata = data)
+                                {
+                                    Marshal.PtrToStructure((IntPtr)pdata, waveFormat);
+                                }
+                            }
+                            else
                             {
-                                Marshal.PtrToStructure((IntPtr)pdata, waveFormat);
+                                // multiple formats?
                             }
                         }
-                        else
-                        {
-                            // multiple formats?
-                        }
+                        Interop.WinMM.mmioAscend(hMIO, &ck, 0);
                     }
-                    Interop.WinMM.mmioAscend(hMIO, ck, 0);
                 }
 
                 if (waveFormat == null)
@@ -603,39 +635,33 @@ namespace System.Media
             {
                 if (hMIO != IntPtr.Zero)
                 {
-                    Interop.WinMM.mmioClose(hMIO, 0);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Interop.WinMM.mmioClose(hMIO, 0);
+                    }
                 }
             }
         }
 
         private static void ValidateSoundData(byte[] data)
         {
-            int position = 0;
-            short wFormatTag = -1;
-            bool fmtChunkFound = false;
-
-            // the RIFF header should be at least 12 bytes long.
-            if (data.Length < 12)
-            {
-                throw new InvalidOperationException(SR.SoundAPIInvalidWaveHeader);
-            }
-
             // validate the RIFF header
-            if (data[0] != 'R' || data[1] != 'I' || data[2] != 'F' || data[3] != 'F')
-            {
-                throw new InvalidOperationException(SR.SoundAPIInvalidWaveHeader);
-            }
-            if (data[8] != 'W' || data[9] != 'A' || data[10] != 'V' || data[11] != 'E')
+            if (data.Length < 12 ||
+                !data.AsSpan().StartsWith("RIFF"u8) ||
+                !data.AsSpan(8).StartsWith("WAVE"u8))
             {
                 throw new InvalidOperationException(SR.SoundAPIInvalidWaveHeader);
             }
 
             // we only care about "fmt " chunk
-            position = 12;
+            int position = 12;
             int len = data.Length;
+            short wFormatTag = -1;
+            bool fmtChunkFound = false;
             while (!fmtChunkFound && position < len - 8)
             {
-                if (data[position] == (byte)'f' && data[position + 1] == (byte)'m' && data[position + 2] == (byte)'t' && data[position + 3] == (byte)' ')
+                if (data.AsSpan(position).StartsWith("fmt "u8))
                 {
                     // fmt chunk
                     fmtChunkFound = true;

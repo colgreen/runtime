@@ -13,7 +13,8 @@ add_library_clr(CoreShim
 )
 
 target_link_libraries(CoreShim
-    utilcodestaticnohost
+    PRIVATE
+    minipal
     advapi32.lib
     oleaut32.lib
     uuid.lib
@@ -22,4 +23,4 @@ target_link_libraries(CoreShim
     ${STATIC_MT_VCRT_LIB}
 )
 
-install_clr(TARGETS CoreShim DESTINATIONS . COMPONENT runtime)
+install_clr(TARGETS CoreShim DESTINATIONS . COMPONENT hosts)

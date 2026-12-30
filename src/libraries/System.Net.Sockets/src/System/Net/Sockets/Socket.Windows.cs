@@ -1,14 +1,14 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Microsoft.Win32.SafeHandles;
 using System.Collections;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
 
 namespace System.Net.Sockets
 {
@@ -19,17 +19,24 @@ namespace System.Net.Sockets
         private static CachedSerializedEndPoint? s_cachedMappedAnyV6EndPoint;
         private DynamicWinsockMethods? _dynamicWinsockMethods;
 
+#pragma warning disable CA1822
         internal void ReplaceHandleIfNecessaryAfterFailedConnect() { /* nop on Windows */ }
+
+        // Windows always supports IPv6 dual-mode, so OSSupportsIPv6DualMode short-circuits before this is
+        // ever called; the stub exists only to satisfy the cross-platform call site.
+        internal bool TryReplaceHandleForAddressFamily(AddressFamily _) => false;
+        internal bool CanProceedWithMultiConnect => true;
+#pragma warning restore CA1822
 
         private sealed class CachedSerializedEndPoint
         {
             public readonly IPEndPoint IPEndPoint;
-            public readonly Internals.SocketAddress SocketAddress;
+            public readonly SocketAddress SocketAddress;
 
             public CachedSerializedEndPoint(IPAddress address)
             {
                 IPEndPoint = new IPEndPoint(address, 0);
-                SocketAddress = IPEndPointExtensions.Serialize(IPEndPoint);
+                SocketAddress = IPEndPoint.Serialize();
             }
         }
 
@@ -68,18 +75,20 @@ namespace System.Net.Sockets
             IPAddress tempAddress = _addressFamily == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any;
             IPEndPoint ep = new IPEndPoint(tempAddress, 0);
 
-            Internals.SocketAddress socketAddress = IPEndPointExtensions.Serialize(ep);
+            SocketAddress socketAddress = ep.Serialize();
+            int size = socketAddress.Buffer.Length;
+            // SAFETY: To be audited
             unsafe
             {
-                fixed (byte* bufferPtr = socketAddress.Buffer)
-                fixed (int* sizePtr = &socketAddress.InternalSize)
+                fixed (byte* bufferPtr = socketAddress.Buffer.Span)
                 {
-                    errorCode = SocketPal.GetSockName(_handle, bufferPtr, sizePtr);
+                    errorCode = SocketPal.GetSockName(_handle, bufferPtr, &size);
                 }
             }
 
             if (errorCode == SocketError.Success)
             {
+                socketAddress.Size = size;
                 _rightEndPoint = ep.Create(socketAddress);
             }
             else if (errorCode == SocketError.InvalidArgument)
@@ -94,7 +103,7 @@ namespace System.Net.Sockets
             }
         }
 
-        private unsafe void LoadSocketTypeFromHandle(
+        private void LoadSocketTypeFromHandle(
             SafeSocketHandle handle, out AddressFamily addressFamily, out SocketType socketType, out ProtocolType protocolType, out bool blocking, out bool isListening, out bool isSocket)
         {
             // This can be called without winsock initialized. The handle is not going to be a valid socket handle in that case and the code will throw exception anyway.
@@ -105,9 +114,13 @@ namespace System.Net.Sockets
             int optionLength = sizeof(Interop.Winsock.WSAPROTOCOL_INFOW);
 
             // Get the address family, socket type, and protocol type from the socket.
-            if (Interop.Winsock.getsockopt(handle, SocketOptionLevel.Socket, (SocketOptionName)Interop.Winsock.SO_PROTOCOL_INFOW, (byte*)&info, ref optionLength) == SocketError.SocketError)
+            // SAFETY: To be audited
+            unsafe
             {
-                throw new SocketException((int)SocketPal.GetLastSocketError());
+                if (Interop.Winsock.getsockopt(handle, SocketOptionLevel.Socket, (SocketOptionName)Interop.Winsock.SO_PROTOCOL_INFOW, (byte*)&info, ref optionLength) == SocketError.SocketError)
+                {
+                    throw new SocketException((int)SocketPal.GetLastSocketError());
+                }
             }
 
             addressFamily = info.iAddressFamily;
@@ -200,7 +213,7 @@ namespace System.Net.Sockets
             return disconnectEx(socketHandle, overlapped, flags, reserved);
         }
 
-        internal unsafe bool DisconnectExBlocking(SafeSocketHandle socketHandle, int flags, int reserved)
+        internal bool DisconnectExBlocking(SafeSocketHandle socketHandle, int flags, int reserved)
         {
             DisconnectExDelegate disconnectEx = GetDynamicWinsockMethods().GetDisconnectExDelegate(socketHandle);
 
@@ -249,12 +262,17 @@ namespace System.Net.Sockets
             // so it can bind to ports from the Windows auto-reuse port range, if configured by an admin.
             // The socket option is supported on Windows 10+, we are ignoring the SocketError in case setsockopt fails.
             int optionValue = 1;
-            SocketError error = Interop.Winsock.setsockopt(
-                _handle,
-                SocketOptionLevel.Socket,
-                SocketOptionName.ReuseUnicastPort,
-                ref optionValue,
-                sizeof(int));
+            SocketError error;
+            // SAFETY: To be audited
+            unsafe
+            {
+                error = Interop.Winsock.setsockopt(
+                    _handle,
+                    SocketOptionLevel.Socket,
+                    SocketOptionName.ReuseUnicastPort,
+                    ref optionValue,
+                    sizeof(int));
+            }
 
             if (NetEventSource.Log.IsEnabled() && error != SocketError.Success)
             {
@@ -264,8 +282,7 @@ namespace System.Net.Sockets
         }
 
         internal unsafe bool ConnectEx(SafeSocketHandle socketHandle,
-            IntPtr socketAddress,
-            int socketAddressSize,
+            ReadOnlySpan<byte> socketAddress,
             IntPtr buffer,
             int dataLength,
             out int bytesSent,
@@ -273,7 +290,7 @@ namespace System.Net.Sockets
         {
             ConnectExDelegate connectEx = GetDynamicWinsockMethods().GetConnectExDelegate(socketHandle);
 
-            return connectEx(socketHandle, socketAddress, socketAddressSize, buffer, dataLength, out bytesSent, overlapped);
+            return connectEx(socketHandle, socketAddress, buffer, dataLength, out bytesSent, overlapped);
         }
 
         internal unsafe SocketError WSARecvMsg(SafeSocketHandle socketHandle, IntPtr msg, out int bytesTransferred, NativeOverlapped* overlapped, IntPtr completionRoutine)
@@ -283,7 +300,7 @@ namespace System.Net.Sockets
             return recvMsg(socketHandle, msg, out bytesTransferred, overlapped, completionRoutine);
         }
 
-        internal unsafe SocketError WSARecvMsgBlocking(SafeSocketHandle socketHandle, IntPtr msg, out int bytesTransferred)
+        internal SocketError WSARecvMsgBlocking(SafeSocketHandle socketHandle, IntPtr msg, out int bytesTransferred)
         {
             WSARecvMsgDelegate recvMsg = GetDynamicWinsockMethods().GetWSARecvMsgDelegate(_handle);
 

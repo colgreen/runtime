@@ -29,8 +29,8 @@ public:
         LIMITED_METHOD_CONTRACT;
 #if defined(UNIX_AMD64_ABI)
         _ASSERTE((argLocDescForStructInRegs != NULL) || (offset != TransitionBlock::StructInRegsOffset));
-#elif defined(TARGET_ARM64)
-        // This assert is not interesting on arm64. argLocDescForStructInRegs could be
+#elif defined(TARGET_ARM64) || defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64)
+        // This assert is not interesting on arm64/loongarch64. argLocDescForStructInRegs could be
         // initialized if the args are being enregistered.
 #else
         _ASSERTE(argLocDescForStructInRegs == NULL);
@@ -44,44 +44,19 @@ public:
         return dac_cast<PTR_VOID>(dac_cast<TADDR>(m_base) + m_offset);
     }
 
-#if defined(TARGET_ARM64)
-#ifndef DACCESS_COMPILE
-
-    // Returns true if the ArgDestination represents an HFA struct
-    bool IsHFA()
+#if defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64)
+    bool IsStructPassedInRegs()
     {
         return m_argLocDescForStructInRegs != NULL;
     }
 
-    // Copy struct argument into registers described by the current ArgDestination.
-    // Arguments:
-    //  src = source data of the structure
-    //  fieldBytes - size of the structure
-    void CopyHFAStructToRegister(void *src, int fieldBytes)
+    PTR_VOID GetStructGenRegDestinationAddress()
     {
-        // We are copying a float, double or vector HFA/HVA and need to
-        // enregister each field.
-
-        int floatRegCount = m_argLocDescForStructInRegs->m_cFloatReg;
-        int hfaFieldSize = m_argLocDescForStructInRegs->m_hfaFieldSize;
-        UINT64* dest = (UINT64*) this->GetDestinationAddress();
-
-        for (int i = 0; i < floatRegCount; ++i)
-        {
-            // Copy 4 or 8 bytes from src.
-            UINT64 val = (hfaFieldSize == 4) ? *((UINT32*)src) : *((UINT64*)src);
-            // Always store 8 bytes
-            *(dest++) = val;
-            // Either zero the next 8 bytes or get the next 8 bytes from src for 16-byte vector.
-            *(dest++) = (hfaFieldSize == 16) ? *((UINT64*)src + 1) : 0;
-
-            // Increment src by the appropriate amount.
-            src = (void*)((char*)src + hfaFieldSize);
-        }
+        _ASSERTE(IsStructPassedInRegs());
+        int argOfs = TransitionBlock::GetOffsetOfArgumentRegisters() + m_argLocDescForStructInRegs->m_idxGenReg * 8;
+        return dac_cast<PTR_VOID>(dac_cast<TADDR>(m_base) + argOfs);
     }
-
-#endif // !DACCESS_COMPILE
-#endif // defined(TARGET_ARM64)
+#endif // defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64)
 
 #if defined(UNIX_AMD64_ABI)
 
@@ -90,15 +65,6 @@ public:
     {
         LIMITED_METHOD_CONTRACT;
         return m_offset == TransitionBlock::StructInRegsOffset;
-    }
-
-    // Get destination address for floating point fields of a struct passed in registers.
-    PTR_VOID GetStructFloatRegDestinationAddress()
-    {
-        LIMITED_METHOD_CONTRACT;
-        _ASSERTE(IsStructPassedInRegs());
-        int offset = TransitionBlock::GetOffsetOfFloatArgumentRegisters() + m_argLocDescForStructInRegs->m_idxFloatReg * 16;
-        return dac_cast<PTR_VOID>(dac_cast<TADDR>(m_base) + offset);
     }
 
     // Get destination address for non-floating point fields of a struct passed in registers.
@@ -110,104 +76,6 @@ public:
         return dac_cast<PTR_VOID>(dac_cast<TADDR>(m_base) + offset);
     }
 
-#ifndef DACCESS_COMPILE
-    // Zero struct argument stored in registers described by the current ArgDestination.
-    // Arguments:
-    //  fieldBytes - size of the structure
-    void ZeroStructInRegisters(int fieldBytes)
-    {
-        STATIC_CONTRACT_NOTHROW;
-        STATIC_CONTRACT_GC_NOTRIGGER;
-        STATIC_CONTRACT_FORBID_FAULT;
-        STATIC_CONTRACT_MODE_COOPERATIVE;
-
-        // To zero the struct, we create a zero filled array of large enough size and
-        // then copy it to the registers. It is implemented this way to keep the complexity
-        // of dealing with the eightbyte classification in single function.
-        // This function is used rarely and so the overhead of reading the zeros from
-        // the stack is negligible.
-        long long zeros[CLR_SYSTEMV_MAX_EIGHTBYTES_COUNT_TO_PASS_IN_REGISTERS] = {};
-        _ASSERTE(sizeof(zeros) >= (size_t)fieldBytes);
-
-        CopyStructToRegisters(zeros, fieldBytes, 0);
-    }
-
-    // Copy struct argument into registers described by the current ArgDestination.
-    // Arguments:
-    //  src = source data of the structure
-    //  fieldBytes - size of the structure
-    //  destOffset - nonzero when copying values into Nullable<T>, it is the offset
-    //               of the T value inside of the Nullable<T>
-    void CopyStructToRegisters(void *src, int fieldBytes, int destOffset)
-    {
-        STATIC_CONTRACT_NOTHROW;
-        STATIC_CONTRACT_GC_NOTRIGGER;
-        STATIC_CONTRACT_FORBID_FAULT;
-        STATIC_CONTRACT_MODE_COOPERATIVE;
-
-        _ASSERTE(IsStructPassedInRegs());
-
-        BYTE* genRegDest = (BYTE*)GetStructGenRegDestinationAddress() + destOffset;
-        BYTE* floatRegDest = (BYTE*)GetStructFloatRegDestinationAddress();
-        INDEBUG(int remainingBytes = fieldBytes;)
-
-        EEClass* eeClass = m_argLocDescForStructInRegs->m_eeClass;
-        _ASSERTE(eeClass != NULL);
-
-        // We start at the first eightByte that the destOffset didn't skip completely.
-        for (int i = destOffset / 8; i < eeClass->GetNumberEightBytes(); i++)
-        {
-            int eightByteSize = eeClass->GetEightByteSize(i);
-            SystemVClassificationType eightByteClassification = eeClass->GetEightByteClassification(i);
-
-            // Adjust the size of the first eightByte by the destOffset
-            eightByteSize -= (destOffset & 7);
-            destOffset = 0;
-
-            _ASSERTE(remainingBytes >= eightByteSize);
-
-            if (eightByteClassification == SystemVClassificationTypeSSE)
-            {
-                if (eightByteSize == 8)
-                {
-                    *(UINT64*)floatRegDest = *(UINT64*)src;
-                }
-                else
-                {
-                    _ASSERTE(eightByteSize == 4);
-                    *(UINT32*)floatRegDest = *(UINT32*)src;
-                }
-                floatRegDest += 16;
-            }
-            else
-            {
-                if (eightByteSize == 8)
-                {
-                    _ASSERTE((eightByteClassification == SystemVClassificationTypeInteger) ||
-                             (eightByteClassification == SystemVClassificationTypeIntegerReference) ||
-                             (eightByteClassification == SystemVClassificationTypeIntegerByRef));
-
-                    _ASSERTE(IS_ALIGNED((SIZE_T)genRegDest, 8));
-                    *(UINT64*)genRegDest = *(UINT64*)src;
-                }
-                else
-                {
-                    _ASSERTE(eightByteClassification == SystemVClassificationTypeInteger);
-                    memcpyNoGCRefs(genRegDest, src, eightByteSize);
-                }
-
-                genRegDest += eightByteSize;
-            }
-
-            src = (BYTE*)src + eightByteSize;
-            INDEBUG(remainingBytes -= eightByteSize;)
-        }
-
-        _ASSERTE(remainingBytes == 0);
-    }
-
-#endif //DACCESS_COMPILE
-
     // Report managed object pointers in the struct in registers
     // Arguments:
     //  fn - promotion function to apply to each managed object pointer
@@ -217,20 +85,17 @@ public:
     {
         LIMITED_METHOD_CONTRACT;
 
-        // SPAN-TODO: GC reporting - https://github.com/dotnet/runtime/issues/7103
-
        _ASSERTE(IsStructPassedInRegs());
 
         TADDR genRegDest = dac_cast<TADDR>(GetStructGenRegDestinationAddress());
         INDEBUG(int remainingBytes = fieldBytes;)
 
-        EEClass* eeClass = m_argLocDescForStructInRegs->m_eeClass;
-        _ASSERTE(eeClass != NULL);
+        _ASSERTE(m_argLocDescForStructInRegs->m_eightByteInfo.GetNumEightBytes() != 0);
 
-        for (int i = 0; i < eeClass->GetNumberEightBytes(); i++)
+        for (int i = 0; i < m_argLocDescForStructInRegs->m_eightByteInfo.GetNumEightBytes(); i++)
         {
-            int eightByteSize = eeClass->GetEightByteSize(i);
-            SystemVClassificationType eightByteClassification = eeClass->GetEightByteClassification(i);
+            int eightByteSize = m_argLocDescForStructInRegs->m_eightByteInfo.GetEightByteSize(i);
+            SystemVClassificationType eightByteClassification = m_argLocDescForStructInRegs->m_eightByteInfo.GetEightByteClassification(i);
 
             _ASSERTE(remainingBytes >= eightByteSize);
 

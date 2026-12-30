@@ -7,8 +7,6 @@ using System.Runtime.InteropServices;
 
 using ErrorCode = Interop.NCrypt.ErrorCode;
 
-#pragma warning disable CA1419 // TODO https://github.com/dotnet/roslyn-analyzers/issues/5232: not intended for use with P/Invoke
-
 namespace Microsoft.Win32.SafeHandles
 {
     //
@@ -47,12 +45,22 @@ namespace Microsoft.Win32.SafeHandles
             }
             else if (_isNcrypt)
             {
-                ErrorCode errorCode = Interop.NCrypt.NCryptFreeObject(handle);
+                ErrorCode errorCode;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    errorCode = Interop.NCrypt.NCryptFreeObject(handle);
+                }
                 return errorCode == ErrorCode.ERROR_SUCCESS;
             }
             else
             {
-                bool success = Interop.Advapi32.CryptReleaseContext(handle, 0);
+                bool success;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    success = Interop.Advapi32.CryptReleaseContext(handle, 0);
+                }
                 return success;
             }
         }

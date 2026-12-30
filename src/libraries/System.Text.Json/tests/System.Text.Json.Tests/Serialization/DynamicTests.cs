@@ -37,7 +37,7 @@ namespace System.Text.Json.Serialization.Tests
             return myDynamic;
         }
 
-        [Fact]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsReflectionEmitSupported))]
         public static void DynamicKeyword()
         {
             dynamic myDynamic = GetExpandoObject();
@@ -54,7 +54,7 @@ namespace System.Text.Json.Serialization.Tests
                 // We will get an exception here if we try to access a dynamic property since 'object' is deserialized
                 // as a JsonElement and not an ExpandoObject.
                 int c = d.MyInt;
-                Assert.True(false, "Should have thrown Exception!");
+                Assert.Fail("Should have thrown Exception!");
             }
             catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { }
 
@@ -100,7 +100,7 @@ namespace System.Text.Json.Serialization.Tests
             }
         }
 
-        [Fact]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsReflectionEmitSupported))]
         public static void ExpandoObject()
         {
             ExpandoObject expando = JsonSerializer.Deserialize<ExpandoObject>(Json);

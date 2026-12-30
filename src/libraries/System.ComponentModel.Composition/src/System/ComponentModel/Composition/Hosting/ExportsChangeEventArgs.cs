@@ -93,35 +93,26 @@ namespace System.ComponentModel.Composition.Hosting
         ///     A <see cref="IEnumerable{T}"/> of strings representing the contract names of
         ///     the exports that have changed in the <see cref="CompositionContainer"/>.
         /// </value>
-        public IEnumerable<string> ChangedContractNames
-        {
-            get
-            {
-                if (_changedContractNames == null)
-                {
-                    _changedContractNames = AddedExports
-                        .Concat(RemovedExports)
-                        .Select(export => export.ContractName)
-                        .Distinct()
-                        .ToArray();
-                }
-                return _changedContractNames;
-            }
-        }
+        public IEnumerable<string> ChangedContractNames =>
+            _changedContractNames ??= AddedExports
+                                      .Concat(RemovedExports)
+                                      .Select(export => export.ContractName)
+                                      .Distinct()
+                                      .ToArray();
 
         /// <summary>
         ///     Gets the atomicComposition, if any, that this change applies to.
         /// </summary>
         /// <value>
-        ///     A <see cref="AtomicComposition"/> that this set of changes applies too.
+        ///     A <see cref="AtomicComposition"/> that this set of changes applies to.
         ///
         ///     It can be <see langword="null"/> if the changes are being applied outside a
         ///     <see cref="AtomicComposition"/> or during a
         ///     <see cref="ExportProvider.ExportsChanged"/> event.
         ///
         ///     When the value is non-null it should be used to record temporary changed state
-        ///     and actions that will be executed when the atomicComposition is completeed.
+        ///     and actions that will be executed when the atomicComposition is completed.
         /// </value>
-        public AtomicComposition? AtomicComposition { get; private set; }
+        public AtomicComposition? AtomicComposition { get; }
     }
 }

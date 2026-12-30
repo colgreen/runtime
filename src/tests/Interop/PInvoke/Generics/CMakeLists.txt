@@ -1,31 +1,8 @@
 project (GenericsNative)
 include ("${CLR_INTEROP_TEST_ROOT}/Interop.cmake")
-if(CLR_CMAKE_TARGET_ARCH_I386)
-  add_definitions(-DTARGET_X86)
-  add_definitions(-DTARGET_XARCH)
-elseif(CLR_CMAKE_TARGET_ARCH_AMD64)
-  add_definitions(-DTARGET_AMD64)
-  add_definitions(-DTARGET_XARCH)
-elseif(CLR_CMAKE_TARGET_ARCH_ARM)
-  add_definitions(-DTARGET_ARM)
-  add_definitions(-DTARGET_ARMARCH)
-elseif(CLR_CMAKE_TARGET_ARCH_ARM64)
-  add_definitions(-DTARGET_ARM64)
-  add_definitions(-DTARGET_ARMARCH)
-endif()
 if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   # The ABI for passing parameters with 32-byte alignment has changed in GCC 4.6
   add_compile_options(-Wno-psabi)
-endif()
-if (MSVC)
-  # The MSVC require explicitly ask for AVX2 so define would be present.
-  add_compile_options(/arch:AVX2)
-else()
-  if (NOT CLR_CMAKE_TARGET_ARCH_ARM64 AND NOT CLR_CMAKE_TARGET_ARCH_ARM)
-    # We need -march=native so we can detect if AVX2 is present.
-    # ARM does not like that option too and it make no sense to have this detection there.
-    add_compile_options(-march=native)
-  endif()
 endif()
 set(SOURCES
   GenericsNative.IUnknown.cpp
@@ -96,5 +73,5 @@ set(SOURCES
   GenericsNative.VectorL.cpp
   GenericsNative.VectorU.cpp
 )
-add_library (GenericsNative SHARED ${SOURCES})
+add_library (GenericsNative ${TEST_LIB_TYPE} ${SOURCES})
 install (TARGETS GenericsNative DESTINATION bin)

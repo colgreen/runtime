@@ -21,21 +21,22 @@ internal static partial class Interop
             EAI_BADARG = 6,     // One or more input arguments were invalid.
             EAI_NOMORE = 7,     // No more entries are present in the list.
             EAI_MEMORY = 8,     // Out of memory.
+            EAI_SYSTEM = 9,     // Other system error; errno is set to indicate the error.
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        internal unsafe struct HostEntry
+        internal struct HostEntry
         {
-            internal byte* CanonicalName;      // Canonical Name of the Host
-            internal byte** Aliases;           // List of aliases for the host
-            internal IPAddress* IPAddressList; // Handle for socket address list
+            internal unsafe byte* CanonicalName;      // Canonical Name of the Host
+            internal unsafe byte** Aliases;           // List of aliases for the host
+            internal unsafe IPAddress* IPAddressList; // Handle for socket address list
             internal int IPAddressCount;       // Number of IP addresses in the list
         }
 
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_GetHostEntryForName")]
-        internal static extern unsafe int GetHostEntryForName(string address, AddressFamily family, HostEntry* entry);
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_GetHostEntryForName", StringMarshalling = StringMarshalling.Utf8)]
+        internal static unsafe partial int GetHostEntryForName(string address, AddressFamily family, HostEntry* entry);
 
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_FreeHostEntry")]
-        internal static extern unsafe void FreeHostEntry(HostEntry* entry);
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_FreeHostEntry")]
+        internal static unsafe partial void FreeHostEntry(HostEntry* entry);
     }
 }

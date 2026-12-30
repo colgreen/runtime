@@ -121,7 +121,9 @@ namespace System.Speech.Internal.Synthesis
                     try
                     {
                         byte[] data = new byte[(int)audio._stream.Length];
-                        audio._stream.Read(data, 0, data.Length);
+
+                        audio._stream.ReadExactly(data);
+
                         Play(data);
                     }
                     finally
@@ -136,7 +138,7 @@ namespace System.Speech.Internal.Synthesis
 
                     try
                     {
-                        byte[] wfx = GetWaveFormat(br);
+                        byte[]? wfx = GetWaveFormat(br);
 
                         if (wfx == null)
                         {
@@ -190,7 +192,7 @@ namespace System.Speech.Internal.Synthesis
             }
         }
 
-        internal static byte[] GetWaveFormat(BinaryReader br)
+        internal static byte[]? GetWaveFormat(BinaryReader br)
         {
             // Read the riff Header
             RIFFHDR riff = new();
@@ -234,10 +236,10 @@ namespace System.Speech.Internal.Synthesis
             BLOCKHDR block = new(0);
             DATAHDR dataHdr = new(0);
 
-            int cRiff = Marshal.SizeOf(riff);
-            int cBlock = Marshal.SizeOf(block);
+            int cRiff = Marshal.SizeOf<RIFFHDR>();
+            int cBlock = Marshal.SizeOf<BLOCKHDR>();
             int cWaveEx = waveEx.Length;// Marshal.SizeOf (waveEx); // The CLR automatically pad the waveEx structure to dword boundary. Force 16.
-            int cDataHdr = Marshal.SizeOf(dataHdr);
+            int cDataHdr = Marshal.SizeOf<DATAHDR>();
 
             int total = cRiff + cBlock + cWaveEx + cDataHdr;
 
@@ -298,7 +300,7 @@ namespace System.Speech.Internal.Synthesis
             }
         }
 
-        internal virtual byte[] WaveFormat { get { return null; } }
+        internal virtual byte[]? WaveFormat { get { return null; } }
 
         #endregion
 

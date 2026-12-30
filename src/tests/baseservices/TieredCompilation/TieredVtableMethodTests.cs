@@ -7,6 +7,8 @@ using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
+using Xunit;
+using TestLibrary;
 
 public static class TieredVtableMethodTests
 {
@@ -15,7 +17,10 @@ public static class TieredVtableMethodTests
     private static StringBuilder s_expectedCallSequence = new StringBuilder();
     private static StringBuilder s_actualCallSequence = new StringBuilder();
 
-    private static int Main()
+    [ActiveIssue("No crossgen folder under Core_Root", typeof(Utilities), nameof(Utilities.IsNativeAot))]
+    [ActiveIssue("No crossgen folder under Core_Root", TestPlatforms.Android)]
+    [Fact]
+    public static int TestEntryPoint()
     {
         const int Pass = 100, Fail = 101;
 

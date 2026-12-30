@@ -7,6 +7,7 @@
 using StringType = BSTR;
 using Tests = BStrMarshalingTests<TP_SysStringByteLen, char, CoreClrBStrAlloc>;
 
-#define FUNCTION_NAME CoreClrBStrAlloc(__func__, ARRAYSIZE(__func__) - 1)
+#define STRING_TEST_ENTRYPOINT(name) AnsiBStrTestNative_##name
+#define FUNCTION_NAME CoreClrBStrAlloc(__func__ + STRING_LENGTH("AnsiBStrTestNative_"), STRING_LENGTH(__func__) - STRING_LENGTH("AnsiBStrTestNative_"))
 
 #include "../Native/StringTestEntrypoints.inl"

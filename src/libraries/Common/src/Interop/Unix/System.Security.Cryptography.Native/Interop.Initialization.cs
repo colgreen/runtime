@@ -27,19 +27,23 @@ internal static partial class Interop
         }
     }
 
-    internal static class CryptoInitializer
+    internal static partial class CryptoInitializer
     {
         static CryptoInitializer()
         {
-            if (EnsureOpenSslInitialized() != 0)
+            // SAFETY: To be audited
+            unsafe
             {
-                // Ideally this would be a CryptographicException, but we use
-                // OpenSSL in libraries lower than System.Security.Cryptography.
-                // It's not a big deal, though: this will already be wrapped in a
-                // TypeLoadException, and this failing means something is very
-                // wrong with the system's configuration and any code using
-                // these libraries will be unable to operate correctly.
-                throw new InvalidOperationException();
+                if (EnsureOpenSslInitialized() != 0)
+                {
+                    // Ideally this would be a CryptographicException, but we use
+                    // OpenSSL in libraries lower than System.Security.Cryptography.
+                    // It's not a big deal, though: this will already be wrapped in a
+                    // TypeLoadException, and this failing means something is very
+                    // wrong with the system's configuration and any code using
+                    // these libraries will be unable to operate correctly.
+                    throw new InvalidOperationException();
+                }
             }
         }
 
@@ -48,7 +52,7 @@ internal static partial class Interop
             // No-op that exists to provide a hook for other static constructors.
         }
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EnsureOpenSslInitialized")]
-        private static extern int EnsureOpenSslInitialized();
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EnsureOpenSslInitialized")]
+        private static unsafe partial int EnsureOpenSslInitialized();
     }
 }

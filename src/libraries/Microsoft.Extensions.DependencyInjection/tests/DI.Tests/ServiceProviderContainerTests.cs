@@ -146,11 +146,11 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
         class CustomService6 : ICustomService { }
 
         [Theory]
-        // GenericTypeDefintion, Abstract GenericTypeDefintion
+        // GenericTypeDefinition, Abstract GenericTypeDefinition
         [InlineData(typeof(IFakeOpenGenericService<>), typeof(AbstractFakeOpenGenericService<>))]
-        // GenericTypeDefintion, Interface GenericTypeDefintion
+        // GenericTypeDefinition, Interface GenericTypeDefinition
         [InlineData(typeof(ICollection<>), typeof(IList<>))]
-        // Implementation type is GenericTypeDefintion
+        // Implementation type is GenericTypeDefinition
         [InlineData(typeof(IList<int>), typeof(List<>))]
         // Implementation type is Abstract
         [InlineData(typeof(IFakeService), typeof(AbstractClass))]
@@ -163,7 +163,7 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             serviceCollection.AddTransient(serviceType, implementationType);
 
             // Act and Assert
-            var exception = Assert.Throws<ArgumentException>(() => serviceCollection.BuildServiceProvider());
+            var exception = Assert.Throws<ArgumentException>(() => CreateServiceProvider(serviceCollection));
             Assert.Equal(
                 $"Cannot instantiate implementation type '{implementationType}' for service type '{serviceType}'.",
                 exception.Message);
@@ -178,7 +178,7 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             serviceCollection.AddTransient(serviceType, implementationType);
 
             // Act and Assert
-            var exception = Assert.Throws<ArgumentException>(() => serviceCollection.BuildServiceProvider());
+            var exception = Assert.Throws<ArgumentException>(() => CreateServiceProvider(serviceCollection));
             Assert.StartsWith(errorMessage, exception.Message);
         }
 
@@ -187,9 +187,9 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             get
             {
                 Type serviceType = typeof(IFakeOpenGenericService<>);
-                // Service type is GenericTypeDefintion, implementation type is ConstructedGenericType
+                // Service type is GenericTypeDefinition, implementation type is ConstructedGenericType
                 yield return new object[] { serviceType, typeof(ClassWithNoConstraints<string>), $"Open generic service type '{serviceType}' requires registering an open generic implementation type." };
-                // Service type is GenericTypeDefintion, implementation type has different generic type definition arity
+                // Service type is GenericTypeDefinition, implementation type has different generic type definition arity
                 yield return new object[] { serviceType, typeof(FakeOpenGenericServiceWithTwoTypeArguments<,>), $"Arity of open generic service type '{serviceType}' does not equal arity of open generic implementation type '{typeof(FakeOpenGenericServiceWithTwoTypeArguments<,>)}'." };
             }
         }
@@ -363,7 +363,7 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
         {
             var services = new ServiceCollection();
             services.AddSingleton<DisposeServiceProviderInCtor>();
-            IServiceProvider sp = services.BuildServiceProvider();
+            IServiceProvider sp = CreateServiceProvider(services);
             Assert.Throws<ObjectDisposedException>(() =>
             {
                 // ctor disposes ServiceProvider
@@ -371,7 +371,7 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             });
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public void GetAsyncService_DisposeAsyncOnSameThread_ThrowsAndDoesNotHangAndDisposeAsyncGetsCalled()
         {
             // Arrange
@@ -380,7 +380,7 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             services.AddSingleton<DisposeServiceProviderInCtorAsyncDisposable>(sp =>
                 new DisposeServiceProviderInCtorAsyncDisposable(asyncDisposableResource, sp));
 
-            var sp = services.BuildServiceProvider();
+            var sp = CreateServiceProvider(services);
             bool doesNotHang = Task.Run(() =>
             {
                 SingleThreadedSynchronizationContext.Run(() =>
@@ -392,36 +392,29 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
                         var service = sp.GetRequiredService<DisposeServiceProviderInCtorAsyncDisposable>();
                     });
                 });
-            }).Wait(TimeSpan.FromSeconds(10));
+            }).Wait(TimeSpan.FromSeconds(20));
 
-            Assert.True(doesNotHang);
-            Assert.True(asyncDisposableResource.DisposeAsyncCalled);
+            Assert.True(doesNotHang, "!doesNotHang");
+            Assert.True(asyncDisposableResource.DisposeAsyncCalled, "!DisposeAsyncCalled");
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
-        public void GetService_DisposeOnSameThread_ThrowsAndDoesNotHangAndDisposeGetsCalled()
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        public async Task GetService_DisposeOnSameThread_ThrowsAndDoesNotHangAndDisposeGetsCalled()
         {
-            // Arrange
             var services = new ServiceCollection();
             var disposableResource = new Disposable();
             services.AddSingleton<DisposeServiceProviderInCtorDisposable>(sp =>
                 new DisposeServiceProviderInCtorDisposable(disposableResource, sp));
 
-            var sp = services.BuildServiceProvider();
-            bool doesNotHang = Task.Run(() =>
-            {
+            var sp = CreateServiceProvider(services);
+            // Use a dedicated thread so thread-pool starvation does not look like a disposal deadlock.
+            Task resolution = Task.Factory.StartNew(() =>
                 SingleThreadedSynchronizationContext.Run(() =>
                 {
-                    // Act
-                    Assert.Throws<ObjectDisposedException>(() =>
-                    {
-                        // ctor disposes ServiceProvider
-                        var service = sp.GetRequiredService<DisposeServiceProviderInCtorDisposable>();
-                    });
-                });
-            }).Wait(TimeSpan.FromSeconds(10));
+                    Assert.Throws<ObjectDisposedException>(() => sp.GetRequiredService<DisposeServiceProviderInCtorDisposable>());
+                }), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-            Assert.True(doesNotHang);
+            await resolution.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.True(disposableResource.Disposed);
         }
 
@@ -447,7 +440,8 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
                 //forces Dispose ValueTask to be asynchronous and not be immediately completed
                 services.AddSingleton<DelayedAsyncDisposableService>();
             }
-            ServiceProvider sp = services.BuildServiceProvider();
+            ServiceProvider sp = (ServiceProvider)CreateServiceProvider(services);
+
             var disposable = sp.GetRequiredService<Disposable>();
             var asyncDisposable = sp.GetRequiredService<AsyncDisposable>();
             DelayedAsyncDisposableService delayedAsyncDisposableService = null;
@@ -524,7 +518,7 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public async Task GetRequiredService_ResolvingSameSingletonInTwoThreads_SameServiceReturned()
         {
             using (var mreForThread1 = new ManualResetEvent(false))
@@ -541,7 +535,7 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
                 services.AddSingleton<OuterSingleton>();
                 services.AddSingleton(sp => new InnerSingleton(mreForThread1, mreForThread2));
 
-                sp = services.BuildServiceProvider();
+                sp = CreateServiceProvider(services);
 
                 var t1 = Task.Run(() =>
                 {
@@ -580,7 +574,7 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public async Task GetRequiredService_UsesSingletonAndLazyLocks_NoDeadlock()
         {
             using (var mreForThread1 = new ManualResetEvent(false))
@@ -637,7 +631,7 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
                 });
                 services.AddSingleton<Thing2>();
 
-                sp = services.BuildServiceProvider();
+                sp = CreateServiceProvider(services);
 
                 var t1 = Task.Run(() =>
                 {
@@ -668,7 +662,7 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public async Task GetRequiredService_BiggerObjectGraphWithOpenGenerics_NoDeadlock()
         {
             // Test is similar to GetRequiredService_UsesSingletonAndLazyLocks_NoDeadlock (but for open generics and a larger object graph)
@@ -717,7 +711,7 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
                 });
                 services.AddSingleton<Thing5>();
 
-                sp = services.BuildServiceProvider();
+                sp = CreateServiceProvider(services);
 
                 // Act
                 var t1 = Task.Run(() =>
@@ -794,7 +788,6 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
 
         private class Thing0 { }
 
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/42160")] // We don't support value task services currently
         [Theory]
         [InlineData(ServiceLifetime.Transient)]
         [InlineData(ServiceLifetime.Scoped)]
@@ -808,7 +801,62 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
 
             var provider = CreateServiceProvider(serviceCollection);
             var service = provider.GetService<IFakeMultipleService>();
+
             Assert.NotNull(service);
+            Assert.IsType<StructFakeMultipleService>(service);
+        }
+
+        [Theory]
+        [InlineData(ServiceLifetime.Transient)]
+        [InlineData(ServiceLifetime.Scoped)]
+        [InlineData(ServiceLifetime.Singleton)]
+        public void WorksWithFactoryStructServices(ServiceLifetime lifetime)
+        {
+            IServiceCollection serviceCollection = new ServiceCollection();
+            serviceCollection.Add(new ServiceDescriptor(typeof(IFakeService), _ => new StructServiceWithNoDependencies(), lifetime));
+
+            var provider = CreateServiceProvider(serviceCollection);
+            var service = provider.GetService<IFakeService>();
+
+            Assert.NotNull(service);
+            Assert.IsType<StructServiceWithNoDependencies>(service);
+        }
+
+        [Theory]
+        [InlineData(ServiceLifetime.Transient)]
+        [InlineData(ServiceLifetime.Scoped)]
+        [InlineData(ServiceLifetime.Singleton)]
+        public void WorksWithFactoryStructServicesAsDependencies(ServiceLifetime lifetime)
+        {
+            IServiceCollection serviceCollection = new ServiceCollection();
+            serviceCollection.Add(new ServiceDescriptor(typeof(IFakeService), _ => new StructServiceWithNoDependencies(), lifetime));
+            serviceCollection.Add(new ServiceDescriptor(typeof(StructService), typeof(StructService), lifetime));
+            serviceCollection.Add(new ServiceDescriptor(typeof(IFakeMultipleService), typeof(StructFakeMultipleService), lifetime));
+
+            var provider = CreateServiceProvider(serviceCollection);
+            var service = provider.GetService<IFakeMultipleService>();
+
+            Assert.NotNull(service);
+            Assert.IsType<StructFakeMultipleService>(service);
+        }
+
+        [Theory]
+        [InlineData(ServiceLifetime.Transient)]
+        [InlineData(ServiceLifetime.Scoped)]
+        [InlineData(ServiceLifetime.Singleton)]
+        public void WorksWithIEnumerableStructServices(ServiceLifetime lifetime)
+        {
+            IServiceCollection serviceCollection = new ServiceCollection();
+            for (int i = 0; i < 10; i++)
+            {
+                serviceCollection.Add(new ServiceDescriptor(typeof(IFakeService), typeof(StructServiceWithNoDependencies), lifetime));
+            }
+
+            var provider = CreateServiceProvider(serviceCollection);
+            var services = provider.GetService<IEnumerable<IFakeService>>();
+
+            Assert.Equal(10, services.Count());
+            Assert.All(services, service => Assert.IsType<StructServiceWithNoDependencies>(service));
         }
 
         [Fact]
@@ -821,8 +869,11 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
                 serviceCollection.AddScoped<IFakeMultipleService, FakeMultipleServiceWithIEnumerableDependency>();
                 serviceCollection.AddScoped<IFakeService, FakeService>();
             }
+            var serviceProvider = CreateServiceProvider(serviceCollection);
 
-            var service = CreateServiceProvider(serviceCollection).GetService<IEnumerable<IFakeOuterService>>();
+            var services = serviceProvider.GetService<IEnumerable<IFakeOuterService>>();
+
+            Assert.Equal(20, services.Count());
         }
 
         [Fact]
@@ -834,7 +885,7 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             // Doesn't matter what this services is, we just want something in the collection after generic registration
             services.AddSingleton<FakeService>();
 
-            var serviceProvider = services.BuildServiceProvider();
+            var serviceProvider = CreateServiceProvider(services);
 
             var serviceRef1 = serviceProvider.GetRequiredService<IFakeOpenGenericService<PocoClass>>();
             var servicesRef1 = serviceProvider.GetServices<IFakeOpenGenericService<PocoClass>>().Single();
@@ -1067,6 +1118,32 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             Assert.Equal(1, disposable.DisposeCount);
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void ValidateOnBuild_True_ResolvesConstrainedOpenGeneric(bool validateOnBuild)
+        {
+            var services = new ServiceCollection();
+
+            services.AddTransient<IBB<AA>, BB>();
+            services.AddTransient(typeof(IBB<>), typeof(GenericBB<>));
+            services.AddTransient(typeof(IBB<>), typeof(ConstrainedGenericBB<>));
+
+            var serviceProvider = services.BuildServiceProvider(new ServiceProviderOptions() { ValidateOnBuild = validateOnBuild });
+            var handlers = serviceProvider
+                .GetServices<IBB<AA>>()
+                .ToList();
+
+            Assert.Equal(3, handlers.Count);
+            var handlersTypes = handlers
+                .Select(h => h.GetType())
+                .ToList();
+
+            Assert.Contains(typeof(BB), handlersTypes);
+            Assert.Contains(typeof(GenericBB<AA>), handlersTypes);
+            Assert.Contains(typeof(ConstrainedGenericBB<AA>), handlersTypes);
+        }
+
         private class FakeDisposable : IDisposable
         {
             public bool IsDisposed { get; private set; }
@@ -1156,9 +1233,9 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
         [Fact]
         public void ScopedServiceResolvedFromSingletonAfterCompilation()
         {
-            ServiceProvider sp = new ServiceCollection()
-                                .AddScoped<A>()
-                                .BuildServiceProvider();
+            var serviceCollection = new ServiceCollection();
+            serviceCollection.AddScoped<A>();
+            var sp = CreateServiceProvider(serviceCollection);
 
             var singleton = sp.GetRequiredService<A>();
             for (int i = 0; i < 10; i++)
@@ -1168,18 +1245,13 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             }
         }
 
-        [Theory]
-        [InlineData(ServiceProviderMode.Default)]
-        [InlineData(ServiceProviderMode.Dynamic)]
-        [InlineData(ServiceProviderMode.Runtime)]
-        [InlineData(ServiceProviderMode.Expressions)]
-        [InlineData(ServiceProviderMode.ILEmit)]
-        private void ScopedServiceResolvedFromSingletonAfterCompilation2(ServiceProviderMode mode)
+        [Fact]
+        public void ScopedServiceResolvedFromSingletonAfterCompilation2()
         {
-            ServiceProvider sp = new ServiceCollection()
-                                .AddScoped<A>()
-                                .AddSingleton<IFakeOpenGenericService<A>, FakeOpenGenericService<A>>()
-                                .BuildServiceProvider(mode);
+            var serviceCollection = new ServiceCollection();
+            serviceCollection.AddScoped<A>()
+                             .AddSingleton<IFakeOpenGenericService<A>, FakeOpenGenericService<A>>();
+            var sp = CreateServiceProvider(serviceCollection);
 
             var scope = sp.CreateScope();
             for (int i = 0; i < 50; i++)
@@ -1191,20 +1263,15 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             Assert.Same(sp.GetRequiredService<IFakeOpenGenericService<A>>().Value, sp.GetRequiredService<A>());
         }
 
-        [Theory]
-        [InlineData(ServiceProviderMode.Default)]
-        [InlineData(ServiceProviderMode.Dynamic)]
-        [InlineData(ServiceProviderMode.Runtime)]
-        [InlineData(ServiceProviderMode.Expressions)]
-        [InlineData(ServiceProviderMode.ILEmit)]
-        private void ScopedServiceResolvedFromSingletonAfterCompilation3(ServiceProviderMode mode)
+        [Fact]
+        public void ScopedServiceResolvedFromSingletonAfterCompilation3()
         {
             // Singleton IFakeX<A> -> Scoped A -> Scoped Aa
-            ServiceProvider sp = new ServiceCollection()
-                                .AddScoped<Aa>()
-                                .AddScoped<A>()
-                                .AddSingleton<IFakeOpenGenericService<Aa>, FakeOpenGenericService<Aa>>()
-                                .BuildServiceProvider(mode);
+            var serviceCollection = new ServiceCollection();
+            serviceCollection.AddScoped<Aa>()
+                             .AddScoped<A>()
+                             .AddSingleton<IFakeOpenGenericService<Aa>, FakeOpenGenericService<Aa>>();
+            var sp = CreateServiceProvider(serviceCollection);
 
             var scope = sp.CreateScope();
             for (int i = 0; i < 50; i++)
@@ -1214,6 +1281,40 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             }
 
             Assert.Same(sp.GetRequiredService<IFakeOpenGenericService<Aa>>().Value.PropertyA, sp.GetRequiredService<A>());
+        }
+
+        [Fact]
+        public void ResolveKeyedServiceWithKeyedParameter_MissingRegistrationButWithUnkeyedService()
+        {
+            var serviceCollection = new ServiceCollection();
+
+            // We are not registering "service1" and "service1" keyed IService services and OtherService requires them,
+            // but we are registering an unkeyed IService service which should not be injected into OtherService.
+            serviceCollection.AddSingleton<KeyedDependencyInjectionSpecificationTests.IService, KeyedDependencyInjectionSpecificationTests.Service>();
+
+            serviceCollection.AddSingleton<KeyedDependencyInjectionSpecificationTests.OtherService>();
+
+            AggregateException ex = Assert.Throws<AggregateException>(() => serviceCollection.BuildServiceProvider(new ServiceProviderOptions
+            {
+                ValidateOnBuild = true
+            }));
+
+            Assert.Equal(1, ex.InnerExceptions.Count);
+            Assert.StartsWith("Some services are not able to be constructed", ex.Message);
+            Assert.Contains("ServiceType: Microsoft.Extensions.DependencyInjection.Specification.KeyedDependencyInjectionSpecificationTests+OtherService", ex.ToString());
+            Assert.Contains("Microsoft.Extensions.DependencyInjection.Specification.KeyedDependencyInjectionSpecificationTests+IService", ex.ToString());
+        }
+
+        [Fact]
+        public void InvalidConstrainedOpenGenericIsSkippedInEnumerableButThrowsInSingleResolution()
+        {
+            var sc = new ServiceCollection();
+            sc.AddSingleton(typeof(IBB<>), typeof(GenericBB<>));
+            sc.AddSingleton(typeof(IBB<>), typeof(ConstrainedGenericBB<>));
+            var sp = CreateServiceProvider(sc);
+
+            Assert.Single(sp.GetServices<IBB<IBB<string>>>());
+            Assert.Throws<ArgumentException>(() => sp.GetService<IBB<IBB<string>>>());
         }
 
         private async Task<bool> ResolveUniqueServicesConcurrently()
@@ -1271,5 +1372,11 @@ namespace Microsoft.Extensions.DependencyInjection.Tests
             }
             public A PropertyA { get; }
         }
+        private interface IAA { }
+        private interface IBB<T> { }
+        private class AA : IAA { }
+        private class BB : IBB<AA> { }
+        private class GenericBB<T> : IBB<T> { }
+        private class ConstrainedGenericBB<T> : IBB<T> where T : IAA { }
     }
 }

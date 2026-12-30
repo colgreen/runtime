@@ -11,7 +11,10 @@
 //
 // ============================================================
 
+#include "common.h"
 #include "assemblyname.hpp"
+#include "assemblybindercommon.hpp"
+
 #include "utils.hpp"
 
 #include "textualidentityparser.hpp"
@@ -19,28 +22,30 @@
 #include "corpriv.h"
 
 #include "ex.h"
+#include <minipal/intrinsics.h>
 
 namespace
 {
-    // See https://docs.microsoft.com/dotnet/framework/reflection-and-codedom/specifying-fully-qualified-type-names#specifying-assembly-names
+    // See https://learn.microsoft.com/dotnet/framework/reflection-and-codedom/specifying-fully-qualified-type-names#specifying-assembly-names
     const WCHAR* s_neutralCulture = W("neutral");
 }
+
+STDAPI BinderAcquireImport(PEImage* pPEImage,
+    IMDInternalImport** pIMetaDataAssemblyImport,
+    DWORD* pdwPAFlags);
 
 namespace BINDER_SPACE
 {
     AssemblyName::AssemblyName()
     {
         m_cRef = 1;
-        m_dwNameFlags = NAME_FLAG_NONE;
+        m_isDefinition = false;
         // Default values present in every assembly name
         SetHave(AssemblyIdentity::IDENTITY_FLAG_CULTURE |
                 AssemblyIdentity::IDENTITY_FLAG_PUBLIC_KEY_TOKEN_NULL);
     }
 
-    HRESULT AssemblyName::Init(IMDInternalImport       *pIMetaDataAssemblyImport,
-                               PEKIND                   PeKind,
-                               mdAssemblyRef            mdar /* = 0 */,
-                               BOOL                     fIsDefinition /* = TRUE */)
+    HRESULT AssemblyName::Init(PEImage* pPEImage)
     {
         HRESULT hr = S_OK;
         mdAssembly mda = 0;
@@ -51,38 +56,29 @@ namespace BINDER_SPACE
         DWORD dwRefOrDefFlags = 0;
         DWORD dwHashAlgId = 0;
 
-        if (fIsDefinition)
-        {
-            // Get the assembly token
-            IF_FAIL_GO(pIMetaDataAssemblyImport->GetAssemblyFromScope(&mda));
-        }
+        ReleaseHolder<IMDInternalImport> pIMetaDataAssemblyImport;
+
+        PEKIND PeKind = peNone;
+        DWORD dwPAFlags[2];
+        IF_FAIL_GO(BinderAcquireImport(pPEImage, &pIMetaDataAssemblyImport, dwPAFlags));
+        IF_FAIL_GO(AssemblyBinderCommon::TranslatePEToArchitectureType(dwPAFlags, &PeKind));
+        SetArchitecture(PeKind);
+
+        _ASSERTE(pIMetaDataAssemblyImport != NULL);
+
+        // Get the assembly token
+        IF_FAIL_GO(pIMetaDataAssemblyImport->GetAssemblyFromScope(&mda));
 
         // Get name and metadata
-        if (fIsDefinition)
-        {
-            IF_FAIL_GO(pIMetaDataAssemblyImport->GetAssemblyProps(
-                            mda,            // [IN] The Assembly for which to get the properties.
-                            &pvPublicKeyToken,  // [OUT] Pointer to the PublicKeyToken blob.
-                            &dwPublicKeyToken,  // [OUT] Count of bytes in the PublicKeyToken Blob.
-                            &dwHashAlgId,   // [OUT] Hash Algorithm.
-                            &pAssemblyName, // [OUT] Name.
-                            &amd,           // [OUT] Assembly MetaData.
-                            &dwRefOrDefFlags // [OUT] Flags.
-                            ));
-        }
-        else
-        {
-            IF_FAIL_GO(pIMetaDataAssemblyImport->GetAssemblyRefProps(
-                            mdar,            // [IN] The Assembly for which to get the properties.
-                            &pvPublicKeyToken,  // [OUT] Pointer to the PublicKeyToken blob.
-                            &dwPublicKeyToken,  // [OUT] Count of bytes in the PublicKeyToken Blob.
-                            &pAssemblyName, // [OUT] Name.
-                            &amd,           // [OUT] Assembly MetaData.
-                            NULL, // [OUT] Hash blob.
-                            NULL, // [OUT] Count of bytes in hash blob.
-                            &dwRefOrDefFlags // [OUT] Flags.
-                            ));
-        }
+        IF_FAIL_GO(pIMetaDataAssemblyImport->GetAssemblyProps(
+                        mda,            // [IN] The Assembly for which to get the properties.
+                        &pvPublicKeyToken,  // [OUT] Pointer to the PublicKeyToken blob.
+                        &dwPublicKeyToken,  // [OUT] Count of bytes in the PublicKeyToken Blob.
+                        &dwHashAlgId,   // [OUT] Hash Algorithm.
+                        &pAssemblyName, // [OUT] Name.
+                        &amd,           // [OUT] Assembly MetaData.
+                        &dwRefOrDefFlags // [OUT] Flags.
+                        ));
 
         {
             StackSString culture;
@@ -118,12 +114,8 @@ namespace BINDER_SPACE
             SetIsRetargetable(TRUE);
         }
 
-        // Set ContentType
-        if (IsAfContentType_Default(dwRefOrDefFlags))
-        {
-            SetContentType(AssemblyContentType_Default);
-        }
-        else
+        // Validate ContentType. Only the default content type is supported.
+        if (!IsAfContentType_Default(dwRefOrDefFlags))
         {
             IF_FAIL_GO(FUSION_E_INVALID_NAME);
         }
@@ -157,8 +149,6 @@ namespace BINDER_SPACE
             SetHave(AssemblyIdentity::IDENTITY_FLAG_PUBLIC_KEY_TOKEN);
         }
 
-        SetArchitecture(PeKind);
-
     Exit:
         return hr;
     }
@@ -186,7 +176,6 @@ namespace BINDER_SPACE
         }
 
         m_kProcessorArchitecture = data.ProcessorArchitecture;
-        m_kContentType = data.ContentType;
 
         SetHave(flags);
 
@@ -198,7 +187,7 @@ namespace BINDER_SPACE
         return InterlockedIncrement(&m_cRef);
     }
 
-    ULONG AssemblyName::Release()
+    ULONG AssemblyName::Release() noexcept
     {
         ULONG ulRef = InterlockedDecrement(&m_cRef);
         if (ulRef == 0)
@@ -238,10 +227,6 @@ namespace BINDER_SPACE
         {
             dwUseIdentityFlags &= ~AssemblyIdentity::IDENTITY_FLAG_RETARGETABLE;
         }
-        if ((dwIncludeFlags & INCLUDE_CONTENT_TYPE) == 0)
-        {
-            dwUseIdentityFlags &= ~AssemblyIdentity::IDENTITY_FLAG_CONTENT_TYPE;
-        }
         if ((dwIncludeFlags & INCLUDE_PUBLIC_KEY_TOKEN) == 0)
         {
             dwUseIdentityFlags &= ~AssemblyIdentity::IDENTITY_FLAG_PUBLIC_KEY;
@@ -253,7 +238,7 @@ namespace BINDER_SPACE
         }
 
         dwHash ^= static_cast<DWORD>(GetSimpleName().HashCaseInsensitive());
-        dwHash = _rotl(dwHash, 4);
+        dwHash = minipal_rotate_left32(dwHash, 4);
 
         if (AssemblyIdentity::Have(dwUseIdentityFlags,
                                    AssemblyIdentity::IDENTITY_FLAG_PUBLIC_KEY) ||
@@ -266,7 +251,7 @@ namespace BINDER_SPACE
             _ASSERTE(pbPublicKeyOrToken != NULL);
 
             dwHash ^= HashBytes(pbPublicKeyOrToken, dwcbPublicKeyOrToken);
-            dwHash = _rotl(dwHash, 4);
+            dwHash = minipal_rotate_left32(dwHash, 4);
         }
 
         if (AssemblyIdentity::Have(dwUseIdentityFlags, AssemblyIdentity::IDENTITY_FLAG_VERSION))
@@ -274,40 +259,33 @@ namespace BINDER_SPACE
             AssemblyVersion *pAssemblyVersion = GetVersion();
 
             dwHash ^= pAssemblyVersion->GetMajor();
-            dwHash = _rotl(dwHash, 8);
+            dwHash = minipal_rotate_left32(dwHash, 8);
             dwHash ^= pAssemblyVersion->GetMinor();
-            dwHash = _rotl(dwHash, 8);
+            dwHash = minipal_rotate_left32(dwHash, 8);
             dwHash ^= pAssemblyVersion->GetBuild();
-            dwHash = _rotl(dwHash, 8);
+            dwHash = minipal_rotate_left32(dwHash, 8);
             dwHash ^= pAssemblyVersion->GetRevision();
-            dwHash = _rotl(dwHash, 8);
+            dwHash = minipal_rotate_left32(dwHash, 8);
         }
 
         if (AssemblyIdentity::Have(dwUseIdentityFlags, AssemblyIdentity::IDENTITY_FLAG_CULTURE))
         {
             dwHash ^= static_cast<DWORD>(GetNormalizedCulture().HashCaseInsensitive());
-            dwHash = _rotl(dwHash, 4);
+            dwHash = minipal_rotate_left32(dwHash, 4);
         }
 
         if (AssemblyIdentity::Have(dwUseIdentityFlags,
                                    AssemblyIdentity::IDENTITY_FLAG_RETARGETABLE))
         {
             dwHash ^= 1;
-            dwHash = _rotl(dwHash, 4);
+            dwHash = minipal_rotate_left32(dwHash, 4);
         }
 
         if (AssemblyIdentity::Have(dwUseIdentityFlags,
                                    AssemblyIdentity::IDENTITY_FLAG_PROCESSOR_ARCHITECTURE))
         {
             dwHash ^= static_cast<DWORD>(GetArchitecture());
-            dwHash = _rotl(dwHash, 4);
-        }
-
-        if (AssemblyIdentity::Have(dwUseIdentityFlags,
-                                   AssemblyIdentity::IDENTITY_FLAG_CONTENT_TYPE))
-        {
-            dwHash ^= static_cast<DWORD>(GetContentType());
-            dwHash = _rotl(dwHash, 4);
+            dwHash = minipal_rotate_left32(dwHash, 4);
         }
 
         return static_cast<ULONG>(dwHash);
@@ -318,13 +296,7 @@ namespace BINDER_SPACE
     {
         BOOL fEquals = FALSE;
 
-        if (GetContentType() == AssemblyContentType_WindowsRuntime)
-        {   // Assembly is meaningless for WinRT, all assemblies form one joint type namespace
-            return (GetContentType() == pAssemblyName->GetContentType());
-        }
-
-        if (GetSimpleName().EqualsCaseInsensitive(pAssemblyName->GetSimpleName()) &&
-            (GetContentType() == pAssemblyName->GetContentType()))
+        if (GetSimpleName().EqualsCaseInsensitive(pAssemblyName->GetSimpleName()))
         {
             fEquals = TRUE;
 
@@ -374,10 +346,6 @@ namespace BINDER_SPACE
         if ((dwIncludeFlags & INCLUDE_RETARGETABLE) == 0)
         {
             dwUseIdentityFlags &= ~AssemblyIdentity::IDENTITY_FLAG_RETARGETABLE;
-        }
-        if ((dwIncludeFlags & INCLUDE_CONTENT_TYPE) == 0)
-        {
-            dwUseIdentityFlags &= ~AssemblyIdentity::IDENTITY_FLAG_CONTENT_TYPE;
         }
 
         TextualIdentityParser::ToString(this, dwUseIdentityFlags, displayName);

@@ -28,8 +28,6 @@ namespace System.MemoryTests
             _length = length;
         }
 
-        public int OnNoRefencesCalledCount => _noReferencesCalledCount;
-
         public bool IsDisposed => _disposed;
 
         protected bool IsRetained => _referenceCount > 0;
@@ -43,6 +41,7 @@ namespace System.MemoryTests
 
         public override MemoryHandle Pin(int elementIndex = 0)
         {
+            // SAFETY: To be audited
             unsafe
             {
                 if (IsDisposed)

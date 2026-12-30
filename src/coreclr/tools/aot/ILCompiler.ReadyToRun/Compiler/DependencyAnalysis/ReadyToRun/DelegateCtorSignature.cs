@@ -5,10 +5,11 @@ using Internal.TypeSystem;
 using Internal.JitInterface;
 using Internal.Text;
 using Internal.ReadyToRunConstants;
+using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
 {
-    public class DelegateCtorSignature : Signature
+    public class DelegateCtorSignature : GCRefMapSignature
     {
         private readonly TypeDesc _delegateType;
 
@@ -33,21 +34,56 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
         public override int ClassCode => 99885741;
 
+        // The delegate target is always called with its own signature, regardless of the delegate shape.
+        protected override void BuildGCRefMap(GCRefMapBuilder builder)
+        {
+            builder.GetCallRefMap(_methodToken.Method, isUnboxingStub: false);
+        }
+
+        // Only exact, non-shared targets have a call frame that can be described at compile time.
+        public static bool CanEmitGCRefMap(MethodWithToken method)
+        {
+            MethodDesc target = method.Method;
+            return !method.Unboxing
+                && !target.HasInstantiation
+                && !target.OwningType.HasInstantiation
+                && method.ConstrainedType is null
+                && !target.IsVirtual
+                && (target.Signature.IsStatic || !target.OwningType.IsValueType);
+        }
+
         public override ObjectData GetData(NodeFactory factory, bool relocsOnly = false)
         {
-            ObjectDataSignatureBuilder builder = new ObjectDataSignatureBuilder();
+            ObjectDataSignatureBuilder builder = new ObjectDataSignatureBuilder(factory, relocsOnly);
+
+            if (!relocsOnly && EmitGCRefMap)
+            {
+                foreach (byte value in GetGCRefMap(factory))
+                {
+                    builder.EmitByte(value);
+                }
+            }
+
             builder.AddSymbol(this);
 
             if (!relocsOnly)
             {
                 SignatureContext innerContext = builder.EmitFixup(factory, ReadyToRunFixupKind.DelegateCtor, _methodToken.Token.Module, factory.SignatureContext);
 
+                bool needsInstantiatingStub = _targetMethod.Method.HasInstantiation;
+                if (_targetMethod.Method.IsVirtual && _targetMethod.Method.Signature.IsStatic)
+                {
+                    // For static virtual methods, we always require an instantiating stub as the method may resolve to a canonical representation
+                    // at runtime without us being able to detect that at compile time.
+                    needsInstantiatingStub |= (_targetMethod.Method.OwningType.HasInstantiation || _methodToken.ConstrainedType != null);
+                }
+
                 builder.EmitMethodSignature(
                     _methodToken,
                     enforceDefEncoding: false,
                     enforceOwningType: false,
                     innerContext,
-                    isInstantiatingStub: _targetMethod.Method.HasInstantiation);
+                    isInstantiatingStub: needsInstantiatingStub);
 
                 builder.EmitTypeSignature(_delegateType, innerContext);
             }
@@ -55,14 +91,9 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             return builder.ToObjectData();
         }
 
-        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
+        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
         {
-            return new DependencyList(
-                new DependencyListEntry[]
-                {
-                    new DependencyListEntry(_targetMethod, "Delegate target method")
-                }
-            );
+            sink.Add(_targetMethod, "Delegate target method");
         }
 
         public override void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)
@@ -70,11 +101,11 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             sb.Append(nameMangler.CompilationUnitPrefix);
             sb.Append($@"DelegateCtor(");
             sb.Append(nameMangler.GetMangledTypeName(_delegateType));
-            sb.Append(" -> ");
+            sb.Append(" -> "u8);
             _targetMethod.AppendMangledName(nameMangler, sb);
-            sb.Append("; ");
+            sb.Append("; "u8);
             sb.Append(_methodToken.ToString());
-            sb.Append(")");
+            sb.Append(")"u8);
         }
 
         public override int CompareToImpl(ISortableNode other, CompilerComparer comparer)

@@ -16,9 +16,12 @@ namespace ILCompiler.Reflection.ReadyToRun
         /// method in Roslyn .NET compiler; see its
         /// <a href="https://github.com/dotnet/roslyn/blob/master/src/Compilers/CSharp/Portable/SymbolDisplay/ObjectDisplay.cs">sources</a> for reference.
         /// </remarks>
-        public static StringBuilder AppendEscapedString(this StringBuilder builder, string value)
+        public static StringBuilder AppendEscapedString(this StringBuilder builder, string value, bool placeQuotes = true)
         {
-            builder.Append('"');
+            if (placeQuotes)
+            {
+                builder.Append('"');
+            }
 
             for (int i = 0; i < value.Length; i++)
             {
@@ -30,7 +33,7 @@ namespace ILCompiler.Reflection.ReadyToRun
                 {
                     if ((c == '"') || (c == '\\'))
                     {
-                        builder.Append(@"\");
+                        builder.Append('\\');
                     }
                     builder.Append(c);
                 }
@@ -59,8 +62,8 @@ namespace ILCompiler.Reflection.ReadyToRun
                 }
                 else
                 {
-                    string escaped = null;
-                    switch(c)
+                    string escaped;
+                    switch (c)
                     {
                         case '\0': escaped = @"\0"; break;
                         case '\a': escaped = @"\a"; break;
@@ -70,14 +73,16 @@ namespace ILCompiler.Reflection.ReadyToRun
                         case '\r': escaped = @"\r"; break;
                         case '\t': escaped = @"\t"; break;
                         case '\v': escaped = @"\v"; break;
-                        default :
+                        default:
                             escaped = @"\u" + ((int)c).ToString("x4"); break;
                     };
                     builder.Append(escaped);
                 }
             }
-
-            builder.Append('"');
+            if (placeQuotes)
+            {
+                builder.Append('"');
+            }
             return builder;
         }
 
@@ -105,9 +110,9 @@ namespace ILCompiler.Reflection.ReadyToRun
         /// <summary>
         /// Returns a C# string literal with the given value.
         /// </summary>
-        public static string ToEscapedString(this string value)
+        public static string ToEscapedString(this string value, bool placeQuotes = true)
         {
-            return new StringBuilder(value.Length + 16).AppendEscapedString(value).ToString();
+            return new StringBuilder(value.Length + 16).AppendEscapedString(value, placeQuotes).ToString();
         }
     }
 }

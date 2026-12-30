@@ -1,13 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-#include <cstdint>
-#include <cstddef>
-#include <cassert>
-#include <memory>
-#include <mutex>
-#include <pthread.h>
-#include <errno.h>
 #include "config.gc.h"
 #include "common.h"
 
@@ -15,6 +8,10 @@
 #include "gcenv.base.h"
 #include "gcenv.os.h"
 #include "globals.h"
+
+#ifdef FEATURE_MULTITHREADING
+#include <pthread.h>
+#include <errno.h>
 
 namespace
 {
@@ -131,6 +128,7 @@ public:
         if (milliseconds != INFINITE)
         {
             uint64_t nanoseconds = (uint64_t)milliseconds * tccMilliSecondsToNanoSeconds;
+            NanosecondsToTimeSpec(nanoseconds, &endTime);
             endMachTime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + nanoseconds;
         }
 #elif HAVE_PTHREAD_CONDATTR_SETCLOCK
@@ -178,8 +176,6 @@ public:
 #else // HAVE_CLOCK_GETTIME_NSEC_NP
                 st = pthread_cond_timedwait(&m_condition, &m_mutex, &endTime);
 #endif // HAVE_CLOCK_GETTIME_NSEC_NP
-                // Verify that if the wait timed out, the event was not set
-                assert((st != ETIMEDOUT) || !m_state);
             }
 
             if (st != 0)
@@ -219,10 +215,9 @@ public:
     {
         pthread_mutex_lock(&m_mutex);
         m_state = true;
-        pthread_mutex_unlock(&m_mutex);
-
         // Unblock all threads waiting for the condition variable
         pthread_cond_broadcast(&m_condition);
+        pthread_mutex_unlock(&m_mutex);
     }
 
     void Reset()
@@ -232,6 +227,66 @@ public:
         pthread_mutex_unlock(&m_mutex);
     }
 };
+
+#else // FEATURE_MULTITHREADING
+
+class GCEvent::Impl
+{
+    bool m_manualReset;
+    bool m_state;
+
+public:
+
+    Impl(bool manualReset, bool initialState)
+    : m_manualReset(manualReset),
+      m_state(initialState)
+    {
+    }
+
+    bool Initialize()
+    {
+        return true;
+    }
+
+    void CloseEvent()
+    {
+    }
+
+    uint32_t Wait(uint32_t milliseconds, bool alertable)
+    {
+        UNREFERENCED_PARAMETER(alertable);
+
+        if (!m_state)
+        {
+            if (milliseconds != 0)
+            {
+                assert(!"Cannot block on an event wait in single-threaded mode");
+                return WAIT_FAILED;
+            }
+
+            return WAIT_TIMEOUT;
+        }
+
+        if (!m_manualReset)
+        {
+            m_state = false;
+        }
+
+        return WAIT_OBJECT_0;
+    }
+
+    void Set()
+    {
+        m_state = true;
+    }
+
+    void Reset()
+    {
+        m_state = false;
+    }
+};
+
+#endif // FEATURE_MULTITHREADING
 
 GCEvent::GCEvent()
   : m_impl(nullptr)
@@ -264,22 +319,27 @@ uint32_t GCEvent::Wait(uint32_t timeout, bool alertable)
 
 bool GCEvent::CreateAutoEventNoThrow(bool initialState)
 {
-    // This implementation of GCEvent makes no distinction between
-    // host-aware and non-host-aware events (since there will be no host).
-    return CreateOSAutoEventNoThrow(initialState);
+    assert(m_impl == nullptr);
+    GCEvent::Impl* event(new (nothrow) GCEvent::Impl(false, initialState));
+    if (!event)
+    {
+        return false;
+    }
+
+    if (!event->Initialize())
+    {
+        delete event;
+        return false;
+    }
+
+    m_impl = event;
+    return true;
 }
 
 bool GCEvent::CreateManualEventNoThrow(bool initialState)
 {
-    // This implementation of GCEvent makes no distinction between
-    // host-aware and non-host-aware events (since there will be no host).
-    return CreateOSManualEventNoThrow(initialState);
-}
-
-bool GCEvent::CreateOSAutoEventNoThrow(bool initialState)
-{
     assert(m_impl == nullptr);
-    std::unique_ptr<GCEvent::Impl> event(new (std::nothrow) GCEvent::Impl(false, initialState));
+    GCEvent::Impl* event(new (nothrow) GCEvent::Impl(true, initialState));
     if (!event)
     {
         return false;
@@ -287,28 +347,10 @@ bool GCEvent::CreateOSAutoEventNoThrow(bool initialState)
 
     if (!event->Initialize())
     {
+        delete event;
         return false;
     }
 
-    m_impl = event.release();
+    m_impl = event;
     return true;
 }
-
-bool GCEvent::CreateOSManualEventNoThrow(bool initialState)
-{
-    assert(m_impl == nullptr);
-    std::unique_ptr<GCEvent::Impl> event(new (std::nothrow) GCEvent::Impl(true, initialState));
-    if (!event)
-    {
-        return false;
-    }
-
-    if (!event->Initialize())
-    {
-        return false;
-    }
-
-    m_impl = event.release();
-    return true;
-}
-

@@ -6,7 +6,7 @@ CoreCLR tests
 
 ## Building
 
-Build CoreCLR on [Unix](../../building/coreclr/linux-instructions.md).
+Build CoreCLR following the instructions in its [main doc](/docs/workflow/building/coreclr/README.md).
 
 ## Building the Tests
 
@@ -77,7 +77,7 @@ anyway.
 
 During development there are many instances where building an individual test is fast and necessary. All of the necessary tools to build are under `coreclr`. It is possible to use `~/runtime/dotnet.sh msbuild` as you would normally use MSBuild with a few caveats.
 
-**!! Note !! -- Passing /p:TargetOS=[OSX|Linux] is required.**
+**!! Note !! -- Passing /p:TargetOS=[osx|linux] is required.**
 
 ## Building an Individual Test
 
@@ -106,26 +106,22 @@ Please use the following command for help.
 
 ### Unsupported and temporarily disabled tests
 
-To support building all tests for all targets on single target, we use
-the conditional property
+To mark a test as unsupported on a particular target, we use the
+conditional property
 
 ```xml
 <CLRTestTargetUnsupported Condition="...">true</CLRTestTargetUnsupported>
 ```
 
-This property disables building of a test in a default build. It also
-disables running a test in the bash/batch wrapper scripts. It allows the
-test to be built on any target in CI when the `allTargets` option is
-passed to the `build.*` scripts.
+This property disables building of a test in a default build for the
+targets matched by its condition. It also disables running a test in the
+bash/batch wrapper scripts for those targets.
 
 Tests which never should be built or run are marked
 
 ```xml
 <DisableProjectBuild>true</DisableProjectBuild>
 ```
-
-This propoerty should not be conditioned on Target properties to allow
-all tests to be built for `allTargets`.
 
 ## Running Individual Tests
 
@@ -149,13 +145,14 @@ Run tests:
 To run all tests including disabled tests
 ```sh
 ./src/coreclr/pal/tests/palsuite/runpaltests.sh $(pwd)/artifacts/bin/coreclr/$(uname).x64.Debug/paltests
-# on macOS, replace $(uname) with OSX
+# on macOS, replace $(uname) with osx
 ```
 To only run enabled tests for the platform the tests were built for:
 ```sh
 artifacts/bin/coreclr/$(uname).x64.Debug/paltests/runpaltests.sh $(pwd)/artifacts/bin/coreclr/$(uname).x64.Debug/paltests
-# on macOS, replace $(uname) with OSX
+# on macOS, replace $(uname) with osx
 ```
+To run only specific tests, edit paltestlist.txt locally to delete the ones you don't want to run.
 
 Test results will go into: `/tmp/PalTestOutput/default/pal_tests.xml`
 

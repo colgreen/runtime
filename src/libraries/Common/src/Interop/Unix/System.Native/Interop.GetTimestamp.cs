@@ -7,8 +7,9 @@ internal static partial class Interop
 {
     internal static partial class Sys
     {
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_GetTimestamp", ExactSpelling = true)]
+        // SAFETY: Reads a clock.
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_GetTimestamp")]
         [SuppressGCTransition]
-        internal static extern ulong GetTimestamp();
+        internal static safe partial long GetTimestamp();
     }
 }

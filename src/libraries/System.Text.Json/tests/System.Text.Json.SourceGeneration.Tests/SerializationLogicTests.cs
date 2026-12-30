@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Encodings.Web;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Xunit;
 
 namespace System.Text.Json.SourceGeneration.Tests
@@ -52,11 +53,11 @@ namespace System.Text.Json.SourceGeneration.Tests
         [Fact]
         public static void DictionaryFastPathPrimitiveValueSupported()
         {
-            Assert.NotNull(DictionaryTypeContext.Default.DictionaryStringString.Serialize);
-            Assert.NotNull(DictionaryTypeContext.Default.DictionaryStringJsonMessage.Serialize);
-            Assert.NotNull(DictionaryTypeContext.Default.JsonMessage.Serialize);
-            Assert.Null(DictionaryTypeContext.Default.String.Serialize);
-            Assert.Null(DictionaryTypeContext.Default.Int32.Serialize);
+            Assert.NotNull(DictionaryTypeContext.Default.DictionaryStringString.SerializeHandler);
+            Assert.NotNull(DictionaryTypeContext.Default.DictionaryStringJsonMessage.SerializeHandler);
+            Assert.NotNull(DictionaryTypeContext.Default.JsonMessage.SerializeHandler);
+            Assert.Null(DictionaryTypeContext.Default.String.SerializeHandler);
+            Assert.Null(DictionaryTypeContext.Default.Int32.SerializeHandler);
         }
 
         // Options with features that apply only to deserialization.
@@ -82,7 +83,7 @@ namespace System.Text.Json.SourceGeneration.Tests
         // Options with features that aren't supported in the generated serialization funcs.
         public static IEnumerable<object[]> GetOptionsUsingUnsupportedFeatures()
         {
-            yield return new object[] { new JsonSerializerOptions(s_compatibleOptions) { Converters = { new JsonStringEnumConverter() } } };
+            yield return new object[] { new JsonSerializerOptions(s_compatibleOptions) { Converters = { new JsonStringEnumConverter<JsonIgnoreCondition>() } } };
             yield return new object[] { new JsonSerializerOptions(s_compatibleOptions) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping } };
             yield return new object[] { new JsonSerializerOptions(s_compatibleOptions) { NumberHandling = JsonNumberHandling.WriteAsString } };
             yield return new object[] { new JsonSerializerOptions(s_compatibleOptions) { NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals } };
@@ -100,7 +101,7 @@ namespace System.Text.Json.SourceGeneration.Tests
         public static IEnumerable<object[]> GetIncompatibleOptions()
         {
             yield return new object[] { new JsonSerializerOptions() };
-            yield return new object[] { new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } } };
+            yield return new object[] { new JsonSerializerOptions { Converters = { new JsonStringEnumConverter<JsonIgnoreCondition>() } } };
             yield return new object[] { new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping } };
             yield return new object[] { new JsonSerializerOptions { NumberHandling = JsonNumberHandling.WriteAsString } };
             yield return new object[] { new JsonSerializerOptions { ReferenceHandler = ReferenceHandler.Preserve } };
@@ -122,6 +123,71 @@ namespace System.Text.Json.SourceGeneration.Tests
             JsonSerializer.Serialize(writer, new HighLowTemps(), SerializationContext.Default.HighLowTemps);
             Assert.Equal(18, writer.BytesCommitted);
             Assert.Equal(0, writer.BytesPending);
+        }
+
+        [Fact]
+        public static void FastPathInvokedForNullableUnderlyingType()
+        {
+            PersonStruct? person = new()
+            {
+                FirstName = "Jane",
+                LastName = "Doe"
+            };
+
+            NullablePersonContext context = new();
+            Assert.False(context.FastPathCalled);
+            string json = JsonSerializer.Serialize(person, context.NullablePersonStruct);
+            Assert.True(context.FastPathCalled);
+            JsonTestHelper.AssertJsonEqual("""{"FirstName":"Jane","LastName":"Doe"}""", json);
+        }
+
+        internal partial class NullablePersonContext : JsonSerializerContext
+        {
+            private static JsonSerializerOptions s_options = new JsonSerializerOptions();
+
+            public bool FastPathCalled { get; private set; }
+
+            public NullablePersonContext() : base(s_options)
+            {
+            }
+
+            protected override JsonSerializerOptions? GeneratedSerializerOptions => s_options;
+
+            public JsonTypeInfo<PersonStruct?> NullablePersonStruct =>
+                JsonMetadataServices.CreateValueInfo<PersonStruct?>(s_options, JsonMetadataServices.GetNullableConverter(underlyingTypeInfo: PersonStruct));
+
+            public JsonTypeInfo<PersonStruct> PersonStruct
+            {
+                get
+                {
+                    var objectInfo = new JsonObjectInfoValues<PersonStruct>()
+                    {
+                        ObjectCreator = static () => new PersonStruct(),
+                        SerializeHandler = PersonStructSerializeHandler
+                    };
+
+                    return JsonMetadataServices.CreateObjectInfo(s_options, objectInfo);
+                }
+            }
+
+            private void PersonStructSerializeHandler(Utf8JsonWriter writer, PersonStruct value)
+            {
+                FastPathCalled = true;
+                writer.WriteStartObject();
+                writer.WriteString("FirstName", value.FirstName);
+                writer.WriteString("LastName", value.LastName);
+                writer.WriteEndObject();
+            }
+
+            public override JsonTypeInfo? GetTypeInfo(Type type)
+            {
+                if (type == typeof(PersonStruct))
+                {
+                    return PersonStruct;
+                }
+
+                return null;
+            }
         }
     }
 }

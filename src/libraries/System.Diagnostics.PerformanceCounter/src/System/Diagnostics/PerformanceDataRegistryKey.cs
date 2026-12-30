@@ -5,8 +5,8 @@ using System;
 using System.Buffers;
 using System.IO;
 using System.Runtime.InteropServices;
-using Microsoft.Win32;
 using Internal.Win32.SafeHandles;
+using Microsoft.Win32;
 
 namespace System.Diagnostics
 {
@@ -24,8 +24,19 @@ namespace System.Diagnostics
         public static PerformanceDataRegistryKey OpenRemoteBaseKey(string machineName)
         {
             // connect to the specified remote registry
-            SafeRegistryHandle foreignHKey = null;
-            int ret = Interop.Advapi32.RegConnectRegistry(machineName, new SafeRegistryHandle(new IntPtr(PerformanceData), ownsHandle: false), out foreignHKey);
+            SafeRegistryHandle foreignHKey;
+            int ret;
+            // SAFETY: To be audited
+            unsafe
+            {
+                ret = Interop.Advapi32.RegConnectRegistry(machineName, new IntPtr(PerformanceData), out foreignHKey);
+            }
+            if (ret == 0 && !foreignHKey.IsInvalid)
+            {
+                return new PerformanceDataRegistryKey(foreignHKey);
+            }
+
+            foreignHKey.Dispose();
 
             if (ret == Interop.Errors.ERROR_DLL_INIT_FAILED)
             {
@@ -38,13 +49,8 @@ namespace System.Diagnostics
                 Win32Error(ret, null);
             }
 
-            if (foreignHKey.IsInvalid)
-            {
-                // return value indicates an error occurred
-                throw new ArgumentException(SR.Format(SR.Arg_RegKeyNoRemoteConnect, machineName));
-            }
-
-            return new PerformanceDataRegistryKey(foreignHKey);
+            // return value indicates an error occurred
+            throw new ArgumentException(SR.Format(SR.Arg_RegKeyNoRemoteConnect, machineName));
         }
 
         public static PerformanceDataRegistryKey OpenLocal()
@@ -61,28 +67,32 @@ namespace System.Diagnostics
             int ret;
             int type = 0;
             byte[] data = CreateBlob(size, usePool);
-            while (Interop.Errors.ERROR_MORE_DATA == (ret = Interop.Advapi32.RegQueryValueEx(_hkey, name, lpReserved: null, ref type, data, ref sizeInput)))
+            // SAFETY: To be audited
+            unsafe
             {
-                if (size == int.MaxValue)
+                while (Interop.Errors.ERROR_MORE_DATA == (ret = Interop.Advapi32.RegQueryValueEx(_hkey, name, lpReserved: null, ref type, data, ref sizeInput)))
                 {
+                    if (size == int.MaxValue)
+                    {
+                        ReleaseData(data, usePool);
+
+                        // ERROR_MORE_DATA was returned however we cannot increase the buffer size beyond Int32.MaxValue
+                        Win32Error(ret, name);
+                    }
+                    else if (size > (int.MaxValue / 2))
+                    {
+                        // at this point in the loop "size * 2" would cause an overflow
+                        size = int.MaxValue;
+                    }
+                    else
+                    {
+                        size *= 2;
+                    }
+                    sizeInput = size;
+
                     ReleaseData(data, usePool);
-
-                    // ERROR_MORE_DATA was returned however we cannot increase the buffer size beyond Int32.MaxValue
-                    Win32Error(ret, name);
+                    data = CreateBlob(size, usePool);
                 }
-                else if (size > (int.MaxValue / 2))
-                {
-                    // at this point in the loop "size * 2" would cause an overflow
-                    size = int.MaxValue;
-                }
-                else
-                {
-                    size *= 2;
-                }
-                sizeInput = size;
-
-                ReleaseData(data, usePool);
-                data = CreateBlob(size, usePool);
             }
 
             if (ret != 0)
@@ -94,7 +104,7 @@ namespace System.Diagnostics
             return data;
         }
 
-        public void ReleaseData(byte[] data, bool usePool = true)
+        internal static void ReleaseData(byte[] data, bool usePool = true)
         {
             if (usePool)
             {
@@ -112,7 +122,7 @@ namespace System.Diagnostics
             _hkey.Dispose();
         }
 
-        private byte[] CreateBlob(int size, in bool usePool)
+        private static byte[] CreateBlob(int size, in bool usePool)
         {
             return usePool
                 ? ArrayPool<byte>.Shared.Rent(size)

@@ -5,24 +5,24 @@ using System;
 using System.Collections;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using TestLibrary;
+using Xunit;
 using static VariantNative;
 using ComTypes = System.Runtime.InteropServices.ComTypes;
 
 #pragma warning disable CS0612, CS0618
-partial class Test
+public partial class Test_VariantTest
 {
-    public static int Main()
+    [Fact]
+    [PlatformSpecific(TestPlatforms.Windows)]
+    [Xunit.SkipOnCoreClrAttribute("Depends on marshalled calli", RuntimeTestModes.InterpreterActive)]
+    public static int TestEntryPoint()
     {
-        bool testComMarshal=true;
+        // A registered ComWrappers instance doesn't enable automatic VARIANT marshalling
+        // when built-in COM interop is disabled.
         ComWrappers.RegisterForMarshalling(new ComWrappersImpl());
         try
         {
-            TestByValue(testComMarshal);
-            TestByRef(testComMarshal);
-            TestOut();
-            TestFieldByValue(testComMarshal);
-            TestFieldByRef(testComMarshal);
+            TestBuiltInComDisabled();
         }
         catch (Exception e)
         {

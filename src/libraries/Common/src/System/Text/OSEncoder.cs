@@ -2,8 +2,8 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
-using System.Text;
 using System.Diagnostics;
+using System.Text;
 
 namespace System.Text
 {
@@ -25,13 +25,12 @@ namespace System.Text
             _charLeftOver = NULL_CHAR;
         }
 
-        public override unsafe int GetByteCount(char[] chars, int index, int count, bool flush)
+        public override int GetByteCount(char[] chars, int index, int count, bool flush)
         {
-            if (chars == null)
-                throw new ArgumentNullException(nameof(chars), SR.ArgumentNull_Array);
+            ArgumentNullException.ThrowIfNull(chars);
 
-            if (index < 0 || count < 0)
-                throw new ArgumentOutOfRangeException(index < 0 ? nameof(index) : nameof(count), SR.ArgumentOutOfRange_NeedNonNegNum);
+            ArgumentOutOfRangeException.ThrowIfNegative(index);
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
 
             if (chars.Length - index < count)
                 throw new ArgumentOutOfRangeException(nameof(chars), SR.ArgumentOutOfRange_IndexCountBuffer);
@@ -42,8 +41,12 @@ namespace System.Text
             fixed (char* pChar = chars)
             {
                 char dummyChar;
-                char* pBuffer = pChar == null ? &dummyChar : pChar + index;
-                return GetByteCount(pBuffer, count, flush);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    char* pBuffer = pChar == null ? &dummyChar : pChar + index;
+                    return GetByteCount(pBuffer, count, flush);
+                }
             }
         }
 
@@ -51,37 +54,55 @@ namespace System.Text
         {
             Debug.Assert(_charLeftOver != NULL_CHAR);
             char* pTempBuffer = stackalloc char[2];
-            pTempBuffer[0] = _charLeftOver;
+            // SAFETY: To be audited
+            unsafe
+            {
+                pTempBuffer[0] = _charLeftOver;
+            }
 
             int index = 0;
 
-            if (count > 0 && char.IsLowSurrogate(chars[0]))
+
+            int result;
+            // SAFETY: To be audited
+            unsafe
             {
-                pTempBuffer[1] = chars[0];
-                index++;
+                if (count > 0 && char.IsLowSurrogate(chars[0]))
+                {
+                    pTempBuffer[1] = chars[0];
+                    index++;
+                }
+                result = OSEncoding.WideCharToMultiByte(_encoding.CodePage, pTempBuffer, index + 1, bytes, byteCount);
             }
 
-            int result = OSEncoding.WideCharToMultiByte(_encoding.CodePage, pTempBuffer, index + 1, bytes, byteCount);
-
             if (count - index > 0)
-                result += OSEncoding.WideCharToMultiByte(
-                                        _encoding.CodePage, chars + index,
-                                        count - index,
-                                        bytes == null ? null : bytes + result,
-                                        bytes == null ? 0 : byteCount - result);
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    result += OSEncoding.WideCharToMultiByte(
+                                            _encoding.CodePage, chars + index,
+                                            count - index,
+                                            bytes == null ? null : bytes + result,
+                                            bytes == null ? 0 : byteCount - result);
+                }
+            }
 
             return result;
         }
 
-        public unsafe override int GetByteCount(char* chars, int count, bool flush)
+        public override unsafe int GetByteCount(char* chars, int count, bool flush)
         {
-            if (chars == null)
-                throw new ArgumentNullException(nameof(chars), SR.ArgumentNull_Array);
+            ArgumentNullException.ThrowIfNull(chars);
 
-            if (count < 0)
-                throw new ArgumentOutOfRangeException(nameof(count), SR.ArgumentOutOfRange_NeedNonNegNum);
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
 
-            bool excludeLastChar = count > 0 && !flush && char.IsHighSurrogate(chars[count - 1]);
+            bool excludeLastChar;
+            // SAFETY: To be audited
+            unsafe
+            {
+                excludeLastChar = count > 0 && !flush && char.IsHighSurrogate(chars[count - 1]);
+            }
 
             if (excludeLastChar)
                 count--;
@@ -91,30 +112,38 @@ namespace System.Text
                 if (count <= 0)
                     return 0;
 
-                return OSEncoding.WideCharToMultiByte(_encoding.CodePage, chars, count, null, 0);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return OSEncoding.WideCharToMultiByte(_encoding.CodePage, chars, count, null, 0);
+                }
             }
 
             // we have left over character
             if (count == 0 && !excludeLastChar && !flush)
                 return 0;
 
-            return ConvertWithLeftOverChar(chars, count, null, 0);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return ConvertWithLeftOverChar(chars, count, null, 0);
+            }
         }
 
-        public override unsafe int GetBytes(char[] chars, int charIndex, int charCount,
+        public override int GetBytes(char[] chars, int charIndex, int charCount,
                                               byte[] bytes, int byteIndex, bool flush)
         {
-            if (chars == null || bytes == null)
-                throw new ArgumentNullException(chars == null ? nameof(chars) : nameof(bytes), SR.ArgumentNull_Array);
+            ArgumentNullException.ThrowIfNull(chars);
+            ArgumentNullException.ThrowIfNull(bytes);
 
-            if (charIndex < 0 || charCount < 0)
-                throw new ArgumentOutOfRangeException(charIndex < 0 ? nameof(charIndex) : nameof(charCount), SR.ArgumentOutOfRange_NeedNonNegNum);
+            ArgumentOutOfRangeException.ThrowIfNegative(charIndex);
+            ArgumentOutOfRangeException.ThrowIfNegative(charCount);
 
             if (chars.Length - charIndex < charCount)
                 throw new ArgumentOutOfRangeException(nameof(chars), SR.ArgumentOutOfRange_IndexCountBuffer);
 
             if (byteIndex < 0 || byteIndex > bytes.Length)
-                throw new ArgumentOutOfRangeException(nameof(byteIndex), SR.ArgumentOutOfRange_Index);
+                throw new ArgumentOutOfRangeException(nameof(byteIndex), SR.ArgumentOutOfRange_IndexMustBeLessOrEqual);
 
             if (bytes.Length == 0)
                 return 0;
@@ -126,24 +155,33 @@ namespace System.Text
             fixed (byte* pBytes = &bytes[0])
             {
                 char dummyChar;
-                char* pBuffer = pChars == null ? &dummyChar : pChars + charIndex;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    char* pBuffer = pChars == null ? &dummyChar : pChars + charIndex;
 
-                return GetBytes(pBuffer, charCount, pBytes + byteIndex, bytes.Length - byteIndex, flush);
+                    return GetBytes(pBuffer, charCount, pBytes + byteIndex, bytes.Length - byteIndex, flush);
+                }
             }
         }
 
-        public unsafe override int GetBytes(char* chars, int charCount, byte* bytes, int byteCount, bool flush)
+        public override unsafe int GetBytes(char* chars, int charCount, byte* bytes, int byteCount, bool flush)
         {
-            if (chars == null || bytes == null)
-                throw new ArgumentNullException(chars == null ? nameof(chars) : nameof(bytes), SR.ArgumentNull_Array);
+            ArgumentNullException.ThrowIfNull(chars);
+            ArgumentNullException.ThrowIfNull(bytes);
 
-            if (byteCount < 0 || charCount < 0)
-                throw new ArgumentOutOfRangeException(byteCount < 0 ? nameof(byteCount) : nameof(charCount), SR.ArgumentOutOfRange_NeedNonNegNum);
+            ArgumentOutOfRangeException.ThrowIfNegative(byteCount);
+            ArgumentOutOfRangeException.ThrowIfNegative(charCount);
 
             if (byteCount == 0)
                 return 0;
 
-            char lastChar = charCount > 0 && !flush && char.IsHighSurrogate(chars[charCount - 1]) ? chars[charCount - 1] : NULL_CHAR;
+            char lastChar;
+            // SAFETY: To be audited
+            unsafe
+            {
+                lastChar = charCount > 0 && !flush && char.IsHighSurrogate(chars[charCount - 1]) ? chars[charCount - 1] : NULL_CHAR;
+            }
 
             if (lastChar != NULL_CHAR)
                 charCount--;
@@ -156,7 +194,12 @@ namespace System.Text
                     return 0;
                 }
 
-                int result = OSEncoding.WideCharToMultiByte(_encoding.CodePage, chars, charCount, bytes, byteCount);
+                int result;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    result = OSEncoding.WideCharToMultiByte(_encoding.CodePage, chars, charCount, bytes, byteCount);
+                }
                 _charLeftOver = lastChar;
                 return result;
             }
@@ -165,23 +208,28 @@ namespace System.Text
             if (charCount == 0 && lastChar == NULL_CHAR && !flush)
                 return 0;
 
-            int res = ConvertWithLeftOverChar(chars, charCount, bytes, byteCount);
+            int res;
+            // SAFETY: To be audited
+            unsafe
+            {
+                res = ConvertWithLeftOverChar(chars, charCount, bytes, byteCount);
+            }
             _charLeftOver = lastChar;
             return res;
         }
 
-        public override unsafe void Convert(char[] chars, int charIndex, int charCount,
+        public override void Convert(char[] chars, int charIndex, int charCount,
                                               byte[] bytes, int byteIndex, int byteCount, bool flush,
                                               out int charsUsed, out int bytesUsed, out bool completed)
         {
-            if (chars == null || bytes == null)
-                throw new ArgumentNullException(chars == null ? nameof(chars) : nameof(bytes), SR.ArgumentNull_Array);
+            ArgumentNullException.ThrowIfNull(chars);
+            ArgumentNullException.ThrowIfNull(bytes);
 
-            if (charIndex < 0 || charCount < 0)
-                throw new ArgumentOutOfRangeException(charIndex < 0 ? nameof(charIndex) : nameof(charCount), SR.ArgumentOutOfRange_NeedNonNegNum);
+            ArgumentOutOfRangeException.ThrowIfNegative(charIndex);
+            ArgumentOutOfRangeException.ThrowIfNegative(charCount);
 
-            if (byteIndex < 0 || byteCount < 0)
-                throw new ArgumentOutOfRangeException(byteIndex < 0 ? nameof(byteIndex) : nameof(byteCount), SR.ArgumentOutOfRange_NeedNonNegNum);
+            ArgumentOutOfRangeException.ThrowIfNegative(byteIndex);
+            ArgumentOutOfRangeException.ThrowIfNegative(byteCount);
 
             if (chars.Length - charIndex < charCount)
                 throw new ArgumentOutOfRangeException(nameof(chars), SR.ArgumentOutOfRange_IndexCountBuffer);
@@ -201,9 +249,13 @@ namespace System.Text
             fixed (byte* pBytes = &bytes[0])
             {
                 char dummyChar;
-                char* pBuffer = pChars == null ? &dummyChar : pChars + charIndex;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    char* pBuffer = pChars == null ? &dummyChar : pChars + charIndex;
 
-                Convert(pBuffer, charCount, pBytes + byteIndex, byteCount, flush, out charsUsed, out bytesUsed, out completed);
+                    Convert(pBuffer, charCount, pBytes + byteIndex, byteCount, flush, out charsUsed, out bytesUsed, out completed);
+                }
             }
         }
 
@@ -211,15 +263,21 @@ namespace System.Text
                                               byte* bytes, int byteCount, bool flush,
                                               out int charsUsed, out int bytesUsed, out bool completed)
         {
-            if (bytes == null || chars == null)
-                throw new ArgumentNullException(bytes == null ? nameof(bytes) : nameof(chars), SR.ArgumentNull_Array);
-            if (charCount < 0 || byteCount < 0)
-                throw new ArgumentOutOfRangeException(charCount < 0 ? nameof(charCount) : nameof(byteCount), SR.ArgumentOutOfRange_NeedNonNegNum);
+            ArgumentNullException.ThrowIfNull(chars);
+            ArgumentNullException.ThrowIfNull(bytes);
+
+            ArgumentOutOfRangeException.ThrowIfNegative(charCount);
+            ArgumentOutOfRangeException.ThrowIfNegative(byteCount);
 
             int count = charCount;
             while (count > 0)
             {
-                int returnedByteCount = GetByteCount(chars, count, flush);
+                int returnedByteCount;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    returnedByteCount = GetByteCount(chars, count, flush);
+                }
                 if (returnedByteCount <= byteCount)
                     break;
 
@@ -229,7 +287,11 @@ namespace System.Text
             if (count > 0)
             {
                 // note GetBytes can change the _charLeftOver state
-                bytesUsed = GetBytes(chars, count, bytes, byteCount, flush);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    bytesUsed = GetBytes(chars, count, bytes, byteCount, flush);
+                }
                 charsUsed = count;
                 completed = _charLeftOver == NULL_CHAR && charCount == count;
                 return;

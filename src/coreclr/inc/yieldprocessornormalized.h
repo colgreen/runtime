@@ -3,14 +3,7 @@
 
 #pragma once
 
-// Undefine YieldProcessor to encourage using the normalized versions below instead. System_YieldProcessor() can be used where
-// the intention is to use the system-default implementation of YieldProcessor().
-#define HAS_SYSTEM_YIELDPROCESSOR
-FORCEINLINE void System_YieldProcessor() { YieldProcessor(); }
-#ifdef YieldProcessor
-#undef YieldProcessor
-#endif
-#define YieldProcessor Dont_Use_YieldProcessor
+#include <minipal/intrinsics.h>
 
 #define DISABLE_COPY(T) \
     T(const T &) = delete; \
@@ -87,7 +80,6 @@ public:
     friend void YieldProcessorNormalized(const YieldProcessorNormalizationInfo &);
     friend void YieldProcessorNormalized(const YieldProcessorNormalizationInfo &, unsigned int);
     friend void YieldProcessorNormalizedForPreSkylakeCount(const YieldProcessorNormalizationInfo &, unsigned int);
-    friend void YieldProcessorWithBackOffNormalized(const YieldProcessorNormalizationInfo &, unsigned int);
 };
 
 // See YieldProcessorNormalized() for preliminary info. Typical usage:
@@ -105,7 +97,7 @@ FORCEINLINE void YieldProcessorNormalized(const YieldProcessorNormalizationInfo 
     _ASSERTE(n != 0);
     do
     {
-        System_YieldProcessor();
+        minipal_yield_processor();
     } while (--n != 0);
 }
 
@@ -125,7 +117,7 @@ FORCEINLINE void YieldProcessorNormalized(const YieldProcessorNormalizationInfo 
 //     issue above on later iterations.
 //   - This function and variants are intended to provide a decent balance between the above issues, as ideal solutions to each
 //     issue have trade-offs between them. If latency of the operation is far more important in the scenario, consider using
-//     System_YieldProcessor() instead, which would issue a delay that is typically <= the delay issued by this method.
+//     minipal_yield_processor() instead, which would issue a delay that is typically <= the delay issued by this method.
 FORCEINLINE void YieldProcessorNormalized()
 {
     YieldProcessorNormalized(YieldProcessorNormalizationInfo());
@@ -144,9 +136,9 @@ FORCEINLINE void YieldProcessorNormalized(const YieldProcessorNormalizationInfo 
 {
     _ASSERTE(count != 0);
 
-    if (sizeof(SIZE_T) <= sizeof(unsigned int))
+    if (sizeof(size_t) <= sizeof(unsigned int))
     {
-        // On platforms with a small SIZE_T, prevent overflow on the multiply below
+        // On platforms with a small size_t, prevent overflow on the multiply below
         const unsigned int MaxCount = UINT_MAX / YieldProcessorNormalization::MaxYieldsPerNormalizedYield;
         if (count > MaxCount)
         {
@@ -154,11 +146,11 @@ FORCEINLINE void YieldProcessorNormalized(const YieldProcessorNormalizationInfo 
         }
     }
 
-    SIZE_T n = (SIZE_T)count * normalizationInfo.yieldsPerNormalizedYield;
+    size_t n = (size_t)count * normalizationInfo.yieldsPerNormalizedYield;
     _ASSERTE(n != 0);
     do
     {
-        System_YieldProcessor();
+        minipal_yield_processor();
     } while (--n != 0);
 }
 
@@ -189,9 +181,9 @@ FORCEINLINE void YieldProcessorNormalizedForPreSkylakeCount(
 {
     _ASSERTE(preSkylakeCount != 0);
 
-    if (sizeof(SIZE_T) <= sizeof(unsigned int))
+    if (sizeof(size_t) <= sizeof(unsigned int))
     {
-        // On platforms with a small SIZE_T, prevent overflow on the multiply below
+        // On platforms with a small size_t, prevent overflow on the multiply below
         const unsigned int MaxCount = UINT_MAX / YieldProcessorNormalization::MaxYieldsPerNormalizedYield;
         if (preSkylakeCount > MaxCount)
         {
@@ -200,14 +192,14 @@ FORCEINLINE void YieldProcessorNormalizedForPreSkylakeCount(
     }
 
     const unsigned int PreSkylakeCountToSkylakeCountDivisor = 8;
-    SIZE_T n = (SIZE_T)preSkylakeCount * normalizationInfo.yieldsPerNormalizedYield / PreSkylakeCountToSkylakeCountDivisor;
+    size_t n = (size_t)preSkylakeCount * normalizationInfo.yieldsPerNormalizedYield / PreSkylakeCountToSkylakeCountDivisor;
     if (n == 0)
     {
         n = 1;
     }
     do
     {
-        System_YieldProcessor();
+        minipal_yield_processor();
     } while (--n != 0);
 }
 
@@ -227,9 +219,9 @@ FORCEINLINE void YieldProcessorNormalizedForPreSkylakeCount(unsigned int preSkyl
 
     _ASSERTE(preSkylakeCount != 0);
 
-    if (sizeof(SIZE_T) <= sizeof(unsigned int))
+    if (sizeof(size_t) <= sizeof(unsigned int))
     {
-        // On platforms with a small SIZE_T, prevent overflow on the multiply below
+        // On platforms with a small size_t, prevent overflow on the multiply below
         const unsigned int MaxCount = UINT_MAX / YieldProcessorNormalization::MaxYieldsPerNormalizedYield;
         if (preSkylakeCount > MaxCount)
         {
@@ -238,8 +230,8 @@ FORCEINLINE void YieldProcessorNormalizedForPreSkylakeCount(unsigned int preSkyl
     }
 
     const unsigned int PreSkylakeCountToSkylakeCountDivisor = 8;
-    SIZE_T n =
-        (SIZE_T)preSkylakeCount *
+    size_t n =
+        (size_t)preSkylakeCount *
         YieldProcessorNormalization::s_yieldsPerNormalizedYield /
         PreSkylakeCountToSkylakeCountDivisor;
     if (n == 0)
@@ -248,46 +240,7 @@ FORCEINLINE void YieldProcessorNormalizedForPreSkylakeCount(unsigned int preSkyl
     }
     do
     {
-        System_YieldProcessor();
-    } while (--n != 0);
-}
-
-// See YieldProcessorNormalized() for preliminary info. This function is to be used when there is a decent possibility that the
-// condition would not be satisfied within a short duration. The current implementation increases the delay per spin-wait
-// iteration exponentially up to a limit. Typical usage:
-//     if (!conditionThatMayNotBeSatisfiedSoon)
-//     {
-//         YieldProcessorNormalizationInfo normalizationInfo;
-//         do
-//         {
-//             YieldProcessorWithBackOffNormalized(normalizationInfo); // maybe Sleep(0) occasionally
-//         } while (!conditionThatMayNotBeSatisfiedSoon);
-//     }
-FORCEINLINE void YieldProcessorWithBackOffNormalized(
-    const YieldProcessorNormalizationInfo &normalizationInfo,
-    unsigned int spinIteration)
-{
-    // This shift value should be adjusted based on the asserted conditions below
-    const UINT8 MaxShift = 3;
-    static_assert_no_msg(
-        ((unsigned int)1 << MaxShift) <= YieldProcessorNormalization::MaxOptimalMaxNormalizedYieldsPerSpinIteration);
-    static_assert_no_msg(
-        ((unsigned int)1 << (MaxShift + 1)) > YieldProcessorNormalization::MaxOptimalMaxNormalizedYieldsPerSpinIteration);
-
-    unsigned int n;
-    if (spinIteration <= MaxShift &&
-        ((unsigned int)1 << spinIteration) < normalizationInfo.optimalMaxNormalizedYieldsPerSpinIteration)
-    {
-        n = ((unsigned int)1 << spinIteration) * normalizationInfo.yieldsPerNormalizedYield;
-    }
-    else
-    {
-        n = normalizationInfo.optimalMaxYieldsPerSpinIteration;
-    }
-    _ASSERTE(n != 0);
-    do
-    {
-        System_YieldProcessor();
+        minipal_yield_processor();
     } while (--n != 0);
 }
 

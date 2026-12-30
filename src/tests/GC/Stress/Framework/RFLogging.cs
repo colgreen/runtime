@@ -16,9 +16,6 @@ using System.Collections.Generic;
 /// Classed used for all logging infrastructure
 /// </summary>
 internal class RFLogging
-#if !PROJECTK_BUILD
-    : MarshalByRefObject
-#endif
 {
     private Queue<string> _messageQueue;
     private Queue<string> _instrumentationMessageQueue;
@@ -44,9 +41,6 @@ internal class RFLogging
         _closeLogFile = false;
         _loggingThread = new Thread(new ThreadStart(LogWorker));
         _loggingThread.IsBackground = true;
-#if !PROJECTK_BUILD
-        loggingThread.Priority = ThreadPriority.Highest;
-#endif
         _loggingThread.Start();
     }
 
@@ -85,8 +79,13 @@ internal class RFLogging
                 }
                 catch (IOException e)
                 {
-                    ReliabilityFramework.MyDebugBreak(String.Format("LogWorker IOException:{0}", e.ToString()));
                     //Disk may be full so simply stop logging
+                    ExceptionHandler exceptionHandler = ReliabilityFramework.GenerateExceptionMessageAndHandler(ReliabilityFramework._debugBreakOnTestHang, e);
+                    string msg = exceptionHandler.HandleMessage;
+                    Action handler = exceptionHandler.Handler;
+
+                    Console.WriteLine(msg);
+                    handler();
                 }
             }
 
@@ -95,9 +94,6 @@ internal class RFLogging
             {
                 if (null != _logFile)
                 {
-#if !PROJECTK_BUILD
-                    logFile.Close();
-#endif
                     _logFile = null;
                 }
                 _closeLogFile = false;
@@ -129,7 +125,12 @@ internal class RFLogging
                 }
                 catch (IOException e)
                 {
-                    ReliabilityFramework.MyDebugBreak(String.Format("LogWorker IOException:{0}", e.ToString()));
+                    ExceptionHandler exceptionHandler = ReliabilityFramework.GenerateExceptionMessageAndHandler(ReliabilityFramework._debugBreakOnTestHang, e);
+                    string msg = exceptionHandler.HandleMessage;
+                    Action handler = exceptionHandler.Handler;
+
+                    Console.WriteLine(msg);
+                    handler();
                 }
             }
         }
@@ -169,9 +170,6 @@ internal class RFLogging
     {
         if (_logFile != null)
         {
-#if !PROJECTK_BUILD
-            logFile.Close();
-#endif
             _logFile = null;
         }
         // open the log file if the user hasn't disabled it.
@@ -339,14 +337,14 @@ internal class RFLogging
     {
         if (File.Exists(Environment.ExpandEnvironmentVariables("%SCRIPTSDIR%\\record.js")))
         {
-            ProcessStartInfo psi = new ProcessStartInfo("cscript.exe", Environment.ExpandEnvironmentVariables("//b //nologo %SCRIPTSDIR%\\record.js -i %STRESSID% -a UPDATE_RECORD -s RUNNING"));
-            psi.UseShellExecute = false;
-            psi.RedirectStandardOutput = true;
+            ProcessStartInfo psi = new ProcessStartInfo("cscript.exe",
+                ["//b", "//nologo", Environment.ExpandEnvironmentVariables("%SCRIPTSDIR%\\record.js"),
+                 "-i", Environment.ExpandEnvironmentVariables("%STRESSID%"), "-a", "UPDATE_RECORD", "-s", "RUNNING"]);
+            psi.InheritedHandles = [];
+            using Microsoft.Win32.SafeHandles.SafeFileHandle nullHandle = File.OpenNullHandle();
+            psi.StandardOutputHandle = nullHandle;
 
-            Process p = Process.Start(psi);
-            p.StandardOutput.ReadToEnd();
-            p.WaitForExit();
-            p.Dispose();
+            Process.Run(psi);
         }
     }
 
@@ -382,19 +380,19 @@ internal class RFLogging
             {
                 if (File.Exists(Environment.ExpandEnvironmentVariables("%SCRIPTSDIR%\\record.js")))
                 {
-                    ProcessStartInfo psi = new ProcessStartInfo("cscript.exe", Environment.ExpandEnvironmentVariables("//b //nologo %SCRIPTSDIR%\\record.js -i %STRESSID% -a UPDATE_RECORD -s RUNNING"));
-                    psi.UseShellExecute = false;
+                    ProcessStartInfo psi = new ProcessStartInfo("cscript.exe",
+                        ["//b", "//nologo", Environment.ExpandEnvironmentVariables("%SCRIPTSDIR%\\record.js"),
+                         "-i", Environment.ExpandEnvironmentVariables("%STRESSID%"), "-a", "UPDATE_RECORD", "-s", "RUNNING"]);
+                    psi.InheritedHandles = [];
                     psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
 
-                    Process p = Process.Start(psi);
-                    p.StandardOutput.ReadToEnd();
-                    p.WaitForExit();
-                    if (p.ExitCode != 0)
+                    ProcessTextOutput result = Process.RunAndCaptureText(psi);
+                    if (result.ExitStatus.ExitCode != 0)
                     {
-                        string msg = String.Format("cscript.exe " + Environment.ExpandEnvironmentVariables("//b //nologo %SCRIPTSDIR%\\record.js -i %STRESSID% -a UPDATE_RECORD -s RUNNING\r\nWARNING: Status update did not return success!"), p.ExitCode);
+                        string msg = String.Format("cscript.exe " + Environment.ExpandEnvironmentVariables("//b //nologo %SCRIPTSDIR%\\record.js -i %STRESSID% -a UPDATE_RECORD -s RUNNING\r\nWARNING: Status update did not return success!") + " ExitCode={0}", result.ExitStatus.ExitCode);
                         WriteToInstrumentationLog(null, LoggingLevels.UrtFrameworks, msg);
                     }
-                    p.Dispose();
                 }
                 else if (!_noStatusWarningDisplayed)
                 {
@@ -458,4 +456,3 @@ internal class RFLogging
         }
     }
 }
-

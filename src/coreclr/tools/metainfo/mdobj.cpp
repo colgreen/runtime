@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <crtdbg.h>
 #include "mdinfo.h"
+#include "minipal.h"
 
 #ifndef STRING_BUFFER_LEN
 #define STRING_BUFFER_LEN 4096
@@ -57,40 +58,35 @@ static HRESULT FindObjMetaData(PVOID pImage, PVOID *ppMetaData, long *pcbMetaDat
 
 
 // This function returns the address to the MapView of file and file size.
-void GetMapViewOfFile(__in WCHAR *szFile, PBYTE *ppbMap, DWORD *pdwFileSize)
+void GetMapViewOfFile(_In_ WCHAR *szFile, PBYTE *ppbMap, DWORD *pdwFileSize)
 {
-    HANDLE      hMapFile;
-    DWORD       dwHighSize;
+    VMToOSInterface::MemoryMapHandle hFile = VMToOSInterface::OpenFile(reinterpret_cast<const char16_t*>(szFile), /* executable */ false);
+    if (hFile == VMToOSInterface::InvalidFileHandle)
+        MDInfo::Error("OpenFile failed!");
 
-    HANDLE hFile = WszCreateFile(szFile,
-                               GENERIC_READ,
-                               FILE_SHARE_READ,
-                               NULL,
-                               OPEN_EXISTING,
-                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
-                               NULL);
-    if (hFile == INVALID_HANDLE_VALUE)
-        MDInfo::Error("CreateFileA failed!");
-
-    *pdwFileSize = GetFileSize(hFile, &dwHighSize);
-
-    if ((*pdwFileSize == 0xFFFFFFFF) && (GetLastError() != NO_ERROR))
+    uint64_t fileSize;
+    if (!VMToOSInterface::GetFileSize(hFile, &fileSize) || fileSize > UINT32_MAX)
     {
-        CloseHandle(hFile);
+        VMToOSInterface::CloseFile(hFile);
         MDInfo::Error("GetFileSize failed!");
     }
-    _ASSERTE(dwHighSize == 0);
+    *pdwFileSize = (DWORD)fileSize;
 
-    hMapFile = CreateFileMappingW(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
-    CloseHandle(hFile);
-    if (!hMapFile)
-        MDInfo::Error("CreateFileMappingW failed!");
+    VMToOSInterface::MemoryMapHandle hMapFile =
+        VMToOSInterface::CreateMemoryMapping(hFile, 0, VMToOSInterface::MemoryProtection::ReadOnly);
+    if (hMapFile == VMToOSInterface::InvalidMemoryMapHandle)
+    {
+        VMToOSInterface::CloseFile(hFile);
+        MDInfo::Error("CreateMemoryMapping failed!");
+    }
 
-    *ppbMap = (PBYTE) MapViewOfFile(hMapFile, FILE_MAP_READ, 0, 0, 0);
-    CloseHandle(hMapFile);
+    *ppbMap = (PBYTE) VMToOSInterface::MapMemory(hMapFile, 0, nullptr, *pdwFileSize,
+        VMToOSInterface::MemoryProtection::ReadOnly, true);
+    VMToOSInterface::CloseMemoryMapping(hMapFile);
+    VMToOSInterface::CloseFile(hFile);
 
     if (!*ppbMap)
-        MDInfo::Error("MapViewOfFile failed!");
+        MDInfo::Error("MapMemory failed!");
 } // void GetMapViewOfFile()
 
 // This function skips a member given the pointer to the member header
@@ -161,7 +157,7 @@ char *GetNameOfObj(PBYTE pbLongNames, PIMAGE_ARCHIVE_MEMBER_HEADER pMemHdr, char
 //
 // Opens the .LIB file, and displays the metadata in the specified object files.
 
-void DisplayArchive(__in_z __in WCHAR* szFile, ULONG DumpFilter, __in_z __in_opt WCHAR* szObjName, strPassBackFn pDisplayString)
+void DisplayArchive(_In_z_ WCHAR* szFile, ULONG DumpFilter, _In_opt_z_ WCHAR* szObjName, strPassBackFn pDisplayString)
 {
     PBYTE       pbMapAddress;
     PBYTE       pbStartAddress;
@@ -208,13 +204,12 @@ void DisplayArchive(__in_z __in WCHAR* szFile, ULONG DumpFilter, __in_z __in_opt
     {
         if((szName = GetNameOfObj(pbLongNameAddress, (PIMAGE_ARCHIVE_MEMBER_HEADER)pbMapAddress, szBuf))!=NULL)
         {
-            if (Wsz_mbstowcs(wzName, szName, 1024) == -1)
-                MDInfo::Error("Conversion from Multi-Byte to Wide-Char failed.");
+            minipal_convert_utf8_to_utf16(szName, strlen(szName) + 1, (CHAR16_T*)wzName, 1024, 0);
 
             // Display metadata only for object files.
             // If szObjName is specified, display metadata only for that one object file.
             if (!_stricmp(&szName[strlen(szName) - OBJ_EXT_LEN], OBJ_EXT) &&
-                (!szObjName || !_wcsicmp(szObjName, wzName)))
+                (!szObjName || !u16_stricmp(szObjName, wzName)))
             {
                 // Try to find the MetaData section in the current object file.
                 hr = FindObjMetaData(pbMapAddress+IMAGE_SIZEOF_ARCHIVE_MEMBER_HDR, &pvMetaData, &cbMetaData);
@@ -241,7 +236,7 @@ void DisplayArchive(__in_z __in WCHAR* szFile, ULONG DumpFilter, __in_z __in_opt
         pbMapAddress = SkipMember(pbMapAddress);
     }
 
-    UnmapViewOfFile(pbStartAddress);
+    VMToOSInterface::UnmapMemory(pbStartAddress, dwFileSize);
 } // void DisplayArchive()
 
 // DisplayFile() function
@@ -249,13 +244,13 @@ void DisplayArchive(__in_z __in WCHAR* szFile, ULONG DumpFilter, __in_z __in_opt
 // Opens the meta data content of a .EXE, .CLB, .CLASS, .TLB, .DLL or .LIB file, and
 // calls RawDisplay()
 
-void DisplayFile(__in_z __in WCHAR* szFile, BOOL isFile, ULONG DumpFilter, __in_z __in_opt WCHAR* szObjName, strPassBackFn pDisplayString)
+void DisplayFile(_In_z_ WCHAR* szFile, BOOL isFile, ULONG DumpFilter, _In_opt_z_ WCHAR* szObjName, strPassBackFn pDisplayString)
 {
     // Open the emit scope
 
-    // We need to make sure this file isn't too long. Checking _MAX_PATH is probably safe, but since we have a much
+    // We need to make sure this file isn't too long. Checking MAX_PATH is probably safe, but since we have a much
     // larger buffer, we might as well use it all.
-    if (wcslen(szFile) > 1000)
+    if (u16_strlen(szFile) > 1000)
         return;
 
 
@@ -272,21 +267,27 @@ void DisplayFile(__in_z __in WCHAR* szFile, BOOL isFile, ULONG DumpFilter, __in_
 
     // print bar that separates different files
     pDisplayString("////////////////////////////////////////////////////////////////\n");
-    WCHAR rcFname[_MAX_FNAME], rcExt[_MAX_EXT];
 
-    _wsplitpath_s(szFile, NULL, 0, NULL, 0, rcFname, _MAX_FNAME, rcExt, _MAX_EXT);
-    sprintf_s(szString,1024,"\nFile %S%S: \n",rcFname, rcExt);
+    WCHAR *pExt = (WCHAR*)u16_strrchr(szFile, W('.'));
+    WCHAR *pFname = (WCHAR*)u16_strrchr(szFile, DIRECTORY_SEPARATOR_CHAR_W);
+    if (pFname == NULL)
+    {
+        pFname = szFile;
+    }
+
+    MAKE_UTF8PTR_FROMWIDE(pFnameUtf8, pFname);
+    sprintf_s(szString,1024,"\nFile %s: \n",pFnameUtf8);
     pDisplayString(szString);
 
     if (DumpFilter & MDInfo::dumpValidate)
     {
-        if (!_wcsicmp(rcExt, OBJ_EXT_W) || !_wcsicmp(rcExt, LIB_EXT_W))
+        if (pExt && (!u16_stricmp(pExt, OBJ_EXT_W) || !u16_stricmp(pExt, LIB_EXT_W)))
             g_ValModuleType = ValidatorModuleTypeObj;
         else
             g_ValModuleType = ValidatorModuleTypePE;
     }
 
-    if (!_wcsicmp(rcExt, LIB_EXT_W))
+    if (pExt && !u16_stricmp(pExt, LIB_EXT_W))
         DisplayArchive(szFile, DumpFilter, szObjName, pDisplayString);
     else
     {

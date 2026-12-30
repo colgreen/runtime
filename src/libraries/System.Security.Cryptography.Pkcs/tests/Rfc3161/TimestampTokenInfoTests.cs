@@ -109,7 +109,7 @@ namespace System.Security.Cryptography.Pkcs.Tests
                 Assert.True(tokenInfo.HasExtensions, "tokenInfo.HasExtensions");
                 Assert.NotNull(tokenInfo.GetExtensions());
 
-                Assert.True(false, "A test handler has been written for extensions...");
+                Assert.Fail("A test handler has been written for extensions...");
 
                 // GetExtensions always returns a new collection.
                 Assert.NotSame(tokenInfo.GetExtensions(), tokenInfo.GetExtensions());
@@ -269,11 +269,15 @@ namespace System.Security.Cryptography.Pkcs.Tests
 
             Assert.Equal(tsaName1.Length, tsaName2.Length);
 
-            Assert.True(
-                Unsafe.AreSame(
-                    ref MemoryMarshal.GetReference(tsaName1.Span),
-                    ref MemoryMarshal.GetReference(tsaName2.Span)),
-                "Second call to GetTimestampAuthorityName is over the same memory");
+            // SAFETY: To be audited
+            unsafe
+            {
+                Assert.True(
+                    Unsafe.AreSame(
+                        ref MemoryMarshal.GetReference(tsaName1.Span),
+                        ref MemoryMarshal.GetReference(tsaName2.Span)),
+                    "Second call to GetTimestampAuthorityName is over the same memory");
+            }
         }
 
         [Fact]
@@ -494,7 +498,7 @@ namespace System.Security.Cryptography.Pkcs.Tests
                 Assert.True(tokenInfo.HasExtensions, "tokenInfo.HasExtensions");
                 Assert.NotNull(tokenInfo.GetExtensions());
 
-                Assert.True(false, "A test handler has been written for extensions...");
+                Assert.Fail("A test handler has been written for extensions...");
 
                 // GetExtensions always returns a new collection.
                 Assert.NotSame(tokenInfo.GetExtensions(), tokenInfo.GetExtensions());

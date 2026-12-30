@@ -15,13 +15,10 @@
 #include "appdomain.inl"
 #include <peimage.h>
 #include "peimagelayout.inl"
-#include "domainfile.h"
 #include "holder.h"
-#include "bundle.h"
+#include <assemblyprobeextension.h>
 #include "strongnameinternal.h"
-#include "strongnameholders.h"
 
-#include "../binder/inc/textualidentityparser.hpp"
 #include "../binder/inc/assemblyidentity.hpp"
 #include "../binder/inc/assembly.hpp"
 #include "../binder/inc/assemblyname.hpp"
@@ -29,136 +26,57 @@
 #include "../binder/inc/assemblybindercommon.hpp"
 #include "../binder/inc/applicationcontext.hpp"
 
-STDAPI BinderAddRefPEImage(PEImage *pPEImage)
-{
-    HRESULT hr = S_OK;
-
-    if (pPEImage != NULL)
-    {
-        pPEImage->AddRef();
-    }
-
-    return hr;
-}
-
-STDAPI BinderReleasePEImage(PEImage *pPEImage)
-{
-    HRESULT hr = S_OK;
-
-    if (pPEImage != NULL)
-    {
-        pPEImage->Release();
-    }
-
-    return hr;
-}
-
-static VOID ThrowLoadError(AssemblySpec * pSpec, HRESULT hr)
-{
-    CONTRACTL
-    {
-        THROWS;
-        MODE_ANY;
-        GC_TRIGGERS;
-    }
-    CONTRACTL_END;
-
-    StackSString name;
-    pSpec->GetFileOrDisplayName(0, name);
-    EEFileLoadException::Throw(name, hr);
-}
-
-// See code:BINDER_SPACE::AssemblyBinderCommon::GetAssembly for info on fNgenExplicitBind
-// and fExplicitBindToNativeImage, and see code:CEECompileInfo::LoadAssemblyByPath
-// for an example of how they're used.
-VOID  AssemblySpec::Bind(AppDomain      *pAppDomain,
-                         BOOL            fThrowOnFileNotFound,
-                         CoreBindResult *pResult,
-                         BOOL fNgenExplicitBind /* = FALSE */,
-                         BOOL fExplicitBindToNativeImage /* = FALSE */)
+HRESULT  AssemblySpec::Bind(BINDER_SPACE::Assembly** ppAssembly, SString* pDiagnosticInfo)
 {
     CONTRACTL
     {
         INSTANCE_CHECK;
         STANDARD_VM_CHECK;
-        PRECONDITION(CheckPointer(pResult));
-        PRECONDITION(CheckPointer(pAppDomain));
+        PRECONDITION(CheckPointer(ppAssembly));
         PRECONDITION(IsCoreLib() == FALSE); // This should never be called for CoreLib (explicit loading)
     }
     CONTRACTL_END;
 
-    ReleaseHolder<BINDER_SPACE::Assembly> result;
     HRESULT hr=S_OK;
 
-    pResult->Reset();
-
-    // Have a default binding context setup
-    AssemblyBinder *pBinder = GetBindingContextFromParentAssembly(pAppDomain);
-
-    // Get the reference to the TPABinder context
-    DefaultAssemblyBinder *pTPABinder = pAppDomain->GetTPABinderContext();
+    AssemblyBinder *pBinder = GetInitialBinder();
 
     ReleaseHolder<BINDER_SPACE::Assembly> pPrivAsm;
     _ASSERTE(pBinder != NULL);
 
-    if (m_wszCodeBase == NULL && IsCoreLibSatellite())
+    if (IsCoreLibSatellite())
     {
         StackSString sSystemDirectory(SystemDomain::System()->SystemDirectory());
-        StackSString tmpString;
         StackSString sSimpleName;
-        StackSString sCultureName;
+        SmallStackSString sCultureName;
 
-        tmpString.SetUTF8(m_pAssemblyName);
-        tmpString.ConvertToUnicode(sSimpleName);
-
-        tmpString.Clear();
-        if ((m_context.szLocale != NULL) && (m_context.szLocale[0] != 0))
-        {
-            tmpString.SetUTF8(m_context.szLocale);
-            tmpString.ConvertToUnicode(sCultureName);
-        }
+        SString(SString::Utf8Literal, m_pAssemblyName).ConvertToUnicode(sSimpleName);
+        if (m_context.szLocale != NULL)
+            SString(SString::Utf8Literal, m_context.szLocale).ConvertToUnicode(sCultureName);
 
         hr = BINDER_SPACE::AssemblyBinderCommon::BindToSystemSatellite(sSystemDirectory, sSimpleName, sCultureName, &pPrivAsm);
     }
-    else if (m_wszCodeBase == NULL)
-    {
-        // For name based binding these arguments shouldn't have been changed from default
-        _ASSERTE(!fNgenExplicitBind && !fExplicitBindToNativeImage);
-        AssemblyNameData assemblyNameData = { 0 };
-        PopulateAssemblyNameData(assemblyNameData);
-        hr = pBinder->BindAssemblyByName(&assemblyNameData, &pPrivAsm);
-    }
     else
     {
-        hr = pTPABinder->Bind(m_wszCodeBase,
-                              GetParentAssembly() ? GetParentAssembly()->GetFile() : NULL,
-                              fNgenExplicitBind,
-                              fExplicitBindToNativeImage,
-                              &pPrivAsm);
+        AssemblyNameData assemblyNameData = { 0 };
+        PopulateAssemblyNameData(assemblyNameData);
+        hr = pBinder->BindAssemblyByName(&assemblyNameData, &pPrivAsm, pDiagnosticInfo);
     }
 
-    pResult->SetHRBindResult(hr);
     if (SUCCEEDED(hr))
     {
         _ASSERTE(pPrivAsm != nullptr);
-
-        result = pPrivAsm.Extract();
-        _ASSERTE(result != nullptr);
-
-        pResult->Init(result);
+        *ppAssembly = pPrivAsm.Detach();
     }
-    else if (FAILED(hr) && (fThrowOnFileNotFound || (!Assembly::FileNotFound(hr))))
-    {
-        ThrowLoadError(this, hr);
-    }
+
+    return hr;
 }
 
 
-STDAPI BinderAcquirePEImage(LPCWSTR             wszAssemblyPath,
-                            PEImage           **ppPEImage,
-                            PEImage           **ppNativeImage,
-                            BOOL                fExplicitBindToNativeImage,
-                            BundleFileLocation  bundleFileLocation)
+STDAPI BinderAcquirePEImage(LPCWSTR                 wszAssemblyPath,
+                            PEImage               **ppPEImage,
+                            ProbeExtensionResult    probeExtensionResult,
+                            SString                *pDiagnosticInfo)
 {
     HRESULT hr = S_OK;
 
@@ -166,64 +84,53 @@ STDAPI BinderAcquirePEImage(LPCWSTR             wszAssemblyPath,
 
     EX_TRY
     {
-        PEImageHolder pImage = NULL;
-        PEImageHolder pNativeImage = NULL;
+        PEImageHolder pImage(PEImage::OpenImage(wszAssemblyPath, MDInternalImport_Default, probeExtensionResult));
 
-        pImage = PEImage::OpenImage(wszAssemblyPath, MDInternalImport_Default, bundleFileLocation);
-
-        // Make sure that the IL image can be opened if the native image is not available.
-        hr=pImage->TryOpenFile();
-        if (FAILED(hr))
+        // Make sure that the IL image can be opened.
+        if (pImage->IsFile())
         {
-            goto Exit;
+            hr = pImage->TryOpenFile(/* takeLock */ true);
+            if (FAILED(hr))
+            {
+                if (pDiagnosticInfo != NULL)
+                {
+                    StackSString format;
+                    format.LoadResource(IDS_BINDING_FAILED_TO_OPEN_FILE);
+                    SString pathStr(wszAssemblyPath);
+                    StackSString hrMsg;
+                    GetHRMsg(hr, hrMsg);
+                    pDiagnosticInfo->Printf(format.GetUTF8(), pathStr.GetUTF8(), hrMsg.GetUTF8());
+                }
+                goto Exit;
+            }
         }
 
         if (pImage)
-            *ppPEImage = pImage.Extract();
-
-        if (ppNativeImage)
-            *ppNativeImage = pNativeImage.Extract();
+            *ppPEImage = pImage.Detach();
     }
-    EX_CATCH_HRESULT(hr);
+    EX_CATCH
+    {
+        hr = GET_EXCEPTION()->GetHR();
+        _ASSERTE(FAILED(hr));
+        if (pDiagnosticInfo != NULL)
+        {
+            StackSString format;
+            format.LoadResource(IDS_BINDING_EXCEPTION_OPENING_FILE);
+            SString pathStr(wszAssemblyPath);
+            StackSString exMessage;
+            GET_EXCEPTION()->GetMessage(exMessage);
+            pDiagnosticInfo->Printf(format.GetUTF8(), pathStr.GetUTF8(), exMessage.GetUTF8());
+        }
+    }
+    EX_END_CATCH
 
  Exit:
     return hr;
 }
 
-STDAPI BinderHasNativeHeader(PEImage *pPEImage, BOOL* result)
-{
-    HRESULT hr = S_OK;
-
-    _ASSERTE(pPEImage != NULL);
-    _ASSERTE(result != NULL);
-
-    EX_TRY
-    {
-        *result = pPEImage->HasNativeHeader();
-    }
-    EX_CATCH_HRESULT(hr);
-
-    if (FAILED(hr))
-    {
-        *result = false;
-
-#if defined(TARGET_UNIX)
-        // PAL_LOADLoadPEFile may fail while loading IL masquerading as NI.
-        // This will result in a ThrowHR(E_FAIL).  Suppress the error.
-        if(hr == E_FAIL)
-        {
-            hr = S_OK;
-        }
-#endif // defined(TARGET_UNIX)
-    }
-
-    return hr;
-}
-
 STDAPI BinderAcquireImport(PEImage                  *pPEImage,
                            IMDInternalImport       **ppIAssemblyMetaDataImport,
-                           DWORD                    *pdwPAFlags,
-                           BOOL                      bNativeImage)
+                           DWORD                    *pdwPAFlags)
 {
     HRESULT hr = S_OK;
 
@@ -233,7 +140,7 @@ STDAPI BinderAcquireImport(PEImage                  *pPEImage,
 
     EX_TRY
     {
-        PEImageLayoutHolder pLayout(pPEImage->GetLayout(PEImageLayout::LAYOUT_ANY,PEImage::LAYOUT_CREATEIFNEEDED));
+        PEImageLayout* pLayout = pPEImage->GetOrCreateLayout(PEImageLayout::LAYOUT_ANY);
 
         // CheckCorHeader includes check of NT headers too
         if (!pLayout->CheckCorHeader())
@@ -247,9 +154,7 @@ STDAPI BinderAcquireImport(PEImage                  *pPEImage,
         *ppIAssemblyMetaDataImport = pPEImage->GetMDImport();
         if (!*ppIAssemblyMetaDataImport)
         {
-            // Some native images don't contain metadata, to reduce size
-            if (!bNativeImage)
-                IfFailGo(COR_E_BADIMAGEFORMAT);
+            IfFailGo(COR_E_BADIMAGEFORMAT);
         }
         else
             (*ppIAssemblyMetaDataImport)->AddRef();
@@ -259,63 +164,73 @@ ErrExit:
     return hr;
 }
 
-HRESULT BaseAssemblySpec::ParseName()
+void BaseAssemblySpec::Init(SString& assemblyDisplayName)
+{
+    CONTRACTL
+    {
+        INSTANCE_CHECK;
+        GC_TRIGGERS;
+        THROWS;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+
+    PCWSTR pAssemblyDisplayName = assemblyDisplayName.GetUnicode();
+
+    GCX_COOP();
+
+    OVERRIDE_TYPE_LOAD_LEVEL_LIMIT(CLASS_LOADED);
+
+    UnmanagedCallersOnlyCaller parseAsAssemblySpec(METHOD__ASSEMBLY_NAME__PARSE_AS_ASSEMBLYSPEC);
+    parseAsAssemblySpec.InvokeThrowing(pAssemblyDisplayName, (void*)this);
+}
+
+extern "C" void QCALLTYPE AssemblyName_InitializeAssemblySpec(NativeAssemblyNameParts* pAssemblyNameParts, BaseAssemblySpec* pAssemblySpec, QCallExceptionStatus* qcallError)
+{
+    QCALL_CONTRACT;
+
+    BEGIN_QCALL;
+
+    StackSString ssName;
+    ssName.SetAndConvertToUTF8(pAssemblyNameParts->_pName);
+
+    AssemblyMetaDataInternal asmInfo;
+
+    asmInfo.usMajorVersion = pAssemblyNameParts->_major;
+    asmInfo.usMinorVersion = pAssemblyNameParts->_minor;
+    asmInfo.usBuildNumber = pAssemblyNameParts->_build;
+    asmInfo.usRevisionNumber = pAssemblyNameParts->_revision;
+
+    SmallStackSString ssLocale;
+    if (pAssemblyNameParts->_pCultureName != NULL)
+        ssLocale.SetAndConvertToUTF8(pAssemblyNameParts->_pCultureName);
+    asmInfo.szLocale = (pAssemblyNameParts->_pCultureName != NULL) ? ssLocale.GetUTF8() : NULL;
+
+    // Initialize spec
+    pAssemblySpec->Init(ssName.GetUTF8(), &asmInfo,
+        pAssemblyNameParts->_pPublicKeyOrToken, pAssemblyNameParts->_cbPublicKeyOrToken, pAssemblyNameParts->_flags);
+
+    // Copy and own any fields we do not own
+    pAssemblySpec->CloneFields();
+
+    END_QCALL;
+}
+
+HRESULT BaseAssemblySpec::InitNoThrow(SString& assemblyDisplayName)
 {
     CONTRACTL
     {
         INSTANCE_CHECK;
         GC_TRIGGERS;
         NOTHROW;
-        INJECT_FAULT(return E_OUTOFMEMORY;);
     }
     CONTRACTL_END;
-
-    if (!m_pAssemblyName)
-        return S_OK;
 
     HRESULT hr = S_OK;
 
     EX_TRY
     {
-        NewHolder<BINDER_SPACE::AssemblyIdentityUTF8> pAssemblyIdentity;
-        AppDomain *pDomain = ::GetAppDomain();
-        _ASSERTE(pDomain);
-
-        BINDER_SPACE::ApplicationContext *pAppContext = NULL;
-        DefaultAssemblyBinder *pBinder = pDomain->GetTPABinderContext();
-        if (pBinder != NULL)
-        {
-            pAppContext = pBinder->GetAppContext();
-        }
-
-        hr = BINDER_SPACE::AssemblyBinderCommon::GetAssemblyIdentity(m_pAssemblyName, pAppContext, pAssemblyIdentity);
-
-        if (FAILED(hr))
-        {
-            m_ownedFlags |= BAD_NAME_OWNED;
-            IfFailThrow(hr);
-        }
-
-        // Name - does not copy the data
-        SetName(pAssemblyIdentity->GetSimpleNameUTF8());
-
-        // Culture - does not copy the data
-        if (pAssemblyIdentity->Have(BINDER_SPACE::AssemblyIdentity::IDENTITY_FLAG_CULTURE))
-        {
-            if (!pAssemblyIdentity->m_cultureOrLanguage.IsEmpty())
-            {
-                SetCulture(pAssemblyIdentity->GetCultureOrLanguageUTF8());
-            }
-            else
-            {
-                SetCulture("");
-            }
-        }
-
-        InitializeWithAssemblyIdentity(pAssemblyIdentity);
-
-        // Copy and own any fields we do not already own
-        CloneFields();
+        Init(assemblyDisplayName);
     }
     EX_CATCH_HRESULT(hr);
 
@@ -394,54 +309,6 @@ void BaseAssemblySpec::InitializeWithAssemblyIdentity(BINDER_SPACE::AssemblyIden
     {
         m_dwFlags |= afRetargetable;
     }
-
-    // Content type
-    if (identity->Have(BINDER_SPACE::AssemblyIdentity::IDENTITY_FLAG_CONTENT_TYPE))
-    {
-        DWORD dwContentType = identity->m_kContentType;
-
-        _ASSERTE((dwContentType == AssemblyContentType_Default) || (dwContentType == AssemblyContentType_WindowsRuntime));
-        if (dwContentType == AssemblyContentType_WindowsRuntime)
-        {
-            m_dwFlags |= afContentType_WindowsRuntime;
-        }
-    }
-}
-
-VOID BaseAssemblySpec::GetFileOrDisplayName(DWORD flags, SString &result) const
-{
-    CONTRACTL
-    {
-        INSTANCE_CHECK;
-        THROWS;
-        INJECT_FAULT(ThrowOutOfMemory());
-        PRECONDITION(CheckValue(result));
-        PRECONDITION(result.IsEmpty());
-    }
-    CONTRACTL_END;
-
-    if (m_wszCodeBase)
-    {
-        result.Set(m_wszCodeBase);
-        return;
-    }
-
-    GetDisplayNameInternal(flags, result);
-}
-
-VOID BaseAssemblySpec::GetDisplayName(DWORD flags, SString &result) const
-{
-    CONTRACTL
-    {
-        INSTANCE_CHECK;
-        THROWS;
-        INJECT_FAULT(ThrowOutOfMemory());
-        PRECONDITION(CheckValue(result));
-        PRECONDITION(result.IsEmpty());
-    }
-    CONTRACTL_END;
-
-    GetDisplayNameInternal(flags, result);
 }
 
 namespace
@@ -467,7 +334,7 @@ namespace
     }
 }
 
-VOID BaseAssemblySpec::GetDisplayNameInternal(DWORD flags, SString &result) const
+VOID BaseAssemblySpec::GetDisplayName(DWORD flags, SString &result) const
 {
     if (flags==0)
         flags=ASM_DISPLAYF_FULL;
@@ -520,16 +387,14 @@ VOID BaseAssemblySpec::GetDisplayNameInternal(DWORD flags, SString &result) cons
             }
             else
             {
-                DWORD cbToken = 0;
-                StrongNameBufferHolder<BYTE> pbToken;
+                StrongNameToken strongNameToken;
 
                 // Try to get the strong name
                 IfFailThrow(StrongNameTokenFromPublicKey(m_pbPublicKeyOrToken,
                     m_cbPublicKeyOrToken,
-                    &pbToken,
-                    &cbToken));
+                    &strongNameToken));
 
-                assemblyIdentity.m_publicKeyOrTokenBLOB.Set(pbToken, cbToken);
+                assemblyIdentity.m_publicKeyOrTokenBLOB.Set(strongNameToken.m_token, StrongNameToken::SIZEOF_TOKEN);
             }
         }
         else
@@ -552,15 +417,9 @@ VOID BaseAssemblySpec::GetDisplayNameInternal(DWORD flags, SString &result) cons
         assemblyIdentity.SetHave(BINDER_SPACE::AssemblyIdentity::IDENTITY_FLAG_RETARGETABLE);
     }
 
-    if ((flags & ASM_DISPLAYF_CONTENT_TYPE) && (m_dwFlags & afContentType_Mask) == afContentType_WindowsRuntime)
-    {
-        assemblyIdentity.SetHave(BINDER_SPACE::AssemblyIdentity::IDENTITY_FLAG_CONTENT_TYPE);
-        assemblyIdentity.m_kContentType = AssemblyContentType_WindowsRuntime;
-    }
-
     IfFailThrow(BINDER_SPACE::TextualIdentityParser::ToString(&assemblyIdentity,
-                                                              assemblyIdentity.m_dwIdentityFlags,
-                                                              result));
+                                                             assemblyIdentity.m_dwIdentityFlags,
+                                                             result));
 }
 
 void BaseAssemblySpec::PopulateAssemblyNameData(AssemblyNameData &data) const
@@ -605,11 +464,5 @@ void BaseAssemblySpec::PopulateAssemblyNameData(AssemblyNameData &data) const
     if ((m_dwFlags & afRetargetable) != 0)
     {
         data.IdentityFlags |= BINDER_SPACE::AssemblyIdentity::IDENTITY_FLAG_RETARGETABLE;
-    }
-
-    if ((m_dwFlags & afContentType_Mask) == afContentType_WindowsRuntime)
-    {
-        data.ContentType = AssemblyContentType_WindowsRuntime;
-        data.IdentityFlags |= BINDER_SPACE::AssemblyIdentity::IDENTITY_FLAG_CONTENT_TYPE;
     }
 }

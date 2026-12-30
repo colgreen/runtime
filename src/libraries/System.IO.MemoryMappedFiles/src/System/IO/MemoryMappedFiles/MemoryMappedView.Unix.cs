@@ -1,8 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Microsoft.Win32.SafeHandles;
 using System.Diagnostics;
+using Microsoft.Win32.SafeHandles;
 
 namespace System.IO.MemoryMappedFiles
 {
@@ -12,10 +12,7 @@ namespace System.IO.MemoryMappedFiles
             SafeMemoryMappedFileHandle memMappedFileHandle, MemoryMappedFileAccess access,
             long requestedOffset, long requestedSize)
         {
-            if (requestedOffset > memMappedFileHandle._capacity)
-            {
-                throw new ArgumentOutOfRangeException("offset");
-            }
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(requestedOffset, memMappedFileHandle._capacity, "offset");
             if (requestedSize > MaxProcessAddressSpace)
             {
                 throw new IOException(SR.ArgumentOutOfRange_CapacityLargerThanLogicalAddressSpaceNotAllowed);
@@ -24,10 +21,7 @@ namespace System.IO.MemoryMappedFiles
             {
                 throw new UnauthorizedAccessException();
             }
-            if (memMappedFileHandle.IsClosed)
-            {
-                throw new ObjectDisposedException(nameof(MemoryMappedFile));
-            }
+            ObjectDisposedException.ThrowIf(memMappedFileHandle.IsClosed, memMappedFileHandle);
 
             if (requestedSize == MemoryMappedFile.DefaultSize)
             {
@@ -41,7 +35,12 @@ namespace System.IO.MemoryMappedFiles
             // the right size and not extending the size to be page-aligned.)
             ulong nativeSize;
             long extraMemNeeded, nativeOffset;
-            long pageSize = Interop.Sys.SysConf(Interop.Sys.SysConfName._SC_PAGESIZE);
+            long pageSize;
+            // SAFETY: To be audited
+            unsafe
+            {
+                pageSize = Interop.Sys.SysConf(Interop.Sys.SysConfName._SC_PAGESIZE);
+            }
             Debug.Assert(pageSize > 0);
             ValidateSizeAndOffset(
                 requestedSize, requestedOffset, pageSize,
@@ -83,16 +82,20 @@ namespace System.IO.MemoryMappedFiles
             Interop.Sys.MemoryMappedProtections viewProtForCreation = GetProtections(access, forVerification: false);
 
             // Create the map
-            IntPtr addr = IntPtr.Zero;
+            IntPtr addr;
             if (nativeSize > 0)
             {
-                addr = Interop.Sys.MMap(
-                    IntPtr.Zero,         // don't specify an address; let the system choose one
-                    nativeSize,          // specify the rounded-size we computed so as to page align; size + extraMemNeeded
-                    viewProtForCreation,
-                    flags,
-                    fd,                  // mmap adds a ref count to the fd, so there's no need to dup it.
-                    nativeOffset);       // specify the rounded-offset we computed so as to page align; offset - extraMemNeeded
+                // SAFETY: To be audited
+                unsafe
+                {
+                    addr = Interop.Sys.MMap(
+                        IntPtr.Zero,         // don't specify an address; let the system choose one
+                        nativeSize,          // specify the rounded-size we computed so as to page align; size + extraMemNeeded
+                        viewProtForCreation,
+                        flags,
+                        fd,                  // mmap adds a ref count to the fd, so there's no need to dup it.
+                        nativeOffset);       // specify the rounded-offset we computed so as to page align; offset - extraMemNeeded
+                }
             }
             else
             {
@@ -101,13 +104,18 @@ namespace System.IO.MemoryMappedFiles
                 // we create a map that extends beyond the end of the underlying file, as that'll fail on some platforms at the
                 // time of the map's creation.  Instead, since there's no data to be read/written, it doesn't actually matter
                 // what backs the view, so we just create an anonymous mapping.
-                addr = Interop.Sys.MMap(
-                    IntPtr.Zero,
-                    1,         // any length that's greater than zero will suffice
-                    viewProtForCreation,
-                    flags | Interop.Sys.MemoryMappedFlags.MAP_ANONYMOUS,
-                    new SafeFileHandle(new IntPtr(-1), false),        // ignore the actual fd even if there was one
-                    0);
+                nativeSize = (ulong)pageSize;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    addr = Interop.Sys.MMap(
+                        IntPtr.Zero,
+                        nativeSize,
+                        viewProtForCreation,
+                        flags | Interop.Sys.MemoryMappedFlags.MAP_ANONYMOUS,
+                        new SafeFileHandle(new IntPtr(-1), false),        // ignore the actual fd even if there was one
+                        0);
+                }
                 requestedSize = 0;
                 extraMemNeeded = 0;
             }
@@ -133,7 +141,7 @@ namespace System.IO.MemoryMappedFiles
                 access);
         }
 
-        public unsafe void Flush(UIntPtr capacity)
+        public void Flush(UIntPtr capacity)
         {
             if (capacity == UIntPtr.Zero)
                 return;
@@ -141,10 +149,15 @@ namespace System.IO.MemoryMappedFiles
             byte* ptr = null;
             try
             {
-                _viewHandle.AcquirePointer(ref ptr);
-                int result = Interop.Sys.MSync(
-                    (IntPtr)ptr, (ulong)capacity,
-                    Interop.Sys.MemoryMappedSyncFlags.MS_SYNC | Interop.Sys.MemoryMappedSyncFlags.MS_INVALIDATE);
+                int result;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    _viewHandle.AcquirePointer(ref ptr);
+                    result = Interop.Sys.MSync(
+                        (IntPtr)ptr, (ulong)capacity,
+                        Interop.Sys.MemoryMappedSyncFlags.MS_SYNC | Interop.Sys.MemoryMappedSyncFlags.MS_INVALIDATE);
+                }
                 if (result < 0)
                 {
                     throw Interop.GetExceptionForIoErrno(Interop.Sys.GetLastErrorInfo());
@@ -166,7 +179,11 @@ namespace System.IO.MemoryMappedFiles
         {
             if (length > 0)
             {
-                Interop.Sys.MAdvise(addr, length, Interop.Sys.MemoryAdvice.MADV_DONTFORK);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Interop.Sys.MAdvise(addr, length, Interop.Sys.MemoryAdvice.MADV_DONTFORK);
+                }
                 // Intentionally ignore error code -- it's just a hint and it's not supported on all systems.
             }
         }

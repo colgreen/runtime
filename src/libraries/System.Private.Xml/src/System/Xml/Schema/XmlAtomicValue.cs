@@ -4,9 +4,9 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Xml.XPath;
-using System.Diagnostics;
 
 namespace System.Xml.Schema
 {
@@ -26,15 +26,15 @@ namespace System.Xml.Schema
         private struct Union
         {
             [FieldOffset(0)]
-            public bool boolVal;
+            public unsafe bool boolVal;
             [FieldOffset(0)]
-            public double dblVal;
+            public unsafe double dblVal;
             [FieldOffset(0)]
-            public long i64Val;
+            public unsafe long i64Val;
             [FieldOffset(0)]
-            public int i32Val;
+            public unsafe int i32Val;
             [FieldOffset(0)]
-            public DateTime dtVal;
+            public unsafe DateTime dtVal;
         }
 
         private sealed class NamespacePrefixForQName : IXmlNamespaceResolver
@@ -80,56 +80,83 @@ namespace System.Xml.Schema
 
         internal XmlAtomicValue(XmlSchemaType xmlType, bool value)
         {
-            if (xmlType == null) throw new ArgumentNullException(nameof(xmlType));
+            ArgumentNullException.ThrowIfNull(xmlType);
+
             _xmlType = xmlType;
             _clrType = TypeCode.Boolean;
-            _unionVal.boolVal = value;
+            // SAFETY: To be audited
+            unsafe
+            {
+                _unionVal.boolVal = value;
+            }
         }
 
         internal XmlAtomicValue(XmlSchemaType xmlType, DateTime value)
         {
-            if (xmlType == null) throw new ArgumentNullException(nameof(xmlType));
+            ArgumentNullException.ThrowIfNull(xmlType);
+
             _xmlType = xmlType;
             _clrType = TypeCode.DateTime;
-            _unionVal.dtVal = value;
+            // SAFETY: To be audited
+            unsafe
+            {
+                _unionVal.dtVal = value;
+            }
         }
 
         internal XmlAtomicValue(XmlSchemaType xmlType, double value)
         {
-            if (xmlType == null) throw new ArgumentNullException(nameof(xmlType));
+            ArgumentNullException.ThrowIfNull(xmlType);
+
             _xmlType = xmlType;
             _clrType = TypeCode.Double;
-            _unionVal.dblVal = value;
+            // SAFETY: To be audited
+            unsafe
+            {
+                _unionVal.dblVal = value;
+            }
         }
 
         internal XmlAtomicValue(XmlSchemaType xmlType, int value)
         {
-            if (xmlType == null) throw new ArgumentNullException(nameof(xmlType));
+            ArgumentNullException.ThrowIfNull(xmlType);
+
             _xmlType = xmlType;
             _clrType = TypeCode.Int32;
-            _unionVal.i32Val = value;
+            // SAFETY: To be audited
+            unsafe
+            {
+                _unionVal.i32Val = value;
+            }
         }
 
         internal XmlAtomicValue(XmlSchemaType xmlType, long value)
         {
-            if (xmlType == null) throw new ArgumentNullException(nameof(xmlType));
+            ArgumentNullException.ThrowIfNull(xmlType);
+
             _xmlType = xmlType;
             _clrType = TypeCode.Int64;
-            _unionVal.i64Val = value;
+            // SAFETY: To be audited
+            unsafe
+            {
+                _unionVal.i64Val = value;
+            }
         }
 
         internal XmlAtomicValue(XmlSchemaType xmlType, string value)
         {
-            if (value == null) throw new ArgumentNullException(nameof(value));
-            if (xmlType == null) throw new ArgumentNullException(nameof(xmlType));
+            ArgumentNullException.ThrowIfNull(xmlType);
+            ArgumentNullException.ThrowIfNull(value);
+
             _xmlType = xmlType;
             _objVal = value;
         }
 
         internal XmlAtomicValue(XmlSchemaType xmlType, string value, IXmlNamespaceResolver? nsResolver)
         {
-            if (value == null) throw new ArgumentNullException(nameof(value));
-            if (xmlType == null) throw new ArgumentNullException(nameof(xmlType));
+            ArgumentNullException.ThrowIfNull(xmlType);
+            ArgumentNullException.ThrowIfNull(value);
+
             _xmlType = xmlType;
             _objVal = value;
             if (nsResolver != null && (_xmlType.TypeCode == XmlTypeCode.QName || _xmlType.TypeCode == XmlTypeCode.Notation))
@@ -141,16 +168,18 @@ namespace System.Xml.Schema
 
         internal XmlAtomicValue(XmlSchemaType xmlType, object value)
         {
-            if (value == null) throw new ArgumentNullException(nameof(value));
-            if (xmlType == null) throw new ArgumentNullException(nameof(xmlType));
+            ArgumentNullException.ThrowIfNull(xmlType);
+            ArgumentNullException.ThrowIfNull(value);
+
             _xmlType = xmlType;
             _objVal = value;
         }
 
         internal XmlAtomicValue(XmlSchemaType xmlType, object value, IXmlNamespaceResolver? nsResolver)
         {
-            if (value == null) throw new ArgumentNullException(nameof(value));
-            if (xmlType == null) throw new ArgumentNullException(nameof(xmlType));
+            ArgumentNullException.ThrowIfNull(xmlType);
+            ArgumentNullException.ThrowIfNull(value);
+
             _xmlType = xmlType;
             _objVal = value;
 
@@ -214,11 +243,11 @@ namespace System.Xml.Schema
                 {
                     switch (_clrType)
                     {
-                        case TypeCode.Boolean: return valueConverter.ChangeType(_unionVal.boolVal, ValueType);
-                        case TypeCode.Int32: return valueConverter.ChangeType(_unionVal.i32Val, ValueType);
-                        case TypeCode.Int64: return valueConverter.ChangeType(_unionVal.i64Val, ValueType);
-                        case TypeCode.Double: return valueConverter.ChangeType(_unionVal.dblVal, ValueType);
-                        case TypeCode.DateTime: return valueConverter.ChangeType(_unionVal.dtVal, ValueType);
+                        case TypeCode.Boolean: return valueConverter.ChangeType(/* SAFETY: To be audited */ unsafe(_unionVal.boolVal), ValueType);
+                        case TypeCode.Int32: return valueConverter.ChangeType(/* SAFETY: To be audited */ unsafe(_unionVal.i32Val), ValueType);
+                        case TypeCode.Int64: return valueConverter.ChangeType(/* SAFETY: To be audited */ unsafe(_unionVal.i64Val), ValueType);
+                        case TypeCode.Double: return valueConverter.ChangeType(/* SAFETY: To be audited */ unsafe(_unionVal.dblVal), ValueType);
+                        case TypeCode.DateTime: return valueConverter.ChangeType(/* SAFETY: To be audited */ unsafe(_unionVal.dtVal), ValueType);
                         default: Debug.Fail("Should never get here"); break;
                     }
                 }
@@ -236,11 +265,11 @@ namespace System.Xml.Schema
                 {
                     switch (_clrType)
                     {
-                        case TypeCode.Boolean: return _unionVal.boolVal;
-                        case TypeCode.Int32: return valueConverter.ToBoolean(_unionVal.i32Val);
-                        case TypeCode.Int64: return valueConverter.ToBoolean(_unionVal.i64Val);
-                        case TypeCode.Double: return valueConverter.ToBoolean(_unionVal.dblVal);
-                        case TypeCode.DateTime: return valueConverter.ToBoolean(_unionVal.dtVal);
+                        case TypeCode.Boolean: return /* SAFETY: To be audited */ unsafe(_unionVal.boolVal);
+                        case TypeCode.Int32: return valueConverter.ToBoolean(/* SAFETY: To be audited */ unsafe(_unionVal.i32Val));
+                        case TypeCode.Int64: return valueConverter.ToBoolean(/* SAFETY: To be audited */ unsafe(_unionVal.i64Val));
+                        case TypeCode.Double: return valueConverter.ToBoolean(/* SAFETY: To be audited */ unsafe(_unionVal.dblVal));
+                        case TypeCode.DateTime: return valueConverter.ToBoolean(/* SAFETY: To be audited */ unsafe(_unionVal.dtVal));
                         default: Debug.Fail("Should never get here"); break;
                     }
                 }
@@ -259,11 +288,11 @@ namespace System.Xml.Schema
                 {
                     switch (_clrType)
                     {
-                        case TypeCode.Boolean: return valueConverter.ToDateTime(_unionVal.boolVal);
-                        case TypeCode.Int32: return valueConverter.ToDateTime(_unionVal.i32Val);
-                        case TypeCode.Int64: return valueConverter.ToDateTime(_unionVal.i64Val);
-                        case TypeCode.Double: return valueConverter.ToDateTime(_unionVal.dblVal);
-                        case TypeCode.DateTime: return _unionVal.dtVal;
+                        case TypeCode.Boolean: return valueConverter.ToDateTime(/* SAFETY: To be audited */ unsafe(_unionVal.boolVal));
+                        case TypeCode.Int32: return valueConverter.ToDateTime(/* SAFETY: To be audited */ unsafe(_unionVal.i32Val));
+                        case TypeCode.Int64: return valueConverter.ToDateTime(/* SAFETY: To be audited */ unsafe(_unionVal.i64Val));
+                        case TypeCode.Double: return valueConverter.ToDateTime(/* SAFETY: To be audited */ unsafe(_unionVal.dblVal));
+                        case TypeCode.DateTime: return /* SAFETY: To be audited */ unsafe(_unionVal.dtVal);
                         default: Debug.Fail("Should never get here"); break;
                     }
                 }
@@ -283,11 +312,11 @@ namespace System.Xml.Schema
                 {
                     switch (_clrType)
                     {
-                        case TypeCode.Boolean: return valueConverter.ToDouble(_unionVal.boolVal);
-                        case TypeCode.Int32: return valueConverter.ToDouble(_unionVal.i32Val);
-                        case TypeCode.Int64: return valueConverter.ToDouble(_unionVal.i64Val);
-                        case TypeCode.Double: return _unionVal.dblVal;
-                        case TypeCode.DateTime: return valueConverter.ToDouble(_unionVal.dtVal);
+                        case TypeCode.Boolean: return valueConverter.ToDouble(/* SAFETY: To be audited */ unsafe(_unionVal.boolVal));
+                        case TypeCode.Int32: return valueConverter.ToDouble(/* SAFETY: To be audited */ unsafe(_unionVal.i32Val));
+                        case TypeCode.Int64: return valueConverter.ToDouble(/* SAFETY: To be audited */ unsafe(_unionVal.i64Val));
+                        case TypeCode.Double: return /* SAFETY: To be audited */ unsafe(_unionVal.dblVal);
+                        case TypeCode.DateTime: return valueConverter.ToDouble(/* SAFETY: To be audited */ unsafe(_unionVal.dtVal));
                         default: Debug.Fail("Should never get here"); break;
                     }
                 }
@@ -306,11 +335,11 @@ namespace System.Xml.Schema
                 {
                     switch (_clrType)
                     {
-                        case TypeCode.Boolean: return valueConverter.ToInt32(_unionVal.boolVal);
-                        case TypeCode.Int32: return _unionVal.i32Val;
-                        case TypeCode.Int64: return valueConverter.ToInt32(_unionVal.i64Val);
-                        case TypeCode.Double: return valueConverter.ToInt32(_unionVal.dblVal);
-                        case TypeCode.DateTime: return valueConverter.ToInt32(_unionVal.dtVal);
+                        case TypeCode.Boolean: return valueConverter.ToInt32(/* SAFETY: To be audited */ unsafe(_unionVal.boolVal));
+                        case TypeCode.Int32: return /* SAFETY: To be audited */ unsafe(_unionVal.i32Val);
+                        case TypeCode.Int64: return valueConverter.ToInt32(/* SAFETY: To be audited */ unsafe(_unionVal.i64Val));
+                        case TypeCode.Double: return valueConverter.ToInt32(/* SAFETY: To be audited */ unsafe(_unionVal.dblVal));
+                        case TypeCode.DateTime: return valueConverter.ToInt32(/* SAFETY: To be audited */ unsafe(_unionVal.dtVal));
                         default: Debug.Fail("Should never get here"); break;
                     }
                 }
@@ -329,11 +358,11 @@ namespace System.Xml.Schema
                 {
                     switch (_clrType)
                     {
-                        case TypeCode.Boolean: return valueConverter.ToInt64(_unionVal.boolVal);
-                        case TypeCode.Int32: return valueConverter.ToInt64(_unionVal.i32Val);
-                        case TypeCode.Int64: return _unionVal.i64Val;
-                        case TypeCode.Double: return valueConverter.ToInt64(_unionVal.dblVal);
-                        case TypeCode.DateTime: return valueConverter.ToInt64(_unionVal.dtVal);
+                        case TypeCode.Boolean: return valueConverter.ToInt64(/* SAFETY: To be audited */ unsafe(_unionVal.boolVal));
+                        case TypeCode.Int32: return valueConverter.ToInt64(/* SAFETY: To be audited */ unsafe(_unionVal.i32Val));
+                        case TypeCode.Int64: return /* SAFETY: To be audited */ unsafe(_unionVal.i64Val);
+                        case TypeCode.Double: return valueConverter.ToInt64(/* SAFETY: To be audited */ unsafe(_unionVal.dblVal));
+                        case TypeCode.DateTime: return valueConverter.ToInt64(/* SAFETY: To be audited */ unsafe(_unionVal.dtVal));
                         default: Debug.Fail("Should never get here"); break;
                     }
                 }
@@ -353,11 +382,11 @@ namespace System.Xml.Schema
             {
                 switch (_clrType)
                 {
-                    case TypeCode.Boolean: return valueConverter.ChangeType(_unionVal.boolVal, type);
-                    case TypeCode.Int32: return valueConverter.ChangeType(_unionVal.i32Val, type);
-                    case TypeCode.Int64: return valueConverter.ChangeType(_unionVal.i64Val, type);
-                    case TypeCode.Double: return valueConverter.ChangeType(_unionVal.dblVal, type);
-                    case TypeCode.DateTime: return valueConverter.ChangeType(_unionVal.dtVal, type);
+                    case TypeCode.Boolean: return valueConverter.ChangeType(/* SAFETY: To be audited */ unsafe(_unionVal.boolVal), type);
+                    case TypeCode.Int32: return valueConverter.ChangeType(/* SAFETY: To be audited */ unsafe(_unionVal.i32Val), type);
+                    case TypeCode.Int64: return valueConverter.ChangeType(/* SAFETY: To be audited */ unsafe(_unionVal.i64Val), type);
+                    case TypeCode.Double: return valueConverter.ChangeType(/* SAFETY: To be audited */ unsafe(_unionVal.dblVal), type);
+                    case TypeCode.DateTime: return valueConverter.ChangeType(/* SAFETY: To be audited */ unsafe(_unionVal.dtVal), type);
                     default: Debug.Fail("Should never get here"); break;
                 }
             }
@@ -375,11 +404,11 @@ namespace System.Xml.Schema
                 {
                     switch (_clrType)
                     {
-                        case TypeCode.Boolean: return valueConverter.ToString(_unionVal.boolVal);
-                        case TypeCode.Int32: return valueConverter.ToString(_unionVal.i32Val);
-                        case TypeCode.Int64: return valueConverter.ToString(_unionVal.i64Val);
-                        case TypeCode.Double: return valueConverter.ToString(_unionVal.dblVal);
-                        case TypeCode.DateTime: return valueConverter.ToString(_unionVal.dtVal);
+                        case TypeCode.Boolean: return valueConverter.ToString(/* SAFETY: To be audited */ unsafe(_unionVal.boolVal));
+                        case TypeCode.Int32: return valueConverter.ToString(/* SAFETY: To be audited */ unsafe(_unionVal.i32Val));
+                        case TypeCode.Int64: return valueConverter.ToString(/* SAFETY: To be audited */ unsafe(_unionVal.i64Val));
+                        case TypeCode.Double: return valueConverter.ToString(/* SAFETY: To be audited */ unsafe(_unionVal.dblVal));
+                        case TypeCode.DateTime: return valueConverter.ToString(/* SAFETY: To be audited */ unsafe(_unionVal.dtVal));
                         default: Debug.Fail("Should never get here"); break;
                     }
                 }
@@ -392,7 +421,7 @@ namespace System.Xml.Schema
             return Value;
         }
 
-        private string? GetPrefixFromQName(string value)
+        private static string? GetPrefixFromQName(string value)
         {
             int colonOffset;
             int len = ValidateNames.ParseQName(value, 0, out colonOffset);

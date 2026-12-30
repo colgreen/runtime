@@ -19,10 +19,9 @@ namespace System.IO.Pipes.Tests
         [DllImport("libc", SetLastError = true)]
         internal static extern unsafe uint geteuid();
 
-        public static bool IsSuperUserAndRemoteExecutorSupported => geteuid() == 0 && RemoteExecutor.IsSupported;
+        public static bool IsRemoteExecutorSupportedAndPrivilegedProcess => RemoteExecutor.IsSupported && PlatformDetection.IsPrivilegedProcess;
 
-        [ConditionalFact(nameof(IsSuperUserAndRemoteExecutorSupported))]
-        [PlatformSpecific(TestPlatforms.AnyUnix)]  // Uses P/Invokes
+        [ConditionalFact(typeof(NamedPipeTest_RunAsClient), nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
         [ActiveIssue("https://github.com/dotnet/runtime/issues/0")]
         public void RunAsClient_Unix()
         {
@@ -34,19 +33,31 @@ namespace System.IO.Pipes.Tests
         private static void ServerConnectAsId(string pipeName, string pairIDString)
         {
             uint pairID = uint.Parse(pairIDString);
-            Assert.NotEqual(-1, seteuid(pairID));
+            // SAFETY: To be audited
+            unsafe
+            {
+                Assert.NotEqual(-1, seteuid(pairID));
+            }
             using (var outbound = new NamedPipeServerStream(pipeName, PipeDirection.Out))
             using (var handle = RemoteExecutor.Invoke(new Action<string, string>(ClientConnectAsID), pipeName, pairIDString))
             {
-                // Connect as the unpriveleged user, but RunAsClient as the superuser
+                // Connect as the unprivileged user, but RunAsClient as the superuser
                 outbound.WaitForConnection();
-                Assert.NotEqual(-1, seteuid(0));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Assert.NotEqual(-1, seteuid(0));
+                }
 
                 bool ran = false;
                 uint ranAs = 0;
                 outbound.RunAsClient(() => {
                     ran = true;
-                    ranAs = geteuid();
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        ranAs = geteuid();
+                    }
                 });
                 Assert.True(ran, "Expected delegate to have been invoked");
                 Assert.Equal(pairID, ranAs);
@@ -58,7 +69,11 @@ namespace System.IO.Pipes.Tests
             uint pairID = uint.Parse(pairIDString);
             using (var inbound = new NamedPipeClientStream(".", pipeName, PipeDirection.In))
             {
-                Assert.NotEqual(-1, seteuid(pairID));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Assert.NotEqual(-1, seteuid(pairID));
+                }
                 inbound.Connect();
             }
         }

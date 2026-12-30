@@ -17,6 +17,8 @@
 #include "bindertypes.hpp"
 #include "assemblyidentity.hpp"
 
+class PEImage;
+
 namespace BINDER_SPACE
 {
     class AssemblyName final : public AssemblyIdentity
@@ -28,26 +30,21 @@ namespace BINDER_SPACE
             INCLUDE_VERSION             = 0x01,
             INCLUDE_ARCHITECTURE        = 0x02,
             INCLUDE_RETARGETABLE        = 0x04,
-            INCLUDE_CONTENT_TYPE        = 0x08,
             INCLUDE_PUBLIC_KEY_TOKEN    = 0x10,
             EXCLUDE_CULTURE             = 0x20,
             INCLUDE_ALL                 = INCLUDE_VERSION
                                             | INCLUDE_ARCHITECTURE
                                             | INCLUDE_RETARGETABLE
-                                            | INCLUDE_CONTENT_TYPE
                                             | INCLUDE_PUBLIC_KEY_TOKEN,
         } INCLUDE_FLAGS;
 
         AssemblyName();
 
-        HRESULT Init(/* in */ IMDInternalImport       *pIMetaDataAssemblyImport,
-                     /* in */ PEKIND                   PeKind,
-                     /* in */ mdAssemblyRef            mda = 0,
-                     /* in */ BOOL                     fIsDefinition = TRUE);
-        HRESULT Init(/* in */ const AssemblyNameData &data);
+        HRESULT Init(PEImage* pPEImage);
+        HRESULT Init(const AssemblyNameData &data);
 
         ULONG AddRef();
-        ULONG Release();
+        ULONG Release() noexcept;
 
         // Getters/Setters
         inline const SString &GetSimpleName();
@@ -59,8 +56,6 @@ namespace BINDER_SPACE
         inline SBuffer &GetPublicKeyTokenBLOB();
         inline PEKIND GetArchitecture();
         inline void SetArchitecture(PEKIND kArchitecture);
-        inline AssemblyContentType GetContentType();
-        inline void SetContentType(AssemblyContentType kContentType);
         inline BOOL GetIsRetargetable();
         inline void SetIsRetargetable(BOOL fIsRetargetable);
         inline BOOL GetIsDefinition();
@@ -76,18 +71,11 @@ namespace BINDER_SPACE
         void GetDisplayName(/* out */ PathString &displayName,
                             /* in */  DWORD       dwIncludeFlags);
 
-    protected:
-        enum
-        {
-            NAME_FLAG_NONE                           = 0x00,
-            NAME_FLAG_RETARGETABLE                   = 0x01,
-            NAME_FLAG_DEFINITION                     = 0x02,
-        };
-
+    private:
         SString &GetNormalizedCulture();
 
         LONG           m_cRef;
-        DWORD          m_dwNameFlags;
+        bool           m_isDefinition;
     };
 
 #include "assemblyname.inl"

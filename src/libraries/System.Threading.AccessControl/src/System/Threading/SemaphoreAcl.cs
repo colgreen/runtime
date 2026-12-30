@@ -24,7 +24,7 @@ namespace System.Threading
         /// <paramref name="maximumCount" /> is not a positive number.</exception>
         /// <exception cref="ArgumentException"><paramref name="initialCount" /> is greater than <paramref name="maximumCount" />.</exception>
         /// <exception cref="WaitHandleCannotBeOpenedException">A semaphore handle with the system-wide name '<paramref name="name" />' cannot be created. A semaphore handle of a different type might have the same name.</exception>
-        public static unsafe Semaphore Create(int initialCount, int maximumCount, string? name, out bool createdNew, SemaphoreSecurity? semaphoreSecurity)
+        public static Semaphore Create(int initialCount, int maximumCount, string? name, out bool createdNew, SemaphoreSecurity? semaphoreSecurity)
         {
             if (semaphoreSecurity == null)
             {
@@ -48,25 +48,28 @@ namespace System.Threading
 
             fixed (byte* pSecurityDescriptor = semaphoreSecurity.GetSecurityDescriptorBinaryForm())
             {
-                var secAttrs = new Interop.Kernel32.SECURITY_ATTRIBUTES
+
+                SafeWaitHandle handle;
+                // SAFETY: To be audited
+                unsafe
                 {
-                    nLength = (uint)sizeof(Interop.Kernel32.SECURITY_ATTRIBUTES),
-                    lpSecurityDescriptor = (IntPtr)pSecurityDescriptor
-                };
+                    Interop.Kernel32.SECURITY_ATTRIBUTES secAttrs = Interop.Kernel32.SECURITY_ATTRIBUTES.Create(pSecurityDescriptor);
+                    handle = Interop.Kernel32.CreateSemaphoreEx(
+                        (IntPtr)(&secAttrs),
+                        initialCount,
+                        maximumCount,
+                        name,
+                        0, // This parameter is reserved and must be 0.
+                        (uint)SemaphoreRights.FullControl // Equivalent to SEMAPHORE_ALL_ACCESS
+                    );
+                }
 
-                SafeWaitHandle handle = Interop.Kernel32.CreateSemaphoreEx(
-                    (IntPtr)(&secAttrs),
-                    initialCount,
-                    maximumCount,
-                    name,
-                    0, // This parameter is reserved and must be 0.
-                    (uint)SemaphoreRights.FullControl // Equivalent to SEMAPHORE_ALL_ACCESS
-                );
-
-                int errorCode = Marshal.GetLastWin32Error();
+                int errorCode = Marshal.GetLastPInvokeError();
 
                 if (handle.IsInvalid)
                 {
+                    handle.Dispose();
+
                     if (!string.IsNullOrEmpty(name) && errorCode == Interop.Errors.ERROR_INVALID_HANDLE)
                     {
                         throw new WaitHandleCannotBeOpenedException(SR.Format(SR.Threading_WaitHandleCannotBeOpenedException_InvalidHandle, name));
@@ -130,21 +133,25 @@ namespace System.Threading
 
         private static OpenExistingResult OpenExistingWorker(string name, SemaphoreRights rights, out Semaphore? result)
         {
-            if (name == null)
-            {
-                throw new ArgumentNullException(nameof(name));
-            }
+            ArgumentNullException.ThrowIfNull(name);
+
             if (name.Length == 0)
             {
                 throw new ArgumentException(SR.Argument_EmptyName, nameof(name));
             }
 
             result = null;
-            SafeWaitHandle handle = Interop.Kernel32.OpenSemaphore((uint)rights, false, name);
+            SafeWaitHandle handle;
+            // SAFETY: To be audited
+            unsafe
+            {
+                handle = Interop.Kernel32.OpenSemaphore((uint)rights, false, name);
+            }
 
-            int errorCode = Marshal.GetLastWin32Error();
+            int errorCode = Marshal.GetLastPInvokeError();
             if (handle.IsInvalid)
             {
+                handle.Dispose();
                 return errorCode switch
                 {
                     Interop.Errors.ERROR_FILE_NOT_FOUND or Interop.Errors.ERROR_INVALID_NAME => OpenExistingResult.NameNotFound,

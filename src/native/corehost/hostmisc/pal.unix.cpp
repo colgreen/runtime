@@ -5,7 +5,6 @@
 #define _WITH_GETLINE
 #endif
 
-#include <getexepath.h>
 #include "pal.h"
 #include "utils.h"
 #include "trace.h"
@@ -17,15 +16,15 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <ctime>
-#include <locale>
 #include <pwd.h>
 #include "config.h"
+#include <minipal/getexepath.h>
 
 #if defined(TARGET_OSX)
 #include <mach-o/dyld.h>
 #include <sys/param.h>
 #include <sys/sysctl.h>
-#elif defined(__sun)
+#elif defined(__sun) || defined(TARGET_OPENBSD)
 #include <sys/utsname.h>
 #elif defined(TARGET_FREEBSD)
 #include <sys/types.h>
@@ -49,16 +48,6 @@
 #else
 #error "Don't know how to obtain max path on this platform"
 #endif
-
-pal::string_t pal::get_timestamp()
-{
-    std::time_t t = std::time(nullptr);
-    const std::size_t elems = 100;
-    char_t buf[elems];
-    std::strftime(buf, elems, _X("%c %Z"), std::gmtime(&t));
-
-    return pal::string_t(buf);
-}
 
 bool pal::touch_file(const pal::string_t& path)
 {
@@ -128,7 +117,7 @@ bool pal::getcwd(pal::string_t* recv)
             return false;
         }
 
-        trace::error(_X("getcwd() failed: %s"), strerror(errno));
+        trace::error(_X("getcwd() failed: %s"), strerror(errno).c_str());
         return false;
     }
 
@@ -137,122 +126,36 @@ bool pal::getcwd(pal::string_t* recv)
     return true;
 }
 
-namespace
-{
-    bool get_loaded_library_from_proc_maps(const pal::char_t* library_name, pal::dll_t* dll, pal::string_t* path)
-    {
-        char* line = nullptr;
-        size_t lineLen = 0;
-        ssize_t read;
-        FILE* file = pal::file_open(_X("/proc/self/maps"), _X("r"));
-        if (file == nullptr)
-            return false;
-
-        // Read maps file line by line to check fo the library
-        bool found = false;
-        pal::string_t path_local;
-        while ((read = getline(&line, &lineLen, file)) != -1)
-        {
-            char buf[PATH_MAX];
-            if (sscanf(line, "%*p-%*p %*[-rwxsp] %*p %*[:0-9a-f] %*d %s\n", buf) == 1)
-            {
-                path_local = buf;
-                size_t pos = path_local.rfind(DIR_SEPARATOR);
-                if (pos == std::string::npos)
-                    continue;
-
-                pos = path_local.find(library_name, pos);
-                if (pos != std::string::npos)
-                {
-                    found = true;
-                    break;
-                }
-            }
-        }
-
-        fclose(file);
-        if (!found)
-            return false;
-
-        pal::dll_t dll_maybe = dlopen(path_local.c_str(), RTLD_LAZY | RTLD_NOLOAD);
-        if (dll_maybe == nullptr)
-            return false;
-
-        *dll = dll_maybe;
-        path->assign(path_local);
-        return true;
-    }
-}
-
 bool pal::get_loaded_library(
     const char_t* library_name,
     const char* symbol_name,
     /*out*/ dll_t* dll,
     /*out*/ pal::string_t* path)
 {
-    pal::string_t library_name_local;
-#if defined(TARGET_OSX)
-    if (!pal::is_path_rooted(library_name))
-        library_name_local.append("@rpath/");
-#endif
-    library_name_local.append(library_name);
-
-    dll_t dll_maybe = dlopen(library_name_local.c_str(), RTLD_LAZY | RTLD_NOLOAD);
-    if (dll_maybe == nullptr)
-    {
-        if (pal::is_path_rooted(library_name))
-            return false;
-
-        // dlopen on some systems only finds loaded libraries when given the full path
-        // Check proc maps as a fallback
-        return get_loaded_library_from_proc_maps(library_name, dll, path);
-    }
-
-    // Not all systems support getting the path from just the handle (e.g. dlinfo),
-    // so we rely on the caller passing in a symbol name so that we get (any) address
-    // in the library
-    assert(symbol_name != nullptr);
-    pal::proc_t proc = pal::get_symbol(dll_maybe, symbol_name);
-    Dl_info info;
-    if (dladdr(proc, &info) == 0)
-    {
-        dlclose(dll_maybe);
+    pal_dll_t dll_c = nullptr;
+    pal_char_t* path_c = nullptr;
+    if (!::pal_get_loaded_library(library_name, symbol_name, &dll_c, &path_c))
         return false;
-    }
 
-    *dll = dll_maybe;
-    path->assign(info.dli_fname);
+    *dll = dll_c;
+    path->assign(path_c);
+    free(path_c);
     return true;
 }
 
 bool pal::load_library(const string_t* path, dll_t* dll)
 {
-    *dll = dlopen(path->c_str(), RTLD_LAZY);
-    if (*dll == nullptr)
-    {
-        trace::error(_X("Failed to load %s, error: %s"), path->c_str(), dlerror());
-        return false;
-    }
-    return true;
+    return pal_load_library(path->c_str(), dll);
 }
 
-pal::proc_t pal::get_symbol(dll_t library, const char* name)
+pal_proc_t pal::get_symbol(dll_t library, const char* name)
 {
-    auto result = dlsym(library, name);
-    if (result == nullptr)
-    {
-        trace::info(_X("Probed for and did not find library symbol %s, error: %s"), name, dlerror());
-    }
-
-    return result;
+    return pal_get_symbol(library, name);
 }
 
 void pal::unload_library(dll_t library)
 {
-    if (dlclose(library) != 0)
-    {
-        trace::warning(_X("Failed to unload library, error: %s"), dlerror());
-    }
+    pal_unload_library(library);
 }
 
 int pal::xtoi(const char_t* input)
@@ -265,11 +168,16 @@ bool pal::is_path_rooted(const pal::string_t& path)
     return path.front() == '/';
 }
 
+bool pal::is_path_fully_qualified(const pal::string_t& path)
+{
+    return pal_is_path_fully_qualified(path.c_str());
+}
+
 bool pal::get_default_breadcrumb_store(string_t* recv)
 {
     recv->clear();
     pal::string_t ext;
-    if (pal::getenv(_X("CORE_BREADCRUMBS"), &ext) && pal::realpath(&ext))
+    if (pal::getenv(_X("CORE_BREADCRUMBS"), &ext) && pal::fullpath(&ext))
     {
         // We should have the path in ext.
         trace::info(_X("Realpath CORE_BREADCRUMBS [%s]"), ext.c_str());
@@ -278,9 +186,7 @@ bool pal::get_default_breadcrumb_store(string_t* recv)
     if (!pal::directory_exists(ext))
     {
         trace::info(_X("Directory core breadcrumbs [%s] was not specified or found"), ext.c_str());
-        ext.clear();
-        append_path(&ext, _X("opt"));
-        append_path(&ext, _X("corebreadcrumbs"));
+        ext.assign(DIR_SEPARATOR_STR _X("opt") DIR_SEPARATOR_STR _X("corebreadcrumbs"));
         if (!pal::directory_exists(ext))
         {
             trace::info(_X("Fallback directory core breadcrumbs at [%s] was not found"), ext.c_str());
@@ -288,9 +194,11 @@ bool pal::get_default_breadcrumb_store(string_t* recv)
         }
     }
 
-    if (access(ext.c_str(), (R_OK | W_OK)) != 0)
+    // Writing breadcrumbs creates files at known paths, which requires write and search permission on the directory.
+    if (access(ext.c_str(), (W_OK | X_OK)) != 0)
     {
-        trace::info(_X("Breadcrumb store [%s] is not ACL-ed with rw-"), ext.c_str());
+        trace::info(_X("Breadcrumb store [%s] is not writable"), ext.c_str());
+        return false;
     }
 
     recv->assign(ext);
@@ -301,7 +209,7 @@ bool pal::get_default_servicing_directory(string_t* recv)
 {
     recv->clear();
     pal::string_t ext;
-    if (pal::getenv(_X("CORE_SERVICING"), &ext) && pal::realpath(&ext))
+    if (pal::getenv(_X("CORE_SERVICING"), &ext) && pal::fullpath(&ext))
     {
         // We should have the path in ext.
         trace::info(_X("Realpath CORE_SERVICING [%s]"), ext.c_str());
@@ -310,9 +218,7 @@ bool pal::get_default_servicing_directory(string_t* recv)
     if (!pal::directory_exists(ext))
     {
         trace::info(_X("Directory core servicing at [%s] was not specified or found"), ext.c_str());
-        ext.clear();
-        append_path(&ext, _X("opt"));
-        append_path(&ext, _X("coreservicing"));
+        ext.assign(DIR_SEPARATOR_STR _X("opt") DIR_SEPARATOR_STR _X("coreservicing"));
         if (!pal::directory_exists(ext))
         {
             trace::info(_X("Fallback directory core servicing at [%s] was not found"), ext.c_str());
@@ -320,9 +226,11 @@ bool pal::get_default_servicing_directory(string_t* recv)
         }
     }
 
-    if (access(ext.c_str(), R_OK) != 0)
+    // Servicing assets are looked up by known path, which requires search permission on the directory.
+    if (access(ext.c_str(), X_OK) != 0)
     {
-        trace::info(_X("Directory core servicing at [%s] was not ACL-ed properly"), ext.c_str());
+        trace::info(_X("Directory core servicing at [%s] is not accessible"), ext.c_str());
+        return false;
     }
 
     recv->assign(ext);
@@ -332,7 +240,7 @@ bool pal::get_default_servicing_directory(string_t* recv)
 
 bool is_read_write_able_directory(pal::string_t& dir)
 {
-    return pal::realpath(&dir) &&
+    return pal::fullpath(&dir) &&
         (access(dir.c_str(), R_OK | W_OK | X_OK) == 0);
 }
 
@@ -341,7 +249,41 @@ bool get_extraction_base_parent_directory(pal::string_t& directory)
     // check for the POSIX standard environment variable
     if (pal::getenv(_X("HOME"), &directory))
     {
-        return is_read_write_able_directory(directory);
+        if (is_read_write_able_directory(directory))
+        {
+            return true;
+        }
+        else
+        {
+            trace::error(_X("Default extraction directory [%s] either doesn't exist or is not accessible for read/write."), directory.c_str());
+        }
+    }
+    else
+    {
+        // fallback to the POSIX standard getpwuid() library function
+        struct passwd* pwuid = NULL;
+        errno = 0;
+        do
+        {
+            pwuid = getpwuid(getuid());
+        } while (pwuid == NULL && errno == EINTR);
+
+        if (pwuid != NULL)
+        {
+            directory.assign(pwuid->pw_dir);
+            if (is_read_write_able_directory(directory))
+            {
+                return true;
+            }
+            else
+            {
+                trace::error(_X("Failed to determine default extraction location. Environment variable '$HOME' is not defined and directory reported by getpwuid() [%s] either doesn't exist or is not accessible for read/write."), pwuid->pw_dir);
+            }
+        }
+        else
+        {
+            trace::error(_X("Failed to determine default extraction location. Environment variable '$HOME' is not defined and getpwuid() returned NULL."));
+        }
     }
 
     return false;
@@ -367,28 +309,26 @@ bool pal::get_default_bundle_extraction_base_dir(pal::string_t& extraction_dir)
     }
     else if (errno != EEXIST)
     {
+        trace::error(_X("Failed to create default extraction directory [%s]. %s"), extraction_dir.c_str(), pal::strerror(errno).c_str());
         return false;
     }
 
     return is_read_write_able_directory(extraction_dir);
 }
 
-bool pal::get_global_dotnet_dirs(std::vector<pal::string_t>* recv)
+pal::string_t pal::get_dotnet_self_registered_config_location(pal::architecture arch)
 {
-    // No support for global directories in Unix.
-    return false;
-}
+    pal::string_t config_location = _X("/etc/dotnet");
 
-pal::string_t pal::get_dotnet_self_registered_config_location()
-{
     //  ***Used only for testing***
     pal::string_t environment_install_location_override;
-    if (test_only_getenv(_X("_DOTNET_TEST_INSTALL_LOCATION_FILE_PATH"), &environment_install_location_override))
+    if (test_only_getenv(_X("_DOTNET_TEST_INSTALL_LOCATION_PATH"), &environment_install_location_override))
     {
-        return environment_install_location_override;
+        config_location = environment_install_location_override;
     }
 
-    return _X("/etc/dotnet/install_location");
+    append_path(&config_location, (_X("install_location_") + to_lower(get_arch_name(arch))).c_str());
+    return config_location;
 }
 
 namespace
@@ -414,101 +354,165 @@ namespace
     }
 }
 
+bool get_install_location_from_file(const pal::string_t& file_path, bool& file_found, pal::string_t& install_location)
+{
+    file_found = true;
+    bool install_location_found = false;
+    FILE* install_location_file = pal::file_open(file_path, _X("r"));
+    if (install_location_file != nullptr)
+    {
+        if (!get_line_from_file(install_location_file, install_location))
+        {
+            trace::warning(_X("Did not find any install location in '%s'."), file_path.c_str());
+        }
+        else
+        {
+            install_location_found = true;
+        }
+
+        fclose(install_location_file);
+        if (install_location_found)
+            return true;
+    }
+    else
+    {
+        if (errno == ENOENT)
+        {
+            trace::verbose(_X("The install_location file ['%s'] does not exist - skipping."), file_path.c_str());
+            file_found = false;
+        }
+        else
+        {
+            trace::error(_X("The install_location file ['%s'] failed to open: %s."), file_path.c_str(), pal::strerror(errno).c_str());
+        }
+    }
+
+    return false;
+}
+
 bool pal::get_dotnet_self_registered_dir(pal::string_t* recv)
 {
     recv->clear();
+    pal::char_t* dir = pal_get_dotnet_self_registered_dir();
+    if (dir == nullptr)
+        return false;
 
+    recv->assign(dir);
+    free(dir);
+    return true;
+}
+
+bool pal::get_dotnet_self_registered_dir_for_arch(pal::architecture arch, pal::string_t* recv)
+{
+    recv->clear();
+
+    pal::string_t arch_specific_install_location_file_path = get_dotnet_self_registered_config_location(arch);
+    trace::verbose(_X("Looking for architecture-specific install_location file in '%s'."), arch_specific_install_location_file_path.c_str());
+
+    pal::string_t install_location;
+    bool file_found = false;
+    if (!get_install_location_from_file(arch_specific_install_location_file_path, file_found, install_location))
+    {
+        if (file_found)
+        {
+            return false;
+        }
+
+        // If looking for the current architecture, also look for the non-architecture-specific file
+        if (arch == get_current_arch())
+        {
+            pal::string_t legacy_install_location_file_path = get_directory(arch_specific_install_location_file_path);
+            append_path(&legacy_install_location_file_path, _X("install_location"));
+            trace::verbose(_X("Looking for install_location file in '%s'."), legacy_install_location_file_path.c_str());
+
+            if (!get_install_location_from_file(legacy_install_location_file_path, file_found, install_location))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+    }
+
+    recv->assign(install_location);
+    trace::verbose(_X("Found registered install location '%s'."), recv->c_str());
+    return file_found;
+}
+
+namespace
+{
+    bool is_supported_multi_arch_install(pal::architecture arch)
+    {
+#if defined(TARGET_OSX) && defined(TARGET_ARM64)
+        // arm64, looking for x64 install
+        return arch == pal::architecture::x64;
+#else
+        // Others do not support default install locations on a different architecture
+        return false;
+#endif
+    }
+}
+
+bool pal::get_default_installation_dir(pal::string_t* recv)
+{
+    pal::char_t* dir = pal_get_default_installation_dir();
+    if (dir == nullptr)
+        return false;
+
+    recv->assign(dir);
+    free(dir);
+    return true;
+}
+
+bool pal::get_default_installation_dir_for_arch(pal::architecture arch, pal::string_t* recv)
+{
     //  ***Used only for testing***
     pal::string_t environment_override;
-    if (test_only_getenv(_X("_DOTNET_TEST_GLOBALLY_REGISTERED_PATH"), &environment_override))
+    if (test_only_getenv(_X("_DOTNET_TEST_DEFAULT_INSTALL_PATH"), &environment_override))
     {
         recv->assign(environment_override);
         return true;
     }
     //  ***************************
 
-    pal::string_t install_location_file_path = get_dotnet_self_registered_config_location();
-    trace::verbose(_X("Looking for install_location file in '%s'."), install_location_file_path.c_str());
-    FILE* install_location_file = pal::file_open(install_location_file_path, "r");
-    if (install_location_file == nullptr)
-    {
-        if (errno == ENOENT)
-        {
-            trace::verbose(_X("The install_location file ['%s'] does not exist - skipping."), install_location_file_path.c_str());
-        }
-        else
-        {
-            trace::error(_X("The install_location file ['%s'] failed to open: %s."), install_location_file_path.c_str(), pal::strerror(errno));
-        }
+    bool is_current_arch = arch == get_current_arch();
 
+    // Bail out early for unsupported requests for different architectures
+    if (!is_current_arch && !is_supported_multi_arch_install(arch))
         return false;
-    }
-
-    pal::string_t install_location;
-    int current_line = 0;
-    bool is_first_line = true, install_location_found = false;
-
-    while (get_line_from_file(install_location_file, install_location))
-    {
-        current_line++;
-        size_t arch_sep = install_location.find(_X('='));
-        if (arch_sep == pal::string_t::npos)
-        {
-            if (is_first_line)
-            {
-                recv->assign(install_location);
-                install_location_found = true;
-                trace::verbose(_X("Found install location path '%s'."), install_location.c_str());
-            }
-            else
-            {
-                trace::warning(_X("Found unprefixed install location path '%s' on line %d."), install_location.c_str(), current_line);
-                trace::warning(_X("Only the first line in '%s' may not have an architecture prefix."), install_location_file_path.c_str());
-            }
-
-            is_first_line = false;
-            continue;
-        }
-
-        pal::string_t arch_prefix = install_location.substr(0, arch_sep);
-        pal::string_t path_to_location = install_location.substr(arch_sep + 1);
-
-        trace::verbose(_X("Found architecture-specific install location path: '%s' ('%s')."), path_to_location.c_str(), arch_prefix.c_str());
-        if (pal::strcasecmp(arch_prefix.c_str(), get_arch()) == 0)
-        {
-            recv->assign(path_to_location);
-            install_location_found = true;
-            trace::verbose(_X("Found architecture-specific install location path matching the current host architecture ('%s'): '%s'."), arch_prefix.c_str(), path_to_location.c_str());
-            break;
-        }
-
-        is_first_line = false;
-    }
-
-    fclose(install_location_file);
-    if (!install_location_found)
-    {
-        trace::warning(_X("Did not find any install location in '%s'."), install_location_file_path.c_str());
-        return false;
-    }
-
-    trace::verbose(_X("Using install location '%s'."), recv->c_str());
-    return true;
-}
-
-bool pal::get_default_installation_dir(pal::string_t* recv)
-{
-    //  ***Used only for testing***
-    pal::string_t environmentOverride;
-    if (test_only_getenv(_X("_DOTNET_TEST_DEFAULT_INSTALL_PATH"), &environmentOverride))
-    {
-        recv->assign(environmentOverride);
-        return true;
-    }
-    //  ***************************
 
 #if defined(TARGET_OSX)
     recv->assign(_X("/usr/local/share/dotnet"));
+    if (is_current_arch && pal::is_emulating_x64())
+    {
+        append_path(recv, get_arch_name(arch));
+    }
+#if defined(TARGET_ARM64)
+    else if (!is_current_arch)
+    {
+        // Running arm64, looking for x64 install
+        assert(arch == pal::architecture::x64);
+        append_path(recv, get_arch_name(arch));
+    }
+#endif
+#elif defined(TARGET_FREEBSD)
+    int mib[2];
+    char buf[PATH_MAX];
+    size_t len = PATH_MAX;
+
+    mib[0] = CTL_USER;
+    mib[1] = USER_LOCALBASE;
+    if (::sysctl(mib, 2, buf, &len, NULL, 0) == 0)
+    {
+        recv->assign(buf);
+        recv->append(_X("/share/dotnet"));
+    }
+    else
+    {
+        recv->assign(_X("/usr/local/share/dotnet"));
+    }
 #else
     recv->assign(_X("/usr/share/dotnet"));
 #endif
@@ -537,54 +541,53 @@ pal::string_t pal::get_current_os_rid_platform()
     pal::string_t ridOS;
 
     char str[256];
-
-    // There is no good way to get the visible version of OSX (i.e. something like 10.x.y) as
-    // certain APIs work till 10.9 and have been deprecated and others require linking against
-    // UI frameworks to get the data.
-    //
-    // We will, instead, use kern.osrelease and use its major version number
-    // as a means to formulate the OSX 10.X RID.
-    //
     size_t size = sizeof(str);
-    int ret = sysctlbyname("kern.osrelease", str, &size, nullptr, 0);
+
+    // returns something like 10.5.2 or 11.6
+    int ret = sysctlbyname("kern.osproductversion", str, &size, nullptr, 0);
     if (ret == 0)
     {
-        std::string release(str, size);
-        size_t pos = release.find('.');
-        if (pos != std::string::npos)
-        {
-            int majorVersion = stoi(release.substr(0, pos));
-            // compat path with 10.x
-            if (majorVersion < 20)
-            {
-                // Extract the major version and subtract 4 from it
-                // to get the Minor version used in OSX versioning scheme.
-                // That is, given a version 10.X.Y, we will get X below.
-                //
-                // macOS Cataline 10.15.5 has kernel 19.5.0
-                int minorVersion = majorVersion - 4;
-                if (minorVersion < 10)
-                {
-                    // On OSX, our minimum supported RID is 10.12.
-                    minorVersion = 12;
-                }
+        // the value _should_ be null terminated but let's make sure
+        str[size - 1] = 0;
 
-                ridOS.append(_X("osx.10."));
-                ridOS.append(pal::to_string(minorVersion));
+        char* pos = strchr(str, '.');
+        if (pos != NULL)
+        {
+            int major = atoi(str);
+            if (major > 11)
+            {
+                // starting with 12.0 we track only major release
+                *pos = 0;
+
+            }
+            else if (major == 11)
+            {
+                // for 11.x we publish RID as 11.0
+                // if we return anything else, it would break the RID graph processing
+                strcpy(str, "11.0");
             }
             else
             {
-                // 11.0 shipped with kernel 20.0
-                ridOS.append(_X("osx.11."));
-                ridOS.append(pal::to_string(majorVersion - 20));
+                // for 10.x the significant releases are actually the second digit
+                pos = strchr(pos + 1, '.');
+
+                if (pos != NULL)
+                {
+                    // strip anything after second dot and return something like 10.5
+                    *pos = 0;
+                }
             }
         }
+
+        std::string release(str, strlen(str));
+        ridOS.append(_X("osx."));
+        ridOS.append(release);
     }
 
     return ridOS;
 }
 #elif defined(TARGET_FREEBSD)
-// On FreeBSD get major verion. Minors should be compatible
+// On FreeBSD get major version. Minors should be compatible
 pal::string_t pal::get_current_os_rid_platform()
 {
     pal::string_t ridOS;
@@ -601,6 +604,31 @@ pal::string_t pal::get_current_os_rid_platform()
                 .append(str, pos - str);
         }
     }
+
+    return ridOS;
+}
+#elif defined(TARGET_OPENBSD)
+pal::string_t pal::get_current_os_rid_platform()
+{
+    // Code:
+    //   struct utsname u;
+    //   if (uname(&u) != -1)
+    //       printf("sysname: %s, release: %s, version: %s, machine: %s\n",
+    //              u.sysname, u.release, u.version, u.machine);
+    //
+    // Example output on OpenBSD:
+    //       sysname: OpenBSD, release: 7.4, version: GENERIC#123, machine: amd64
+
+    pal::string_t ridOS;
+    struct utsname utsname_obj;
+
+    if (uname(&utsname_obj) < 0)
+    {
+        return ridOS;
+    }
+
+    ridOS.append(_X("openbsd."))
+        .append(utsname_obj.release); // e.g. openbsd.7.4
 
     return ridOS;
 }
@@ -674,7 +702,7 @@ pal::string_t pal::get_current_os_rid_platform()
 #else
 // For some distros, we don't want to use the full version from VERSION_ID. One example is
 // Red Hat Enterprise Linux, which includes a minor version in their VERSION_ID but minor
-// versions are backwards compatable.
+// versions are backwards compatible.
 //
 // In this case, we'll normalized RIDs like 'rhel.7.2' and 'rhel.7.3' to a generic
 // 'rhel.7'. This brings RHEL in line with other distros like CentOS or Debian which
@@ -685,6 +713,7 @@ pal::string_t normalize_linux_rid(pal::string_t rid)
 {
     pal::string_t rhelPrefix(_X("rhel."));
     pal::string_t alpinePrefix(_X("alpine."));
+    pal::string_t rockyPrefix(_X("rocky."));
     size_t lastVersionSeparatorIndex = std::string::npos;
 
     if (rid.compare(0, rhelPrefix.length(), rhelPrefix) == 0)
@@ -698,6 +727,10 @@ pal::string_t normalize_linux_rid(pal::string_t rid)
         {
             lastVersionSeparatorIndex = rid.find(_X("."), secondVersionSeparatorIndex + 1);
         }
+    }
+    else if (rid.compare(0, rockyPrefix.length(), rockyPrefix) == 0)
+    {
+        lastVersionSeparatorIndex = rid.find(_X("."), rockyPrefix.length());
     }
 
     if (lastVersionSeparatorIndex != std::string::npos)
@@ -717,12 +750,10 @@ pal::string_t pal::get_current_os_rid_platform()
     {
         // Read the file to get ID and VERSION_ID data that will be used
         // to construct the RID.
-        std::fstream fsVersionFile;
-
-        fsVersionFile.open(versionFile, std::fstream::in);
+        FILE* fsVersionFile = pal::file_open(versionFile, _X("r"));
 
         // Proceed only if we were able to open the file
-        if (fsVersionFile.good())
+        if (fsVersionFile != nullptr)
         {
             pal::string_t line;
             pal::string_t strID(_X("ID="));
@@ -732,11 +763,8 @@ pal::string_t pal::get_current_os_rid_platform()
 
             bool fFoundID = false, fFoundVersion = false;
 
-            // Read the first line
-            std::getline(fsVersionFile, line);
-
             // Loop until we are at the end of file
-            while (!fsVersionFile.eof())
+            while (get_line_from_file(fsVersionFile, line))
             {
                 // Look for ID if we have not found it already
                 if (!fFoundID)
@@ -755,8 +783,13 @@ pal::string_t pal::get_current_os_rid_platform()
                     size_t pos = line.find(strVersionID);
                     if ((pos != std::string::npos) && (pos == 0))
                     {
-                        valVersionID.append(line.substr(11));
-                        fFoundVersion = true;
+                        pal::string_t version = line.substr(11);
+                        // check if version characters are valid (quotes are trimmed at a later stage)
+                        if (!version.empty() && version.find_first_not_of("0123456789.\"'") == std::string::npos)
+                        {
+                            valVersionID.append(version);
+                            fFoundVersion = true;
+                        }
                     }
                 }
 
@@ -765,13 +798,10 @@ pal::string_t pal::get_current_os_rid_platform()
                     // We have everything we need to form the RID - break out of the loop.
                     break;
                 }
-
-                // Read the next line
-                std::getline(fsVersionFile, line);
             }
 
             // Close the file now that we are done with it.
-            fsVersionFile.close();
+            fclose(fsVersionFile);
 
             if (fFoundID)
             {
@@ -798,11 +828,9 @@ pal::string_t pal::get_current_os_rid_platform()
 
 bool pal::get_own_executable_path(pal::string_t* recv)
 {
-    char* path = getexepath();
-    if (!path)
-    {
+    pal_char_t* path = ::pal_get_own_executable_path();
+    if (path == nullptr)
         return false;
-    }
 
     recv->assign(path);
     free(path);
@@ -843,14 +871,45 @@ bool pal::get_current_module(dll_t* mod)
 bool pal::getenv(const pal::char_t* name, pal::string_t* recv)
 {
     recv->clear();
+    pal_char_t* value = ::pal_getenv(name);
+    if (value == nullptr)
+        return false;
 
-    auto result = ::getenv(name);
-    if (result != nullptr)
+    recv->assign(value);
+    free(value);
+    return true;
+}
+
+extern char **environ;
+void pal::enumerate_environment_variables(const std::function<void(const pal::char_t*, const pal::char_t*)> callback)
+{
+    if (environ == nullptr)
+        return;
+
+    for (char **env = environ; *env != nullptr; ++env)
     {
-        recv->assign(result);
+        const char* current = *env;
+        const char* separator = ::strchr(current, '=');
+        if (separator != nullptr && separator != current)
+        {
+            pal::string_t name(current, separator - current);
+            callback(name.c_str(), separator + 1);
+        }
     }
+}
 
-    return (recv->length() > 0);
+bool pal::fullpath(pal::string_t* path, bool skip_error_logging)
+{
+    if (path->empty())
+        return false;
+
+    pal_char_t* resolved = ::pal_fullpath(path->c_str(), skip_error_logging);
+    if (resolved == nullptr)
+        return false;
+
+    path->assign(resolved);
+    free(resolved);
+    return true;
 }
 
 bool pal::realpath(pal::string_t* path, bool skip_error_logging)
@@ -865,7 +924,7 @@ bool pal::realpath(pal::string_t* path, bool skip_error_logging)
 
         if (!skip_error_logging)
         {
-            trace::error(_X("realpath(%s) failed: %s"), path->c_str(), strerror(errno));
+            trace::error(_X("realpath(%s) failed: %s"), path->c_str(), strerror(errno).c_str());
         }
 
         return false;
@@ -878,7 +937,7 @@ bool pal::realpath(pal::string_t* path, bool skip_error_logging)
 
 bool pal::file_exists(const pal::string_t& path)
 {
-    return (::access(path.c_str(), F_OK) == 0);
+    return ::pal_file_exists(path.c_str());
 }
 
 static void readdir(const pal::string_t& path, const pal::string_t& pattern, bool onlydirectories, std::vector<pal::string_t>* list)
@@ -976,12 +1035,24 @@ void pal::readdir_onlydirectories(const pal::string_t& path, const string_t& pat
 
 void pal::readdir_onlydirectories(const pal::string_t& path, std::vector<pal::string_t>* list)
 {
-    ::readdir(path, _X("*"), true, list);
+    assert(list != nullptr);
+    ::pal_readdir_onlydirectories(path.c_str(),
+        [](const pal_char_t* name, void* ctx) -> bool
+        {
+            static_cast<std::vector<pal::string_t>*>(ctx)->emplace_back(name);
+            return true;
+        },
+        list);
 }
 
 bool pal::is_running_in_wow64()
 {
-    return false;
+    return ::pal_get_process_emulation() == pal_process_emulation_wow64;
+}
+
+bool pal::is_emulating_x64()
+{
+    return ::pal_get_process_emulation() == pal_process_emulation_x64;
 }
 
 bool pal::are_paths_equal_with_normalized_casing(const string_t& path1, const string_t& path2)

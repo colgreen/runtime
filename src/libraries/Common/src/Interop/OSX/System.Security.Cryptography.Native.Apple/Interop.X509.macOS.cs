@@ -27,20 +27,24 @@ internal static partial class Interop
             out SafeSecIdentityHandle pPrivateKeyOut,
             out int pOSStatus)
         {
-            return AppleCryptoNative_X509ImportCertificate(
-                ref MemoryMarshal.GetReference(keyBlob),
-                keyBlob.Length,
-                contentType,
-                cfPfxPassphrase,
-                tmpKeychain,
-                exportable,
-                out pCertOut,
-                out pPrivateKeyOut,
-                out pOSStatus);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return AppleCryptoNative_X509ImportCertificate(
+                    ref MemoryMarshal.GetReference(keyBlob),
+                    keyBlob.Length,
+                    contentType,
+                    cfPfxPassphrase,
+                    tmpKeychain,
+                    exportable,
+                    out pCertOut,
+                    out pPrivateKeyOut,
+                    out pOSStatus);
+            }
         }
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern int AppleCryptoNative_X509ImportCertificate(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_X509ImportCertificate(
             ref byte pbKeyBlob,
             int cbKeyBlob,
             X509ContentType contentType,
@@ -51,8 +55,8 @@ internal static partial class Interop
             out SafeSecIdentityHandle pPrivateKeyOut,
             out int pOSStatus);
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern int AppleCryptoNative_X509ImportCollection(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_X509ImportCollection(
             ref byte pbKeyBlob,
             int cbKeyBlob,
             X509ContentType contentType,
@@ -62,24 +66,24 @@ internal static partial class Interop
             out SafeCFArrayHandle pCollectionOut,
             out int pOSStatus);
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern int AppleCryptoNative_X509ExportData(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_X509ExportData(
             SafeCreateHandle data,
             X509ContentType type,
             SafeCreateHandle cfExportPassphrase,
             out SafeCFDataHandle pExportOut,
             out int pOSStatus);
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern int AppleCryptoNative_X509CopyWithPrivateKey(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_X509CopyWithPrivateKey(
             SafeSecCertificateHandle certHandle,
             SafeSecKeyRefHandle privateKeyHandle,
             SafeKeychainHandle targetKeychain,
             out SafeSecIdentityHandle pIdentityHandleOut,
             out int pOSStatus);
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern int AppleCryptoNative_X509MoveToKeychain(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_X509MoveToKeychain(
             SafeSecCertificateHandle certHandle,
             SafeKeychainHandle targetKeychain,
             SafeSecKeyRefHandle privateKeyHandle,
@@ -202,15 +206,19 @@ internal static partial class Interop
                     }
                 }
 
-                ret = AppleCryptoNative_X509ImportCollection(
-                    ref MemoryMarshal.GetReference(bytes),
-                    bytes.Length,
-                    contentType,
-                    cfPassphrase,
-                    keychain,
-                    exportable ? 1 : 0,
-                    out collectionHandle,
-                    out osStatus);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    ret = AppleCryptoNative_X509ImportCollection(
+                        ref MemoryMarshal.GetReference(bytes),
+                        bytes.Length,
+                        contentType,
+                        cfPassphrase,
+                        keychain,
+                        exportable ? 1 : 0,
+                        out collectionHandle,
+                        out osStatus);
+                }
 
                 if (ret == 1)
                 {
@@ -257,12 +265,19 @@ internal static partial class Interop
             SafeSecIdentityHandle identityHandle;
             int osStatus;
 
-            int result = AppleCryptoNative_X509CopyWithPrivateKey(
-                certHandle,
-                privateKeyHandle,
-                targetKeychain,
-                out identityHandle,
-                out osStatus);
+            int result;
+            // SAFETY: To be audited
+            unsafe
+            {
+                result = AppleCryptoNative_X509CopyWithPrivateKey(
+                    certHandle,
+                    privateKeyHandle,
+                    targetKeychain,
+                    out identityHandle,
+                    out osStatus);
+            }
+
+            SafeTemporaryKeychainHandle.TrackItem(identityHandle);
 
             if (result == 1)
             {
@@ -288,13 +303,29 @@ internal static partial class Interop
         {
             SafeSecIdentityHandle identityHandle;
             int osStatus;
+            int result;
 
-            int result = AppleCryptoNative_X509MoveToKeychain(
-                cert,
-                targetKeychain,
-                privateKey ?? SafeSecKeyRefHandle.InvalidHandle,
-                out identityHandle,
-                out osStatus);
+            // Ensure the keychain is not disposed, if there is any associated one
+            using (SafeKeychainHandle keychain = Interop.AppleCrypto.SecKeychainItemCopyKeychain(cert))
+            {
+                // AppleCryptoNative_X509MoveToKeychain can change the keychain of the input
+                // certificate, so we need to reflect that change.
+                SafeTemporaryKeychainHandle.UntrackItem(cert.DangerousGetHandle());
+
+                // SAFETY: To be audited
+                unsafe
+                {
+                    result = AppleCryptoNative_X509MoveToKeychain(
+                        cert,
+                        targetKeychain,
+                        privateKey ?? SafeSecKeyRefHandle.InvalidHandle,
+                        out identityHandle,
+                        out osStatus);
+                }
+
+                SafeTemporaryKeychainHandle.TrackItem(cert);
+                SafeTemporaryKeychainHandle.TrackItem(identityHandle);
+            }
 
             if (result == 0)
             {
@@ -340,12 +371,17 @@ internal static partial class Interop
                 SafeCFDataHandle exportData;
                 int osStatus;
 
-                int result = AppleCryptoNative_X509ExportData(
-                    handlesArray,
-                    contentType,
-                    cfPassphrase,
-                    out exportData,
-                    out osStatus);
+                int result;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    result = AppleCryptoNative_X509ExportData(
+                        handlesArray,
+                        contentType,
+                        cfPassphrase,
+                        out exportData,
+                        out osStatus);
+                }
 
                 using (exportData)
                 {
@@ -408,7 +444,12 @@ internal static partial class Interop
         internal static SafeSecCertificateHandle X509GetCertFromIdentity(SafeSecIdentityHandle identity)
         {
             SafeSecCertificateHandle cert;
-            int osStatus = AppleCryptoNative_X509CopyCertFromIdentity(identity, out cert);
+            int osStatus;
+            // SAFETY: To be audited
+            unsafe
+            {
+                osStatus = AppleCryptoNative_X509CopyCertFromIdentity(identity, out cert);
+            }
 
             SafeTemporaryKeychainHandle.TrackItem(cert);
 
@@ -432,7 +473,12 @@ internal static partial class Interop
             out SafeSecCertificateHandle certHandle,
             out SafeSecIdentityHandle identityHandle)
         {
-            int result = AppleCryptoNative_X509DemuxAndRetainHandle(handle, out certHandle, out identityHandle);
+            int result;
+            // SAFETY: To be audited
+            unsafe
+            {
+                result = AppleCryptoNative_X509DemuxAndRetainHandle(handle, out certHandle, out identityHandle);
+            }
 
             SafeTemporaryKeychainHandle.TrackItem(certHandle);
             SafeTemporaryKeychainHandle.TrackItem(identityHandle);

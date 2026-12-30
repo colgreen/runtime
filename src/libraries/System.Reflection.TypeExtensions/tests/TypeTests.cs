@@ -328,7 +328,6 @@ namespace System.Reflection.Tests
         }
 
         [Theory]
-        [ActiveIssue("https://github.com/mono/mono/issues/15320", TestRuntimes.Mono)]
         [MemberData(nameof(GetMethods_TestData))]
         public void GetMethods(Type type, BindingFlags bindingAttributes, string[] expectedNames)
         {
@@ -792,8 +791,8 @@ namespace System.Reflection.Tests
 
         public T publicField
         {
-            get { return field; }
-            set { field = value; }
+            get { return this.field; }
+            set { this.field = value; }
         }
 
         public T ReturnAndSetField(T newFieldValue, params T[] moreFieldValues)
@@ -815,8 +814,8 @@ namespace System.Reflection.Tests
 
         public int publicField
         {
-            get { return field; }
-            set { field = value; }
+            get { return this.field; }
+            set { this.field = value; }
         }
 
         public int ReturnAndSetField(int newFieldValue, params int[] moreFieldValues)

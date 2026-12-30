@@ -3,14 +3,13 @@
 
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 
 namespace System.Threading.Tasks
 {
     public static class TaskTimeoutExtensions
     {
         #region WaitAsync polyfills
-        // Test polyfills when targeting a platform that doesn't have these ConfigureAwait overloads on Task
+        // Test polyfills when targeting a platform that doesn't have these WaitAsync overloads on Task
 
         public static Task WaitAsync(this Task task, int millisecondsTimeout) =>
             WaitAsync(task, TimeSpan.FromMilliseconds(millisecondsTimeout), default);
@@ -76,10 +75,9 @@ namespace System.Threading.Tasks
                 var exceptions = new List<Exception>();
                 foreach (Task t in tasks)
                 {
-                    switch (t.Status)
+                    if (t.IsCompleted && t.GetRealException() is Exception e)
                     {
-                        case TaskStatus.Faulted: exceptions.Add(t.Exception); break;
-                        case TaskStatus.Canceled: exceptions.Add(new TaskCanceledException(t)); break;
+                        exceptions.Add(e);
                     }
                 }
 
@@ -100,15 +98,9 @@ namespace System.Threading.Tasks
             {
                 t.ContinueWith(a =>
                 {
-                    if (a.IsFaulted)
+                    if (a.GetRealException() is Exception e)
                     {
-                        tcs.TrySetException(a.Exception.InnerExceptions);
-                        Interlocked.Decrement(ref remaining);
-                    }
-                    else if (a.IsCanceled)
-                    {
-                        tcs.TrySetCanceled();
-                        Interlocked.Decrement(ref remaining);
+                        tcs.TrySetException(e);
                     }
                     else if (Interlocked.Decrement(ref remaining) == 0)
                     {
@@ -117,6 +109,21 @@ namespace System.Threading.Tasks
                 }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
             }
             return tcs.Task;
+        }
+
+        // Gets the exception (if any) from the Task, for both faulted and cancelled tasks
+        private static Exception? GetRealException(this Task task)
+        {
+            try
+            {
+                task.GetAwaiter().GetResult();
+            }
+            catch (Exception e)
+            {
+                return e;
+            }
+
+            return null;
         }
     }
 }

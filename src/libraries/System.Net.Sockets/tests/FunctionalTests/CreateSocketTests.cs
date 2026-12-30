@@ -40,7 +40,7 @@ namespace System.Net.Sockets.Tests
             new object[] { SocketType.Unknown, ProtocolType.Udp },
         };
 
-        private static bool SupportsRawSockets => AdminHelpers.IsProcessElevated();
+        private static bool SupportsRawSockets => Environment.IsPrivilegedProcess && !OperatingSystem.IsWasi();
         private static bool NotSupportsRawSockets => !SupportsRawSockets;
 
         [OuterLoop]
@@ -102,7 +102,7 @@ namespace System.Net.Sockets.Tests
         [InlineData(AddressFamily.InterNetworkV6, ProtocolType.Tcp)]
         [InlineData(AddressFamily.InterNetworkV6, ProtocolType.Udp)]
         [InlineData(AddressFamily.InterNetworkV6, ProtocolType.IcmpV6)]
-        [ConditionalTheory(nameof(SupportsRawSockets))]
+        [ConditionalTheory(typeof(CreateSocket), nameof(SupportsRawSockets))]
         public void Ctor_Raw_Supported_Success(AddressFamily addressFamily, ProtocolType protocolType)
         {
             using (new Socket(addressFamily, SocketType.Raw, protocolType))
@@ -117,7 +117,8 @@ namespace System.Net.Sockets.Tests
         [InlineData(AddressFamily.InterNetworkV6, ProtocolType.Tcp)]
         [InlineData(AddressFamily.InterNetworkV6, ProtocolType.Udp)]
         [InlineData(AddressFamily.InterNetworkV6, ProtocolType.IcmpV6)]
-        [ConditionalTheory(nameof(NotSupportsRawSockets))]
+        [ConditionalTheory(typeof(CreateSocket), nameof(NotSupportsRawSockets))]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/107981", TestPlatforms.Wasi)]
         public void Ctor_Raw_NotSupported_ExpectedError(AddressFamily addressFamily, ProtocolType protocolType)
         {
             SocketException e = Assert.Throws<SocketException>(() => new Socket(addressFamily, SocketType.Raw, protocolType));
@@ -131,14 +132,14 @@ namespace System.Net.Sockets.Tests
         [InlineData(false, 1)]
         [InlineData(true, 2)] // Begin/EndAccept
         [InlineData(false, 2)]
-        public void CtorAndAccept_SocketNotKeptAliveViaInheritance(bool validateClientOuter, int acceptApiOuter)
+        public async Task CtorAndAccept_SocketNotKeptAliveViaInheritance(bool validateClientOuter, int acceptApiOuter)
         {
             // 300 ms should be long enough to connect if the socket is actually present & listening.
             const int ConnectionTimeoutMs = 300;
 
             // Run the test in another process so as to not have trouble with other tests
             // launching child processes that might impact inheritance.
-            RemoteExecutor.Invoke((validateClientString, acceptApiString) =>
+            await RemoteExecutor.Invoke((validateClientString, acceptApiString) =>
             {
                 bool validateClient = bool.Parse(validateClientString);
                 int acceptApi = int.Parse(acceptApiString);
@@ -211,7 +212,7 @@ namespace System.Net.Sockets.Tests
                         }
                     }
                 }
-            }, validateClientOuter.ToString(), acceptApiOuter.ToString()).Dispose();
+            }, validateClientOuter.ToString(), acceptApiOuter.ToString()).DisposeAsync();
         }
 
         [Theory]
@@ -259,7 +260,11 @@ namespace System.Net.Sockets.Tests
         public void Ctor_Socket_FromPipeHandle_Ctor_Dispose_Success(bool ownsHandle)
         {
             (int fd1, int fd2) = pipe2();
-            close(fd2);
+            // SAFETY: To be audited
+            unsafe
+            {
+                close(fd2);
+            }
 
             using var _ = new Socket(new SafeSocketHandle(new IntPtr(fd1), ownsHandle));
         }
@@ -277,6 +282,17 @@ namespace System.Net.Sockets.Tests
         [ActiveIssue("https://github.com/dotnet/runtime/issues/52124", TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst)]
         public void Ctor_SafeHandle_BasicPropertiesPropagate_Success(AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType)
         {
+            if(OperatingSystem.IsWasi() && addressFamily == AddressFamily.Unix)
+            {
+                // WASI doesn't support Unix domain sockets.
+                return;
+            }
+            if(OperatingSystem.IsWasi() && socketType == SocketType.Raw)
+            {
+                // WASI doesn't support Raw sockets.
+                return;
+            }
+
             bool isRawPacket = (addressFamily == AddressFamily.Packet) &&
                                (socketType == SocketType.Raw);
             if (isRawPacket)
@@ -357,8 +373,8 @@ namespace System.Net.Sockets.Tests
             }
             Assert.Equal(expectedProtocolType, copy.ProtocolType);
 
-            Assert.True(orig.Blocking);
-            Assert.True(copy.Blocking);
+            if (!OperatingSystem.IsWasi()) Assert.True(orig.Blocking);
+            if (!OperatingSystem.IsWasi()) Assert.True(copy.Blocking);
 
             if (orig.AddressFamily == copy.AddressFamily)
             {
@@ -372,13 +388,16 @@ namespace System.Net.Sockets.Tests
             AssertEqualOrSameException(() => orig.LingerState.LingerTime, () => copy.LingerState.LingerTime);
             AssertEqualOrSameException(() => orig.NoDelay, () => copy.NoDelay);
 
-            Assert.Equal(orig.Available, copy.Available);
-            Assert.Equal(orig.ExclusiveAddressUse, copy.ExclusiveAddressUse);
+            if (!OperatingSystem.IsWasi()) Assert.Equal(orig.Available, copy.Available);
+            if (!OperatingSystem.IsWasi() || protocolType != ProtocolType.Udp)
+            {
+                Assert.Equal(orig.ExclusiveAddressUse, copy.ExclusiveAddressUse);
+            }
             Assert.Equal(orig.Handle, copy.Handle);
             Assert.Equal(orig.ReceiveBufferSize, copy.ReceiveBufferSize);
-            Assert.Equal(orig.ReceiveTimeout, copy.ReceiveTimeout);
+            if (!OperatingSystem.IsWasi()) Assert.Equal(orig.ReceiveTimeout, copy.ReceiveTimeout);
             Assert.Equal(orig.SendBufferSize, copy.SendBufferSize);
-            Assert.Equal(orig.SendTimeout, copy.SendTimeout);
+            if (!OperatingSystem.IsWasi()) Assert.Equal(orig.SendTimeout, copy.SendTimeout);
 #pragma warning disable 0618
             Assert.Equal(orig.UseOnlyOverlappedIO, copy.UseOnlyOverlappedIO);
 #pragma warning restore 0618
@@ -409,27 +428,29 @@ namespace System.Net.Sockets.Tests
             Assert.Equal(orig.RemoteEndPoint, client.RemoteEndPoint);
 
             // Validating accessing other properties
-            Assert.Equal(orig.Available, client.Available);
-            Assert.True(orig.Blocking);
-            Assert.True(client.Blocking);
+            if (!OperatingSystem.IsWasi()) // https://github.com/WebAssembly/wasi-libc/issues/538
+                Assert.Equal(orig.Available, client.Available);
+            if (!OperatingSystem.IsWasi()) Assert.True(orig.Blocking);
+            if (!OperatingSystem.IsWasi()) Assert.True(client.Blocking);
             AssertEqualOrSameException(() => orig.DontFragment, () => client.DontFragment);
             AssertEqualOrSameException(() => orig.EnableBroadcast, () => client.EnableBroadcast);
             Assert.Equal(orig.ExclusiveAddressUse, client.ExclusiveAddressUse);
             Assert.Equal(orig.Handle, client.Handle);
             Assert.Equal(orig.IsBound, client.IsBound);
-            Assert.Equal(orig.LingerState.Enabled, client.LingerState.Enabled);
-            Assert.Equal(orig.LingerState.LingerTime, client.LingerState.LingerTime);
-            AssertEqualOrSameException(() => orig.MulticastLoopback, () => client.MulticastLoopback);
+            if (!OperatingSystem.IsWasi()) Assert.Equal(orig.LingerState.Enabled, client.LingerState.Enabled);
+            if (!OperatingSystem.IsWasi()) Assert.Equal(orig.LingerState.LingerTime, client.LingerState.LingerTime);
+            if (!OperatingSystem.IsWasi()) AssertEqualOrSameException(() => orig.MulticastLoopback, () => client.MulticastLoopback);
             Assert.Equal(orig.NoDelay, client.NoDelay);
             Assert.Equal(orig.ReceiveBufferSize, client.ReceiveBufferSize);
-            Assert.Equal(orig.ReceiveTimeout, client.ReceiveTimeout);
+            if (!OperatingSystem.IsWasi()) Assert.Equal(orig.ReceiveTimeout, client.ReceiveTimeout);
             Assert.Equal(orig.SendBufferSize, client.SendBufferSize);
-            Assert.Equal(orig.SendTimeout, client.SendTimeout);
+            if (!OperatingSystem.IsWasi()) Assert.Equal(orig.SendTimeout, client.SendTimeout);
             Assert.Equal(orig.Ttl, client.Ttl);
 
             // Validate setting various properties on the new instance and seeing them roundtrip back to the original.
-            client.ReceiveTimeout = 42;
-            Assert.Equal(client.ReceiveTimeout, orig.ReceiveTimeout);
+            if (!OperatingSystem.IsWasi()) // https://github.com/WebAssembly/wasi-libc/issues/539
+                client.ReceiveTimeout = 42;
+            if (!OperatingSystem.IsWasi()) Assert.Equal(client.ReceiveTimeout, orig.ReceiveTimeout);
 
             // Validate sending and receiving
             Assert.Equal(1, await client.SendAsync(new byte[1] { 42 }, SocketFlags.None));
@@ -443,7 +464,7 @@ namespace System.Net.Sockets.Tests
             Assert.Equal(42, buffer[0]);
         }
 
-        [Theory]
+        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         [InlineData(false)]
         [InlineData(true)]
         [ActiveIssue("https://github.com/dotnet/runtime/issues/52124", TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst)]
@@ -480,11 +501,11 @@ namespace System.Net.Sockets.Tests
                         }
                     }
                 }
-            }).WaitAsync(TestSettings.PassingTestTimeout); 
+            }).WaitAsync(TestSettings.PassingTestTimeout);
         }
 
         [DllImport("libc")]
-        private static extern int socket(int domain, int type, int protocol);
+        private static extern unsafe int socket(int domain, int type, int protocol);
 
         private const int PF_NETLINK = 16;
 
@@ -517,18 +538,22 @@ namespace System.Net.Sockets.Tests
             public class NlSocketAddress : SocketAddress
             {
                 // We need to create base from something known.
-                public unsafe NlSocketAddress(int pid) : base(AddressFamily.Packet)
+                public NlSocketAddress(int pid) : base(AddressFamily.Packet)
                 {
                     sockaddr_nl addr = default;
 
                     addr.sin_family = PF_NETLINK;
                     addr.pid = pid;
 
-                    var bytes = new ReadOnlySpan<byte>(&addr, sizeof(sockaddr_nl));
-
-                    for (int i = 0; i < bytes.Length; i++)
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        this[i] = bytes[i];
+                        var bytes = new ReadOnlySpan<byte>(&addr, sizeof(sockaddr_nl));
+
+                        for (int i = 0; i < bytes.Length; i++)
+                        {
+                            this[i] = bytes[i];
+                        }
                     }
                 }
             }
@@ -541,7 +566,7 @@ namespace System.Net.Sockets.Tests
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        internal struct nlmsghdr
+        internal struct @nlmsghdr
         {
             internal int nlmsg_len;       /* Length of message including header */
             internal ushort nlmsg_type;   /* Type of message content */
@@ -551,13 +576,13 @@ namespace System.Net.Sockets.Tests
         };
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct nlmsgerr {
+        private struct @nlmsgerr {
             internal int     error;
             internal nlmsghdr msg;
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        internal unsafe struct rtmsg
+        internal struct @rtmsg
         {
             internal byte rtm_family;
             internal byte rtm_dst_len;
@@ -573,7 +598,7 @@ namespace System.Net.Sockets.Tests
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private unsafe struct nl_request
+        private struct nl_request
         {
             internal nlmsghdr nlh;
             internal rtmsg rtm;
@@ -581,7 +606,7 @@ namespace System.Net.Sockets.Tests
 
         [Fact]
         [PlatformSpecific(TestPlatforms.Linux)]
-        public unsafe void Ctor_SafeHandle_UnknownSocket_Success()
+        public void Ctor_SafeHandle_UnknownSocket_Success()
         {
             const int PF_INET = 2;
             const int NETLINK_ROUTE = 0;
@@ -593,7 +618,12 @@ namespace System.Net.Sockets.Tests
             const int NLMSG_ERROR = 2;
             const int SEQ = 42;
 
-            int fd = socket(PF_NETLINK, SOCK_DGRAM, NETLINK_ROUTE);
+            int fd;
+            // SAFETY: To be audited
+            unsafe
+            {
+                fd = socket(PF_NETLINK, SOCK_DGRAM, NETLINK_ROUTE);
+            }
             Assert.InRange(fd, 0, int.MaxValue);
             using (Socket netlink = new Socket(new SafeSocketHandle((IntPtr)fd, ownsHandle: true)))
             {
@@ -609,7 +639,11 @@ namespace System.Net.Sockets.Tests
                 req.nlh.nlmsg_seq = SEQ;
                 req.rtm.rtm_family = PF_INET;
 
-                netlink.Send(new ReadOnlySpan<byte>(Unsafe.AsPointer(ref req), sizeof(nl_request)));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    netlink.Send(new ReadOnlySpan<byte>(Unsafe.AsPointer(ref req), sizeof(nl_request)));
+                }
 
                 Assert.True(netlink.Poll(TestSettings.PassingTestTimeout, SelectMode.SelectRead));
 
@@ -618,12 +652,22 @@ namespace System.Net.Sockets.Tests
                 // We should get at least header.
                 Assert.True(readBytes > sizeof(nlmsghdr));
 
-                MemoryMarshal.TryRead<nlmsghdr>(response.AsSpan(), out nlmsghdr nlh);
+                nlmsghdr nlh;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    MemoryMarshal.TryRead<nlmsghdr>(response.AsSpan(), out nlh);
+                }
                 Assert.Equal(SEQ, nlh.nlmsg_seq);
 
                 if (nlh.nlmsg_type == NLMSG_ERROR)
                 {
-                    MemoryMarshal.TryRead<nlmsgerr>(response.AsSpan(sizeof(nlmsghdr)), out nlmsgerr err);
+                    nlmsgerr err;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        MemoryMarshal.TryRead<nlmsgerr>(response.AsSpan(sizeof(nlmsghdr)), out err);
+                    }
                     _output.WriteLine("Netlink request failed with {0}", err.error);
                 }
 
@@ -636,23 +680,27 @@ namespace System.Net.Sockets.Tests
         private static unsafe extern int socketpair(int domain, int type, int protocol, int* ptr);
 
         [DllImport("libc")]
-        private static extern int close(int fd);
+        private static extern unsafe int close(int fd);
 
         [DllImport("libc", SetLastError = true)]
         private static unsafe extern int pipe2(int* pipefd, int flags);
 
-        private static unsafe (int, int) pipe2(int flags = 0)
+        private static (int, int) pipe2(int flags = 0)
         {
             Span<int> pipefd = stackalloc int[2];
             fixed (int* ptr = pipefd)
             {
-                if (pipe2(ptr, flags) == 0)
+                // SAFETY: To be audited
+                unsafe
                 {
-                    return (pipefd[0], pipefd[1]);
-                }
-                else
-                {
-                    throw new Win32Exception();
+                    if (pipe2(ptr, flags) == 0)
+                    {
+                        return (pipefd[0], pipefd[1]);
+                    }
+                    else
+                    {
+                        throw new Win32Exception();
+                    }
                 }
             }
         }
@@ -660,7 +708,8 @@ namespace System.Net.Sockets.Tests
         [Fact]
         [PlatformSpecific(TestPlatforms.AnyUnix)]
         [ActiveIssue("https://github.com/dotnet/runtime/issues/52124", TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst)]
-        public unsafe void Ctor_SafeHandle_SocketPair_Success()
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/107981", TestPlatforms.Wasi)]
+        public void Ctor_SafeHandle_SocketPair_Success()
         {
             // This is platform dependent but it seems like this is same on all supported platforms.
             const int AF_UNIX = 1;
@@ -669,7 +718,12 @@ namespace System.Net.Sockets.Tests
 
             fixed (int* bufferPtr = ptr)
             {
-                int result = socketpair(AF_UNIX, SOCK_STREAM, 0, bufferPtr);
+                int result;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    result = socketpair(AF_UNIX, SOCK_STREAM, 0, bufferPtr);
+                }
                 Assert.Equal(0, result);
             }
 
@@ -684,8 +738,26 @@ namespace System.Net.Sockets.Tests
                 Assert.Equal(ProtocolType.Unspecified, s.ProtocolType);
             }
 
-            close(ptr[0]);
-            close(ptr[1]);
+            // SAFETY: To be audited
+            unsafe
+            {
+                close(ptr[0]);
+                close(ptr[1]);
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        [PlatformSpecific(TestPlatforms.AnyUnix)] // Windows has no API to query the blocking state of a socket and assumes true.
+        [SkipOnPlatform(TestPlatforms.Wasi, "Wasi doesn't support Socket.Blocking")]
+        public void Ctor_SafeHandle_BlockingMatchesHandle(bool blocking)
+        {
+            using var orig = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            orig.Blocking = blocking;
+
+            using var copy = new Socket(orig.SafeHandle);
+            Assert.Equal(blocking, copy.Blocking);
         }
 
         private static void AssertEqualOrSameException<T>(Func<T> expected, Func<T> actual)

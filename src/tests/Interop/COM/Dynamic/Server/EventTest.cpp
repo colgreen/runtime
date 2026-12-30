@@ -18,7 +18,7 @@ namespace
         HRESULT STDMETHODCALLTYPE FireEventImpl(DISPID dispId, VARIANTARG *arg)
         {
             HRESULT hr;
-            for (UINT i = 0; i < _sinks.size(); ++i)
+            for (uint32_t i = 0; i < _sinks.size(); ++i)
             {
                 IDispatch *handler = _sinks[i];
                 if (handler == nullptr)
@@ -65,7 +65,7 @@ namespace
             if (pUnkSink == nullptr || pdwCookie == nullptr)
                 return E_POINTER;
 
-            for (UINT i = 0; i < _sinks.size(); ++i)
+            for (uint32_t i = 0; i < _sinks.size(); ++i)
             {
                 if (_sinks[i] != nullptr)
                     continue;
@@ -147,6 +147,72 @@ HRESULT STDMETHODCALLTYPE EventTest::FireEventMessage(
     HRESULT hr = cp->FireEventImpl(DISPID_IEVENTTESTSINKEX_ONEVENTMESSAGE, &arg);
 
     return ::VariantClear(&arg);
+}
+
+HRESULT STDMETHODCALLTYPE EventTest::FireEventMessageByRef(
+    /* [in] */ BSTR message,
+    /* [out,retval] */ BSTR *result)
+{
+    if (result == nullptr)
+        return E_POINTER;
+
+    BSTR original = ::SysAllocString(message);
+    BSTR value = original;
+
+    VARIANTARG arg;
+    ::VariantInit(&arg);
+    arg.vt = VT_BSTR | VT_BYREF;
+    arg.pbstrVal = &value;
+
+    ConnectionPoint *cp = static_cast<ConnectionPoint *>(_sinkExConnection);
+    HRESULT hr = cp->FireEventImpl(DISPID_IEVENTTESTSINKEX_ONEVENTMESSAGEBYREF, &arg);
+
+    // A sink that replaces the value doesn't release the original.
+    if (value != original)
+        ::SysFreeString(original);
+
+    if (FAILED(hr))
+    {
+        ::SysFreeString(value);
+        return hr;
+    }
+
+    *result = value;
+    return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE EventTest::FireEventArrayByRef(
+    /* [out,retval] */ SAFEARRAY **result)
+{
+    if (result == nullptr)
+        return E_POINTER;
+
+    SAFEARRAY *original = ::SafeArrayCreateVector(VT_I4, 0, 0);
+    if (original == nullptr)
+        return E_OUTOFMEMORY;
+
+    SAFEARRAY *value = original;
+
+    VARIANTARG arg;
+    ::VariantInit(&arg);
+    arg.vt = VT_ARRAY | VT_I4 | VT_BYREF;
+    arg.pparray = &value;
+
+    ConnectionPoint *cp = static_cast<ConnectionPoint *>(_sinkExConnection);
+    HRESULT hr = cp->FireEventImpl(DISPID_IEVENTTESTSINKEX_ONEVENTARRAYBYREF, &arg);
+
+    // A sink that replaces the value doesn't release the original.
+    if (value != original)
+        ::SafeArrayDestroy(original);
+
+    if (FAILED(hr))
+    {
+        ::SafeArrayDestroy(value);
+        return hr;
+    }
+
+    *result = value;
+    return S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE EventTest::FindConnectionPoint(

@@ -10,6 +10,7 @@ using Xunit;
 namespace System.Security.Cryptography.Encryption.RC2.Tests
 {
     [SkipOnPlatform(TestPlatforms.Browser, "Not supported on Browser")]
+    [ConditionalClass(typeof(RC2Factory), nameof(RC2Factory.IsSupported))]
     public class RC2CipherOneShotTests : SymmetricOneShotBase
     {
         protected override byte[] Key => new byte[]
@@ -29,6 +30,11 @@ namespace System.Security.Cryptography.Encryption.RC2.Tests
         [MemberData(nameof(TestCases))]
         public void OneShotRoundtrip(byte[] plaintext, byte[] ciphertext, PaddingMode padding, CipherMode mode) =>
             OneShotRoundtripTest(plaintext, ciphertext, padding, mode);
+
+        [Theory]
+        [MemberData(nameof(TestCases))]
+        public void OneShotRoundtrip_ViaSetKey(byte[] plaintext, byte[] ciphertext, PaddingMode padding, CipherMode mode, int feedbackSize = 0) =>
+            OneShotRoundtripTest(plaintext, ciphertext, padding, mode, feedbackSize, viaSetKey: true);
 
         [Theory]
         [MemberData(nameof(TestCases))]

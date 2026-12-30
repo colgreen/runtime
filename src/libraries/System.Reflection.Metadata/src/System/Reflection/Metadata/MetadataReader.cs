@@ -6,6 +6,7 @@ using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Reflection.Internal;
 using System.Reflection.Metadata.Ecma335;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace System.Reflection.Metadata
@@ -85,17 +86,18 @@ namespace System.Reflection.Metadata
                 Throw.ArgumentNull(nameof(metadata));
             }
 
-            if (utf8Decoder == null)
-            {
-                utf8Decoder = MetadataStringDecoder.DefaultUTF8;
-            }
+            utf8Decoder ??= MetadataStringDecoder.DefaultUTF8;
 
             if (!(utf8Decoder.Encoding is UTF8Encoding))
             {
                 Throw.InvalidArgument(SR.MetadataStringDecoderEncodingMustBeUtf8, nameof(utf8Decoder));
             }
 
-            Block = new MemoryBlock(metadata, length);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Block = new MemoryBlock(metadata, length);
+            }
 
             _memoryOwnerObj = memoryOwner;
             _options = options;
@@ -112,7 +114,12 @@ namespace System.Reflection.Metadata
             int[]? externalTableRowCountsOpt;
             if (pdbStream.Length > 0)
             {
-                int pdbStreamOffset = (int)(pdbStream.Pointer - metadata);
+                int pdbStreamOffset;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    pdbStreamOffset = (int)(pdbStream.Pointer - metadata);
+                }
                 ReadStandalonePortablePdbStream(pdbStream, pdbStreamOffset, out _debugMetadataHeader, out externalTableRowCountsOpt);
             }
             else
@@ -205,8 +212,7 @@ namespace System.Reflection.Metadata
                 throw new BadImageFormatException(SR.NotEnoughSpaceForVersionString);
             }
 
-            int numberOfBytesRead;
-            versionString = memReader.GetMemoryBlockAt(0, versionStringSize).PeekUtf8NullTerminated(0, null, UTF8Decoder, out numberOfBytesRead, '\0');
+            versionString = memReader.GetMemoryBlockAt(0, versionStringSize).PeekUtf8NullTerminated(0, null, UTF8Decoder, out _, '\0');
             memReader.Offset += versionStringSize;
         }
 
@@ -235,11 +241,11 @@ namespace System.Reflection.Metadata
         /// <summary>
         /// Reads stream headers described in ECMA-335 24.2.2 Stream header
         /// </summary>
-        private StreamHeader[] ReadStreamHeaders(ref BlobReader memReader)
+        private static StreamHeader[] ReadStreamHeaders(ref BlobReader memReader)
         {
             // storage header:
             memReader.ReadUInt16();
-            int streamCount = memReader.ReadInt16();
+            int streamCount = memReader.ReadUInt16();
 
             var streamHeaders = new StreamHeader[streamCount];
             for (int i = 0; i < streamHeaders.Length; i++)
@@ -555,7 +561,7 @@ namespace System.Reflection.Metadata
             externalTableRowCounts = ReadMetadataTableRowCounts(ref reader, externalTableMask);
 
             debugMetadataHeader = new DebugMetadataHeader(
-                ImmutableByteArrayInterop.DangerousCreateFromUnderlyingArray(ref pdbId),
+                ImmutableCollectionsMarshal.AsImmutableArray(pdbId),
                 MethodDefinitionHandle.FromRowId(entryPointRowId),
                 idStartOffset: pdbStreamOffset);
         }
@@ -988,7 +994,17 @@ namespace System.Reflection.Metadata
         /// <summary>
         /// Pointer to the underlying data.
         /// </summary>
-        public unsafe byte* MetadataPointer => Block.Pointer;
+        public unsafe byte* MetadataPointer
+        {
+            get
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return Block.Pointer;
+                }
+            }
+        }
 
         /// <summary>
         /// Length of the underlying data.
@@ -1021,7 +1037,7 @@ namespace System.Reflection.Metadata
         public MetadataStringComparer StringComparer => new MetadataStringComparer(this);
 
         /// <summary>
-        /// The decoder used by the reader to produce <see cref="string"/> instances from UTF8 encoded byte sequences.
+        /// The decoder used by the reader to produce <see cref="string"/> instances from UTF-8 encoded byte sequences.
         /// </summary>
         public MetadataStringDecoder UTF8Decoder { get; }
 
@@ -1083,9 +1099,8 @@ namespace System.Reflection.Metadata
 
         public ImmutableArray<byte> GetBlobContent(BlobHandle handle)
         {
-            // TODO: We can skip a copy for virtual blobs.
-            byte[]? bytes = GetBlobBytes(handle);
-            return ImmutableByteArrayInterop.DangerousCreateFromUnderlyingArray(ref bytes);
+            byte[]? bytes = BlobHeap.GetBytes(handle, unique: false);
+            return ImmutableCollectionsMarshal.AsImmutableArray(bytes);
         }
 
         public BlobReader GetBlobReader(BlobHandle handle)
@@ -1351,6 +1366,26 @@ namespace System.Reflection.Metadata
             }
 
             return TypeDefTable.FindTypeContainingField(fieldRowId, FieldTable.NumberOfRows);
+        }
+
+        internal TypeDefinitionHandle GetDeclaringType(EventDefinitionHandle eventDef)
+        {
+            if (UseEventPtrTable)
+            {
+                eventDef = EventPtrTable.GetEventFor(eventDef.RowId);
+            }
+
+            return EventMapTable.FindTypeContainingEvent(eventDef.RowId, EventTable.NumberOfRows);
+        }
+
+        internal TypeDefinitionHandle GetDeclaringType(PropertyDefinitionHandle propertyDef)
+        {
+            if (UsePropertyPtrTable)
+            {
+                propertyDef = PropertyPtrTable.GetPropertyFor(propertyDef.RowId);
+            }
+
+            return PropertyMapTable.FindTypeContainingProperty(propertyDef.RowId, PropertyTable.NumberOfRows);
         }
 
         public string GetString(DocumentNameBlobHandle handle)

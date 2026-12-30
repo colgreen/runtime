@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 
 namespace R2RTest
 {
@@ -24,11 +23,6 @@ namespace R2RTest
             "mscordbi",
         };
 
-        private static string[] s_runtimeWindowsOnlyLibraries =
-        {
-            "mscorrc",
-        };
-
         private List<string> _compilationInputFiles;
 
         private List<string> _mainExecutables;
@@ -41,7 +35,7 @@ namespace R2RTest
 
         private string _outputFolder;
 
-        private readonly List<ProcessInfo[]> _executions;
+        private readonly List<ProcessInfo[][]> _executions;
 
         public string IssueID;
 
@@ -61,7 +55,7 @@ namespace R2RTest
             _outputFolder = outputFolder;
 
             _compilations = new List<ProcessInfo[]>();
-            _executions = new List<ProcessInfo[]>();
+            _executions = new List<ProcessInfo[][]>();
 
             if (options.Composite)
             {
@@ -93,7 +87,7 @@ namespace R2RTest
             {
                 foreach (string script in _executionScripts ?? Enumerable.Empty<string>())
                 {
-                    ProcessInfo[] scriptExecutions = new ProcessInfo[(int)CompilerIndex.Count];
+                    ProcessInfo[][] scriptExecutions = new ProcessInfo[(int)CompilerIndex.Count][];
                     _executions.Add(scriptExecutions);
 
                     foreach (CompilerRunner runner in compilerRunners)
@@ -107,7 +101,14 @@ namespace R2RTest
                         folders.Add(Path.GetDirectoryName(script));
                         folders.UnionWith(runner.ReferenceFolders);
 
-                        scriptExecutions[(int)runner.Index] = new ProcessInfo(new ScriptExecutionProcessConstructor(runner, _outputFolder, script, modules, folders));
+                        ProcessConstructor constructor = new ScriptExecutionProcessConstructor(runner, _outputFolder, script, modules, folders);
+                        ProcessInfo[] iterations = new ProcessInfo[options.Iterations];
+                        for (int iterationIndex = 0; iterationIndex < options.Iterations; iterationIndex++)
+                        {
+                            iterations[iterationIndex] = new ProcessInfo(constructor);
+                        }
+
+                        scriptExecutions[(int)runner.Index] = iterations;
                     }
                 }
             }
@@ -120,7 +121,7 @@ namespace R2RTest
             List<string> mainExecutables = new List<string>();
             List<string> executionScripts = new List<string>();
 
-            string scriptExtension = (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? ".cmd" : ".sh");
+            string scriptExtension = (OperatingSystem.IsWindows() ? ".cmd" : ".sh");
 
             // Copy unmanaged files (runtime, native dependencies, resources, etc)
             foreach (string file in Directory.EnumerateFiles(inputDirectory, options.InputFileSearchString ?? "*"))
@@ -160,19 +161,12 @@ namespace R2RTest
                 {
                     passThroughFiles.Add(Path.Combine(options.CoreRootDirectory.FullName, exe.AppendOSExeSuffix()));
                 }
-                string libraryPrefix = (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "" : "lib");
+                string libraryPrefix = (OperatingSystem.IsWindows() ? "" : "lib");
                 foreach (string lib in s_runtimeLibraries)
                 {
                     passThroughFiles.Add(Path.Combine(options.CoreRootDirectory.FullName, (libraryPrefix + lib).AppendOSDllSuffix()));
                 }
-                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-                {
-                    foreach (string lib in s_runtimeWindowsOnlyLibraries)
-                    {
-                        passThroughFiles.Add(Path.Combine(options.CoreRootDirectory.FullName, lib.AppendOSDllSuffix()));
-                    }
-                }
-                else
+                if (!OperatingSystem.IsWindows())
                 {
                     // Several native lib*.so / dylib are needed by the runtime
                     foreach (string nativeLib in Directory.EnumerateFiles(options.CoreRootDirectory.FullName, "lib*".AppendOSDllSuffix()))
@@ -200,18 +194,21 @@ namespace R2RTest
 
         public void AddModuleToJittedMethodsMapping(Dictionary<string, HashSet<string>> moduleToJittedMethods, int executionIndex, CompilerIndex compilerIndex)
         {
-            ProcessInfo executionProcess = _executions[executionIndex][(int)compilerIndex];
-            if (executionProcess != null && executionProcess.JittedMethods != null)
+            ProcessInfo[] executionProcesses = _executions[executionIndex][(int)compilerIndex];
+            if (executionProcesses != null)
             {
-                foreach (KeyValuePair<string, HashSet<string>> moduleMethodKvp in executionProcess.JittedMethods)
+                foreach (ProcessInfo executionProcess in executionProcesses.Where(ep => ep.JittedMethods != null))
                 {
-                    HashSet<string> jittedMethodsPerModule;
-                    if (!moduleToJittedMethods.TryGetValue(moduleMethodKvp.Key, out jittedMethodsPerModule))
+                    foreach (KeyValuePair<string, HashSet<string>> moduleMethodKvp in executionProcess.JittedMethods)
                     {
-                        jittedMethodsPerModule = new HashSet<string>();
-                        moduleToJittedMethods.Add(moduleMethodKvp.Key, jittedMethodsPerModule);
+                        HashSet<string> jittedMethodsPerModule;
+                        if (!moduleToJittedMethods.TryGetValue(moduleMethodKvp.Key, out jittedMethodsPerModule))
+                        {
+                            jittedMethodsPerModule = new HashSet<string>();
+                            moduleToJittedMethods.Add(moduleMethodKvp.Key, jittedMethodsPerModule);
+                        }
+                        jittedMethodsPerModule.UnionWith(moduleMethodKvp.Value);
                     }
-                    jittedMethodsPerModule.UnionWith(moduleMethodKvp.Value);
                 }
             }
         }
@@ -281,6 +278,6 @@ namespace R2RTest
 
         public IList<ProcessInfo[]> Compilations => _compilations;
 
-        public IList<ProcessInfo[]> Executions => _executions;
+        public IList<ProcessInfo[][]> Executions => _executions;
     }
 }

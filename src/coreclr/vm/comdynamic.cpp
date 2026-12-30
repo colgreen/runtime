@@ -37,12 +37,13 @@ struct ExceptionInstance {
 // Defining a type into metadata of this dynamic module
 //
 //*************************************************************
-INT32 QCALLTYPE COMDynamicWrite::DefineGenericParam(QCall::ModuleHandle pModule,
+extern "C" INT32 QCALLTYPE TypeBuilder_DefineGenericParam(QCall::ModuleHandle pModule,
                                                     LPCWSTR wszFullName,
                                                     INT32 tkParent,
                                                     INT32 attributes,
                                                     INT32 position,
-                                                    INT32 * pConstraintTokens)
+                                                    INT32 * pConstraintTokens,
+                                                    QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -61,18 +62,37 @@ INT32 QCALLTYPE COMDynamicWrite::DefineGenericParam(QCall::ModuleHandle pModule,
     return (INT32)classE;
 }
 
-INT32 QCALLTYPE COMDynamicWrite::DefineType(QCall::ModuleHandle pModule,
+extern "C" INT32 QCALLTYPE TypeBuilder_DefineType(QCall::ModuleHandle pModule,
                                             LPCWSTR wszFullName,
                                             INT32 tkParent,
                                             INT32 attributes,
                                             INT32 tkEnclosingType,
-                                            INT32 * pInterfaceTokens)
+                                            INT32 * pInterfaceTokens,
+                                            QCallExceptionStatus* qcallError)
+{
+    QCALL_CONTRACT;
+
+    int classE = mdTokenNil;
+
+    BEGIN_QCALL;
+
+    classE = COMDynamicWrite::DefineType(pModule, wszFullName, tkParent, attributes, tkEnclosingType, pInterfaceTokens);
+
+    END_QCALL;
+
+    return (INT32)classE;
+}
+
+INT32 COMDynamicWrite::DefineType(Module* pModule,
+                                  LPCWSTR wszFullName,
+                                  INT32 tkParent,
+                                  INT32 attributes,
+                                  INT32 tkEnclosingType,
+                                  INT32 * pInterfaceTokens)
 {
     QCALL_CONTRACT;
 
     mdTypeDef           classE = mdTokenNil;
-
-    BEGIN_QCALL;
 
     RefClassWriter * pRCW = pModule->GetReflectionModule()->GetClassWriter();
     _ASSERTE(pRCW);
@@ -115,13 +135,11 @@ INT32 QCALLTYPE COMDynamicWrite::DefineType(QCall::ModuleHandle pModule,
                                                     &amTracker);
     amTracker.SuppressRelease();
 
-    END_QCALL;
-
     return (INT32)classE;
 }
 
 // This function will reset the parent class in metadata
-void QCALLTYPE COMDynamicWrite::SetParentType(QCall::ModuleHandle pModule, INT32 tdType, INT32 tkParent)
+extern "C" void QCALLTYPE TypeBuilder_SetParentType(QCall::ModuleHandle pModule, INT32 tdType, INT32 tkParent, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -130,13 +148,13 @@ void QCALLTYPE COMDynamicWrite::SetParentType(QCall::ModuleHandle pModule, INT32
     RefClassWriter * pRCW = pModule->GetReflectionModule()->GetClassWriter();
     _ASSERTE(pRCW);
 
-    IfFailThrow( pRCW->GetEmitHelper()->SetTypeParent(tdType, tkParent) );
+    IfFailThrow( pRCW->GetEmitter()->SetTypeParent(tdType, tkParent) );
 
     END_QCALL;
 }
 
 // This function will add another interface impl
-void QCALLTYPE COMDynamicWrite::AddInterfaceImpl(QCall::ModuleHandle pModule, INT32 tdType, INT32 tkInterface)
+extern "C" void QCALLTYPE TypeBuilder_AddInterfaceImpl(QCall::ModuleHandle pModule, INT32 tdType, INT32 tkInterface, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -145,13 +163,13 @@ void QCALLTYPE COMDynamicWrite::AddInterfaceImpl(QCall::ModuleHandle pModule, IN
     RefClassWriter * pRCW = pModule->GetReflectionModule()->GetClassWriter();
     _ASSERTE(pRCW);
 
-    IfFailThrow( pRCW->GetEmitHelper()->AddInterfaceImpl(tdType, tkInterface) );
+    IfFailThrow( pRCW->GetEmitter()->AddInterfaceImpl(tdType, tkInterface) );
 
     END_QCALL;
 }
 
 // This function will create a method within the class
-INT32 QCALLTYPE COMDynamicWrite::DefineMethodSpec(QCall::ModuleHandle pModule, INT32 tkParent, LPCBYTE pSignature, INT32 sigLength)
+extern "C" INT32 QCALLTYPE TypeBuilder_DefineMethodSpec(QCall::ModuleHandle pModule, INT32 tkParent, LPCBYTE pSignature, INT32 sigLength, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -164,7 +182,7 @@ INT32 QCALLTYPE COMDynamicWrite::DefineMethodSpec(QCall::ModuleHandle pModule, I
 
     // Define the Method
     IfFailThrow( pRCW->GetEmitter()->DefineMethodSpec(tkParent,         //ParentTypeDef
-                                                      (PCCOR_SIGNATURE)pSignature, //Blob value of a COM+ signature
+                                                      (PCCOR_SIGNATURE)pSignature, //Blob value of a signature
                                                       sigLength,            //Size of the signature blob
                                                       &memberE) );              //[OUT]methodToken
 
@@ -173,7 +191,7 @@ INT32 QCALLTYPE COMDynamicWrite::DefineMethodSpec(QCall::ModuleHandle pModule, I
     return (INT32) memberE;
 }
 
-INT32 QCALLTYPE COMDynamicWrite::DefineMethod(QCall::ModuleHandle pModule, INT32 tkParent, LPCWSTR wszName, LPCBYTE pSignature, INT32 sigLength, INT32 attributes)
+extern "C" INT32 QCALLTYPE TypeBuilder_DefineMethod(QCall::ModuleHandle pModule, INT32 tkParent, LPCWSTR wszName, LPCBYTE pSignature, INT32 sigLength, INT32 attributes, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -188,7 +206,7 @@ INT32 QCALLTYPE COMDynamicWrite::DefineMethod(QCall::ModuleHandle pModule, INT32
     IfFailThrow( pRCW->GetEmitter()->DefineMethod(tkParent,        //ParentTypeDef
                                                   wszName,         //Name of Member
                                                   attributes,               //Member Attributes (public, etc);
-                                                  (PCCOR_SIGNATURE)pSignature,  //Blob value of a COM+ signature
+                                                  (PCCOR_SIGNATURE)pSignature,  //Blob value of a signature
                                                   sigLength,            //Size of the signature blob
                                                   0,                        //Code RVA
                                                   miIL | miManaged,         //Implementation Flags is default to managed IL
@@ -205,7 +223,7 @@ INT32 QCALLTYPE COMDynamicWrite::DefineMethod(QCall::ModuleHandle pModule, INT32
 **Arguments:
 **Exceptions:
 ==============================================================================*/
-mdFieldDef QCALLTYPE COMDynamicWrite::DefineField(QCall::ModuleHandle pModule, INT32 tkParent, LPCWSTR wszName, LPCBYTE pSignature, INT32 sigLength, INT32 attr)
+extern "C" mdFieldDef QCALLTYPE TypeBuilder_DefineField(QCall::ModuleHandle pModule, INT32 tkParent, LPCWSTR wszName, LPCBYTE pSignature, INT32 sigLength, INT32 attr, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -279,7 +297,7 @@ UINT32 ExceptionHandlingSize(unsigned uNumExceptions, COR_ILMETHOD_SECT_EH_CLAUS
 
 
 // SetMethodIL -- This function will create a method within the class
-void QCALLTYPE COMDynamicWrite::SetMethodIL(QCall::ModuleHandle pModule,
+extern "C" void QCALLTYPE TypeBuilder_SetMethodIL(QCall::ModuleHandle pModule,
                                             INT32 tk,
                                             BOOL fIsInitLocal,
                                             LPCBYTE pBody,
@@ -289,8 +307,7 @@ void QCALLTYPE COMDynamicWrite::SetMethodIL(QCall::ModuleHandle pModule,
                                             UINT16 maxStackSize,
                                             ExceptionInstance * pExceptions,
                                             INT32 numExceptions,
-                                            INT32 * pTokenFixups,
-                                            INT32 numTokenFixups)
+                                            QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -327,7 +344,7 @@ void QCALLTYPE COMDynamicWrite::SetMethodIL(QCall::ModuleHandle pModule,
 
     unsigned codeSizeAligned     = fatHeader.GetCodeSize();
     if (moreSections)
-        codeSizeAligned = AlignUp(codeSizeAligned, 4); // to insure EH section aligned
+        codeSizeAligned = AlignUp(codeSizeAligned, 4); // to ensure EH section aligned
     unsigned headerSize          = COR_ILMETHOD::Size(&fatHeader, numExceptions != 0);
 
     //Create the exception handlers.
@@ -363,21 +380,14 @@ void QCALLTYPE COMDynamicWrite::SetMethodIL(QCall::ModuleHandle pModule,
     if (totalSizeSafe.IsOverflow())
         COMPlusThrowOM();
     UINT32 totalSize = totalSizeSafe.Value();
-    ICeeGenInternal* pGen = pRCW->GetCeeGen();
-    BYTE* buf = NULL;
-    ULONG methodRVA;
-    pGen->AllocateMethodBuffer(totalSize, &buf, &methodRVA);
-    if (buf == NULL)
-        COMPlusThrowOM();
+    BYTE* buf = static_cast<BYTE*>(static_cast<void*>(
+        pModule->GetLoaderAllocator()->GetLowFrequencyHeap()->AllocMem(S_SIZE_T(totalSize))));
 
     _ASSERTE(buf != NULL);
-    _ASSERTE((((size_t) buf) & 3) == 0);   // header is dword aligned
+    _ASSERTE((((size_t) buf) & (sizeof(DWORD) - 1)) == 0);   // header is dword aligned
 
-#ifdef _DEBUG
-    BYTE* endbuf = &buf[totalSize];
-#endif
-
-    BYTE * startBuf = buf;
+    INDEBUG(BYTE* endbuf = &buf[totalSize]);
+    BYTE* startBuf = buf;
 
     // Emit the header
     buf += COR_ILMETHOD::Emit(headerSize, &fatHeader, moreSections, buf);
@@ -392,74 +402,45 @@ void QCALLTYPE COMDynamicWrite::SetMethodIL(QCall::ModuleHandle pModule,
     buf += codeSizeAligned;
 
     // Emit the eh
-    CQuickArray<ULONG> ehTypeOffsets;
     if (numExceptions > 0)
     {
-        // Allocate space for the the offsets to the TypeTokens in the Exception headers
-        // in the IL stream.
-        ehTypeOffsets.AllocThrows(numExceptions);
-
-        // Emit the eh.  This will update the array ehTypeOffsets with offsets
-        // to Exception type tokens.  The offsets are with reference to the
-        // beginning of eh section.
         buf += COR_ILMETHOD_SECT_EH::Emit(ehSize, numExceptions, clauses.Ptr(),
-                                          false, buf, ehTypeOffsets.Ptr());
+                                          false, buf);
     }
     _ASSERTE(buf == endbuf);
-
-    //Get the IL Section.
-    HCEESECTION ilSection;
-    IfFailThrow(pGen->GetIlSection(&ilSection));
-
-    // Token Fixup data...
-    ULONG ilOffset = methodRVA + headerSize;
-
-    //Add all of the relocs based on the info which I saved from ILGenerator.
-
-    //Add the Token Fixups
-    for (int iTokenFixup=0; iTokenFixup<numTokenFixups; iTokenFixup++)
-    {
-        IfFailThrow(pGen->AddSectionReloc(ilSection, pTokenFixups[iTokenFixup] + ilOffset, ilSection, srRelocMapToken));
-    }
-
-    // Add token fixups for exception type tokens.
-    for (int iException=0; iException < numExceptions; iException++)
-    {
-        if (ehTypeOffsets[iException] != (ULONG) -1)
-        {
-            IfFailThrow(pGen->AddSectionReloc(
-                                             ilSection,
-                                             ehTypeOffsets[iException] + codeSizeAligned + ilOffset,
-                                             ilSection, srRelocMapToken));
-        }
-    }
 
     //nasty interface workaround.  What does this mean for abstract methods?
     if (fatHeader.GetCodeSize() != 0)
     {
-        // add the starting address of the il blob to the il blob hash table
-        // we need to find this information from out of process for debugger inspection
-        // APIs so we have to store this information where we can get it later
-        pModule->SetDynamicIL(mdToken(tk), TADDR(startBuf), FALSE);
+        // Publish the body by method token for execution and out-of-process inspection.
+        pModule->SetDynamicIL(mdToken(tk), TADDR(startBuf));
 
         DWORD       dwImplFlags;
 
-        //Set the RVA of the method.
+        // Use the method token instead of an image offset. A method with IL must have a nonzero
+        // metadata RVA (ECMA-335 II.22.26); ReflectionModule::GetIL resolves it through the token map.
         IfFailThrow(pRCW->GetMDImport()->GetMethodImplProps(tk, NULL, &dwImplFlags));
         dwImplFlags |= (miManaged | miIL);
-        IfFailThrow(pRCW->GetEmitter()->SetMethodProps(tk, (DWORD) -1, methodRVA, dwImplFlags));
+        IfFailThrow(pRCW->GetEmitter()->SetMethodProps(tk, (DWORD) -1, static_cast<ULONG>(tk), dwImplFlags));
     }
 
     END_QCALL;
 }
 
-void QCALLTYPE COMDynamicWrite::TermCreateClass(QCall::ModuleHandle pModule, INT32 tk, QCall::ObjectHandleOnStack retType)
+extern "C" void QCALLTYPE TypeBuilder_TermCreateClass(QCall::ModuleHandle pModule, INT32 tk, QCall::ObjectHandleOnStack retType, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
-    TypeHandle typeHnd;
-
     BEGIN_QCALL;
+
+    COMDynamicWrite::TermCreateClass(pModule, tk, retType);
+
+    END_QCALL;
+}
+
+void COMDynamicWrite::TermCreateClass(Module* pModule, INT32 tk, QCall::ObjectHandleOnStack retType)
+{
+    TypeHandle typeHnd;
 
     _ASSERTE(pModule->GetReflectionModule()->GetClassWriter());
 
@@ -480,10 +461,6 @@ void QCALLTYPE COMDynamicWrite::TermCreateClass(QCall::ModuleHandle pModule, INT
         GCX_COOP();
         retType.Set(typeHnd.GetManagedClassObject());
     }
-
-    END_QCALL;
-
-    return;
 }
 
 /*============================SetPInvokeData============================
@@ -492,7 +469,7 @@ void QCALLTYPE COMDynamicWrite::TermCreateClass(QCall::ModuleHandle pModule, INT
 **Arguments:
 **Exceptions:
 ==============================================================================*/
-void QCALLTYPE COMDynamicWrite::SetPInvokeData(QCall::ModuleHandle pModule, LPCWSTR wszDllName, LPCWSTR wszFunctionName, INT32 token, INT32 linkFlags)
+extern "C" void QCALLTYPE TypeBuilder_SetPInvokeData(QCall::ModuleHandle pModule, LPCWSTR wszDllName, LPCWSTR wszFunctionName, INT32 token, INT32 linkFlags, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -521,7 +498,7 @@ void QCALLTYPE COMDynamicWrite::SetPInvokeData(QCall::ModuleHandle pModule, LPCW
 **Arguments:
 **Exceptions:
 ==============================================================================*/
-INT32 QCALLTYPE COMDynamicWrite::DefineProperty(QCall::ModuleHandle pModule, INT32 tkParent, LPCWSTR wszName, INT32 attr, LPCBYTE pSignature, INT32 sigLength)
+extern "C" INT32 QCALLTYPE TypeBuilder_DefineProperty(QCall::ModuleHandle pModule, INT32 tkParent, LPCWSTR wszName, INT32 attr, LPCBYTE pSignature, INT32 sigLength, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -537,7 +514,7 @@ INT32 QCALLTYPE COMDynamicWrite::DefineProperty(QCall::ModuleHandle pModule, INT
             tkParent,                       // ParentTypeDef
             wszName,                        // Name of Member
             attr,                     // property Attributes (prDefaultProperty, etc);
-            (PCCOR_SIGNATURE)pSignature,    // Blob value of a COM+ signature
+            (PCCOR_SIGNATURE)pSignature,    // Blob value of a signature
             sigLength,                // Size of the signature blob
             ELEMENT_TYPE_VOID,              // don't specify the default value
             0,                              // no default value
@@ -558,7 +535,7 @@ INT32 QCALLTYPE COMDynamicWrite::DefineProperty(QCall::ModuleHandle pModule, INT
 **Arguments:
 **Exceptions:
 ==============================================================================*/
-INT32 QCALLTYPE COMDynamicWrite::DefineEvent(QCall::ModuleHandle pModule, INT32 tkParent, LPCWSTR wszName, INT32 attr, INT32 tkEventType)
+extern "C" INT32 QCALLTYPE TypeBuilder_DefineEvent(QCall::ModuleHandle pModule, INT32 tkParent, LPCWSTR wszName, INT32 attr, INT32 tkEventType, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -570,7 +547,7 @@ INT32 QCALLTYPE COMDynamicWrite::DefineEvent(QCall::ModuleHandle pModule, INT32 
     _ASSERTE(pRCW);
 
     // Define the Event
-    IfFailThrow(pRCW->GetEmitHelper()->DefineEventHelper(
+    IfFailThrow(pRCW->GetEmitter()->DefineEventHelper(
             tkParent,               // ParentTypeDef
             wszName,                // Name of Member
             attr,                       // property Attributes (prDefaultProperty, etc);
@@ -588,7 +565,7 @@ INT32 QCALLTYPE COMDynamicWrite::DefineEvent(QCall::ModuleHandle pModule, INT32 
 **Arguments:
 **Exceptions:
 ==============================================================================*/
-void QCALLTYPE COMDynamicWrite::DefineMethodSemantics(QCall::ModuleHandle pModule, INT32 tkAssociation, INT32 attr, INT32 tkMethod)
+extern "C" void QCALLTYPE TypeBuilder_DefineMethodSemantics(QCall::ModuleHandle pModule, INT32 tkAssociation, INT32 attr, INT32 tkMethod, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -598,7 +575,7 @@ void QCALLTYPE COMDynamicWrite::DefineMethodSemantics(QCall::ModuleHandle pModul
     _ASSERTE(pRCW);
 
     // Define the MethodSemantics
-    IfFailThrow(pRCW->GetEmitHelper()->DefineMethodSemanticsHelper(
+    IfFailThrow(pRCW->GetEmitter()->DefineMethodSemanticsHelper(
             tkAssociation,
             attr,
             tkMethod));
@@ -609,7 +586,7 @@ void QCALLTYPE COMDynamicWrite::DefineMethodSemantics(QCall::ModuleHandle pModul
 /*============================SetMethodImpl============================
 ** To set a Method's Implementation flags
 ==============================================================================*/
-void QCALLTYPE COMDynamicWrite::SetMethodImpl(QCall::ModuleHandle pModule, INT32 tkMethod, INT32 attr)
+extern "C" void QCALLTYPE TypeBuilder_SetMethodImpl(QCall::ModuleHandle pModule, INT32 tkMethod, INT32 attr, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -629,7 +606,7 @@ void QCALLTYPE COMDynamicWrite::SetMethodImpl(QCall::ModuleHandle pModule, INT32
 /*============================DefineMethodImpl============================
 ** Define a MethodImpl record
 ==============================================================================*/
-void QCALLTYPE COMDynamicWrite::DefineMethodImpl(QCall::ModuleHandle pModule, UINT32 tkType, UINT32 tkBody, UINT32 tkDecl)
+extern "C" void QCALLTYPE TypeBuilder_DefineMethodImpl(QCall::ModuleHandle pModule, UINT32 tkType, UINT32 tkBody, UINT32 tkDecl, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -653,7 +630,7 @@ void QCALLTYPE COMDynamicWrite::DefineMethodImpl(QCall::ModuleHandle pModule, UI
 **Arguments:
 **Exceptions:
 ==============================================================================*/
-INT32 QCALLTYPE COMDynamicWrite::GetTokenFromSig(QCall::ModuleHandle pModule, LPCBYTE pSignature, INT32 sigLength)
+extern "C" INT32 QCALLTYPE TypeBuilder_GetTokenFromSig(QCall::ModuleHandle pModule, LPCBYTE pSignature, INT32 sigLength, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -683,7 +660,7 @@ INT32 QCALLTYPE COMDynamicWrite::GetTokenFromSig(QCall::ModuleHandle pModule, LP
 **Arguments:
 **Exceptions:
 ==============================================================================*/
-INT32 QCALLTYPE COMDynamicWrite::SetParamInfo(QCall::ModuleHandle pModule, UINT32 tkMethod, UINT32 iSequence, UINT32 iAttributes, LPCWSTR wszParamName)
+extern "C" INT32 QCALLTYPE TypeBuilder_SetParamInfo(QCall::ModuleHandle pModule, UINT32 tkMethod, UINT32 iSequence, UINT32 iAttributes, LPCWSTR wszParamName, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -717,7 +694,7 @@ INT32 QCALLTYPE COMDynamicWrite::SetParamInfo(QCall::ModuleHandle pModule, UINT3
 **Arguments:
 **Exceptions:
 ==============================================================================*/
-void QCALLTYPE COMDynamicWrite::SetConstantValue(QCall::ModuleHandle pModule, UINT32 tk, DWORD valueCorType, LPVOID pValue)
+extern "C" void QCALLTYPE TypeBuilder_SetConstantValue(QCall::ModuleHandle pModule, UINT32 tk, DWORD valueCorType, LPVOID pValue, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -773,7 +750,7 @@ void QCALLTYPE COMDynamicWrite::SetConstantValue(QCall::ModuleHandle pModule, UI
 **Arguments:
 **Exceptions:
 ==============================================================================*/
-void QCALLTYPE COMDynamicWrite::SetFieldLayoutOffset(QCall::ModuleHandle pModule, INT32 tkField, INT32 iOffset)
+extern "C" void QCALLTYPE TypeBuilder_SetFieldLayoutOffset(QCall::ModuleHandle pModule, INT32 tkField, INT32 iOffset, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -783,7 +760,7 @@ void QCALLTYPE COMDynamicWrite::SetFieldLayoutOffset(QCall::ModuleHandle pModule
     _ASSERTE(pRCW);
 
     // Set the field layout
-    IfFailThrow(pRCW->GetEmitHelper()->SetFieldLayoutHelper(
+    IfFailThrow(pRCW->GetEmitter()->SetFieldLayoutHelper(
             tkField,                  // field
             iOffset));                // layout offset
 
@@ -797,7 +774,7 @@ void QCALLTYPE COMDynamicWrite::SetFieldLayoutOffset(QCall::ModuleHandle pModule
 **Arguments:
 **Exceptions:
 ==============================================================================*/
-void QCALLTYPE COMDynamicWrite::SetClassLayout(QCall::ModuleHandle pModule, INT32 tk, INT32 iPackSize, UINT32 iTotalSize)
+extern "C" void QCALLTYPE TypeBuilder_SetClassLayout(QCall::ModuleHandle pModule, INT32 tk, INT32 iPackSize, UINT32 iTotalSize, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -868,21 +845,13 @@ void UpdateRuntimeStateForAssemblyCustomAttribute(Module* pModule, mdToken tkCus
         }
 
         Assembly*       pAssembly       = pModule->GetAssembly();
-        DomainAssembly* pDomainAssembly = pAssembly->GetDomainAssembly();
 
         DWORD actualFlags;
-        actualFlags =  ((DWORD)pDomainAssembly->GetDebuggerInfoBits() & mask) | flags;
-        pDomainAssembly->SetDebuggerInfoBits((DebuggerAssemblyControlFlags)actualFlags);
-
         actualFlags = ((DWORD)pAssembly->GetDebuggerInfoBits() & mask) | flags;
         pAssembly->SetDebuggerInfoBits((DebuggerAssemblyControlFlags)actualFlags);
 
-        ModuleIterator i = pAssembly->IterateModules();
-        while (i.Next())
-        {
-            actualFlags = ((DWORD)(i.GetModule()->GetDebuggerInfoBits()) & mask) | flags;
-            i.GetModule()->SetDebuggerInfoBits((DebuggerAssemblyControlFlags)actualFlags);
-        }
+        actualFlags = ((DWORD)(pAssembly->GetModule()->GetDebuggerInfoBits()) & mask) | flags;
+        pAssembly->GetModule()->SetDebuggerInfoBits((DebuggerAssemblyControlFlags)actualFlags);
     }
 
     // InternalsVisibleTo and IgnoresAccessChecksTo attribute processing
@@ -892,9 +861,15 @@ void UpdateRuntimeStateForAssemblyCustomAttribute(Module* pModule, mdToken tkCus
         Assembly* pAssembly = pModule->GetAssembly();
         pAssembly->UpdateCachedFriendAssemblyInfo();
     }
+
+    // System.Runtime.CompilerServices.RuntimeCompatibilityAttribute processing
+    if (((strcmp(szNamespace, RUNTIMECOMPATIBILITY_TYPE_NAMESPACE) == 0) && (strcmp(szName, RUNTIMECOMPATIBILITY_TYPE_NAME) == 0)))
+    {
+        pModule->UpdateCachedIsRuntimeWrapExceptions();
+    }
 }
 
-void QCALLTYPE COMDynamicWrite::DefineCustomAttribute(QCall::ModuleHandle pModule, INT32 token, INT32 conTok, LPCBYTE pBlob, INT32 cbBlob)
+extern "C" void QCALLTYPE TypeBuilder_DefineCustomAttribute(QCall::ModuleHandle pModule, INT32 token, INT32 conTok, LPCBYTE pBlob, INT32 cbBlob, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 

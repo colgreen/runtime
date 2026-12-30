@@ -1,11 +1,12 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.ComponentModel;
 using System.Collections;
+using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
-using System.IO;
 using System.Globalization;
+using System.IO;
+using System.Security;
 using System.Text;
 using System.Xml;
 
@@ -93,7 +94,7 @@ namespace System.Data
                 foreach (DataTable dt in _dataSet.Tables)
                 {
                     DataViewSetting ds = _dataViewSettingsCollection[dt];
-                    builder.Append(CultureInfo.InvariantCulture, $"<{dt.EncodedTableName} Sort=\"{ds.Sort}\" RowFilter=\"{ds.RowFilter}\" RowStateFilter=\"{ds.RowStateFilter}\"/>");
+                    builder.Append(CultureInfo.InvariantCulture, $"<{dt.EncodedTableName} Sort=\"{EscapeAttributeValue(ds.Sort)}\" RowFilter=\"{EscapeAttributeValue(ds.RowFilter)}\" RowStateFilter=\"{ds.RowStateFilter}\"/>");
                 }
                 builder.Append("</DataViewSettingCollectionString>");
                 return builder.ToString();
@@ -132,10 +133,19 @@ namespace System.Data
                     }
                     if (r.MoveToAttribute("RowStateFilter"))
                     {
-                        _dataViewSettingsCollection[table]!.RowStateFilter = (DataViewRowState)Enum.Parse(typeof(DataViewRowState), r.Value);
+                        _dataViewSettingsCollection[table]!.RowStateFilter = Enum.Parse<DataViewRowState>(r.Value);
                     }
                 }
             }
+        }
+
+        private static string EscapeAttributeValue(string value)
+        {
+            // Attribute whitespace must be entitized to survive XML normalization.
+            return SecurityElement.Escape(value)
+                .Replace("\r", "&#xD;")
+                .Replace("\n", "&#xA;")
+                .Replace("\t", "&#x9;");
         }
 
         IEnumerator IEnumerable.GetEnumerator()
@@ -256,7 +266,7 @@ namespace System.Data
         }
 
         // SDUB: GetListName and GetItemProperties almost the same in DataView and DataViewManager
-        string System.ComponentModel.ITypedList.GetListName(PropertyDescriptor[] listAccessors)
+        string System.ComponentModel.ITypedList.GetListName(PropertyDescriptor[]? listAccessors)
         {
             DataSet? dataSet = DataSet;
             if (dataSet == null)
@@ -270,7 +280,7 @@ namespace System.Data
             }
             else
             {
-                DataTable? table = dataSet.FindTable(null, listAccessors, 0);
+                DataTable? table = DataSet.FindTable(null, listAccessors, 0);
                 if (table != null)
                 {
                     return table.TableName;
@@ -279,7 +289,7 @@ namespace System.Data
             return string.Empty;
         }
 
-        PropertyDescriptorCollection System.ComponentModel.ITypedList.GetItemProperties(PropertyDescriptor[] listAccessors)
+        PropertyDescriptorCollection System.ComponentModel.ITypedList.GetItemProperties(PropertyDescriptor[]? listAccessors)
         {
             DataSet? dataSet = DataSet;
             if (dataSet == null)
@@ -293,10 +303,10 @@ namespace System.Data
             }
             else
             {
-                DataTable? table = dataSet.FindTable(null, listAccessors, 0);
+                DataTable? table = DataSet.FindTable(null, listAccessors, 0);
                 if (table != null)
                 {
-                    return table.GetPropertyDescriptorCollection(null);
+                    return table.GetPropertyDescriptorCollection();
                 }
             }
             return new PropertyDescriptorCollection(null);

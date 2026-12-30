@@ -1,17 +1,20 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+.assembly extern Microsoft.DotNet.XUnitExtensions { .publickeytoken = (31 BF 38 56 AD 36 4E 35 ) }
+.assembly extern TestLibrary { .ver 0:0:0:0 }
 .assembly extern System.Console
 {
   .publickeytoken = (B0 3F 5F 7F 11 D5 0A 3A )
   .ver 4:0:0:0
 }
+.assembly extern xunit.core {}
 .assembly extern mscorlib {}
 .assembly extern helper {}
-.assembly callconv3 {}
+.assembly ASSEMBLY_NAME {}
 .namespace PrimitiveVT
 {
-  .class private auto ansi beforefieldinit CallConv3
+  .class public auto ansi beforefieldinit CallConv3
          extends [mscorlib]System.Object
   {
     .field private static class [mscorlib]System.Random rand
@@ -262,9 +265,12 @@
       IL_002d:  ret
     } 
 
-    .method private hidebysig static int32 
-            Main() cil managed
+    .method public hidebysig static int32 Main() cil managed
     {
+      .custom instance void [Microsoft.DotNet.XUnitExtensions]Xunit.ConditionalFactAttribute::.ctor(class [mscorlib]System.Type, string[]) = {
+          type([TestLibrary]TestLibrary.PlatformDetection)
+          string[1] ('IsJmpInstructionSupported')
+      }
       .entrypoint
       .maxstack  6
       .locals init (int32 V_0,

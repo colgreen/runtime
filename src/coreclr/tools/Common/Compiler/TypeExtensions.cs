@@ -2,7 +2,8 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
-using Internal.IL;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Internal.TypeSystem;
 
 using Debug = System.Diagnostics.Debug;
@@ -28,22 +29,11 @@ namespace ILCompiler
         /// </summary>
         public static DefType GetClosestDefType(this TypeDesc type)
         {
-            if (type.IsArray)
-            {
-                if (!type.IsArrayTypeWithoutGenericInterfaces())
-                {
-                    MetadataType arrayShadowType = type.Context.SystemModule.GetType("System", "Array`1", NotFoundBehavior.ReturnNull);
-                    if (arrayShadowType != null)
-                    {
-                        return arrayShadowType.MakeInstantiatedType(((ArrayType)type).ElementType);
-                    }
-                }
-
-                return type.Context.GetWellKnownType(WellKnownType.Array);
-            }
-
-            Debug.Assert(type is DefType);
-            return (DefType)type;
+#if ILTRIM
+            return type.IsArray ? type.Context.GetWellKnownType(WellKnownType.Array) : (DefType)type;
+#else
+            return ((CompilerTypeSystemContext)type.Context).GetClosestDefType(type);
+#endif
         }
 
         /// <summary>
@@ -104,24 +94,10 @@ namespace ILCompiler
         public static bool IsArrayMethod(this MethodDesc method)
         {
             var arrayMethod = method as ArrayMethod;
-            return arrayMethod != null && (arrayMethod.Kind == ArrayMethodKind.Address || 
-                                           arrayMethod.Kind == ArrayMethodKind.Get || 
-                                           arrayMethod.Kind == ArrayMethodKind.Set || 
+            return arrayMethod != null && (arrayMethod.Kind == ArrayMethodKind.Address ||
+                                           arrayMethod.Kind == ArrayMethodKind.Get ||
+                                           arrayMethod.Kind == ArrayMethodKind.Set ||
                                            arrayMethod.Kind == ArrayMethodKind.Ctor);
-        }
-
-        /// <summary>
-        /// Gets a value indicating whether this type has any generic virtual methods.
-        /// </summary>
-        public static bool HasGenericVirtualMethods(this TypeDesc type)
-        {
-            foreach (var method in type.GetAllMethods())
-            {
-                if (method.IsVirtual && method.HasInstantiation)
-                    return true;
-            }
-
-            return false;
         }
 
         /// <summary>
@@ -130,56 +106,6 @@ namespace ILCompiler
         public static bool IsCanonicalDefinitionType(this TypeDesc type, CanonicalFormKind kind)
         {
             return type.Context.IsCanonicalDefinitionType(type, kind);
-        }
-
-        /// <summary>
-        /// Gets the value of the field ordinal. Ordinals are computed by also including static fields, but excluding
-        /// literal fields and fields with RVAs.
-        /// </summary>
-        public static int GetFieldOrdinal(this FieldDesc inputField)
-        {
-            // Make sure we are asking the question for a valid instance or static field
-            Debug.Assert(!inputField.HasRva && !inputField.IsLiteral);
-
-            int fieldOrdinal = 0;
-            foreach (FieldDesc field in inputField.OwningType.GetFields())
-            {
-                // If this field does not contribute to layout, skip
-                if (field.HasRva || field.IsLiteral)
-                    continue;
-
-                if (field == inputField)
-                    return fieldOrdinal;
-
-                fieldOrdinal++;
-            }
-
-            Debug.Assert(false);
-            return -1;
-        }
-
-        /// <summary>
-        /// What is the maximum number of steps that need to be taken from this type to its most contained generic type.
-        /// i.e.
-        /// System.Int32 => 0
-        /// List&lt;System.Int32&gt; => 1
-        /// Dictionary&lt;System.Int32,System.Int32&gt; => 1
-        /// Dictionary&lt;List&lt;System.Int32&gt;,&lt;System.Int32&gt; => 2
-        /// </summary>
-        public static int GetGenericDepth(this TypeDesc type)
-        {
-            if (type.HasInstantiation)
-            {
-                int maxGenericDepthInInstantiation = 0;
-                foreach (TypeDesc instantiationType in type.Instantiation)
-                {
-                    maxGenericDepthInInstantiation = Math.Max(instantiationType.GetGenericDepth(), maxGenericDepthInInstantiation);
-                }
-
-                return maxGenericDepthInInstantiation + 1;
-            }
-
-            return 0;
         }
 
         /// <summary>
@@ -197,23 +123,6 @@ namespace ILCompiler
             }
 
             return false;
-        }
-
-        /// <summary>
-        /// What is the maximum number of steps that need to be taken from this type to its most contained generic type.
-        /// i.e.
-        /// SomeGenericType&lt;System.Int32&gt;.Method&lt;System.Int32&gt; => 1
-        /// SomeType.Method&lt;System.Int32&gt; => 0
-        /// SomeType.Method&lt;List&lt;System.Int32&gt;&gt; => 1
-        /// </summary>
-        public static int GetGenericDepth(this MethodDesc method)
-        {
-            int genericDepth = method.OwningType.GetGenericDepth();
-            foreach (TypeDesc type in method.Instantiation)
-            {
-                genericDepth = Math.Max(genericDepth, type.GetGenericDepth());
-            }
-            return genericDepth;
         }
 
         /// <summary>
@@ -247,6 +156,72 @@ namespace ILCompiler
             var arrayType = (ArrayType)type;
             TypeDesc elementType = arrayType.ElementType;
             return type.IsMdArray || elementType.IsPointer || elementType.IsFunctionPointer;
+        }
+
+        public static bool? CompareTypesForEquality(TypeDesc type1, TypeDesc type2)
+        {
+            // If neither type is a canonical subtype, type handle comparison suffices
+            if (!type1.IsCanonicalSubtype(CanonicalFormKind.Any) && !type2.IsCanonicalSubtype(CanonicalFormKind.Any))
+            {
+                return type1 == type2;
+            }
+
+            // If either or both types are canonical subtypes, we can sometimes prove inequality.
+            if (AreGuaranteedToRepresentDifferentTypes(type1, type2))
+            {
+                return false;
+            }
+
+            return null;
+
+            static bool AreGuaranteedToRepresentDifferentTypes(TypeDesc type1, TypeDesc type2)
+            {
+                if (type1.IsCanonicalDefinitionType(CanonicalFormKind.Any) || type2.IsCanonicalDefinitionType(CanonicalFormKind.Any))
+                {
+                    // Universal canonical definition can match any type. We can't prove inequality.
+                    if (type1.IsCanonicalDefinitionType(CanonicalFormKind.Universal) || type2.IsCanonicalDefinitionType(CanonicalFormKind.Universal))
+                        return false;
+
+                    return type1.IsGCPointer != type2.IsGCPointer;
+                }
+
+                TypeFlags category = type1.Category;
+                if (category != type2.Category)
+                    return true;
+
+                switch (category)
+                {
+                    case TypeFlags.Array:
+                        if (((ArrayType)type1).Rank != ((ArrayType)type2).Rank)
+                            return true;
+                        return AreGuaranteedToRepresentDifferentTypes(((ArrayType)type1).ElementType, ((ArrayType)type2).ElementType);
+                    case TypeFlags.SzArray:
+                    case TypeFlags.ByRef:
+                    case TypeFlags.Pointer:
+                        return AreGuaranteedToRepresentDifferentTypes(((ParameterizedType)type1).ParameterType, ((ParameterizedType)type2).ParameterType);
+
+                    default:
+                        if (type1.IsDefType || type2.IsDefType)
+                        {
+                            if (!type1.HasSameTypeDefinition(type2))
+                                return true;
+
+                            Instantiation inst1 = type1.Instantiation;
+                            if (inst1.Length != 0)
+                            {
+                                var inst2 = type2.Instantiation;
+                                Debug.Assert(inst1.Length == inst2.Length);
+                                for (int i = 0; i < inst1.Length; i++)
+                                {
+                                    if (AreGuaranteedToRepresentDifferentTypes(inst1[i], inst2[i]))
+                                        return true;
+                                }
+                            }
+                        }
+                        break;
+                }
+                return false;
+            }
         }
 
         public static TypeDesc MergeTypesToCommonParent(TypeDesc ta, TypeDesc tb)
@@ -292,7 +267,7 @@ namespace ILCompiler
                 if (ta.IsInterface)
                 {
                     //
-                    // Both classes are interfaces.  Check that if one 
+                    // Both classes are interfaces.  Check that if one
                     // interface extends the other.
                     //
                     // Does tb extend ta ?
@@ -351,7 +326,7 @@ namespace ILCompiler
                 bDepth--;
             }
 
-            while (ta != tb)
+            while (!ta.IsEquivalentTo(tb))
             {
                 ta = ta.BaseType;
                 tb = tb.BaseType;
@@ -379,7 +354,11 @@ namespace ILCompiler
             Debug.Assert(taElem != tbElem);
 
             TypeDesc mergeElem;
-            if (taElem.IsArray && tbElem.IsArray)
+            if (taElem.IsEquivalentTo(tbElem))
+            {
+                mergeElem = taElem;
+            }
+            else if (taElem.IsArray && tbElem.IsArray)
             {
                 mergeElem = MergeArrayTypesToCommonParent((ArrayType)taElem, (ArrayType)tbElem);
             }
@@ -423,6 +402,310 @@ namespace ILCompiler
             }
 
             return false;
+        }
+
+        public static MethodDesc TryResolveConstraintMethodApprox(this TypeDesc constrainedType, TypeDesc interfaceType, MethodDesc interfaceMethod, out bool forceRuntimeLookup)
+        {
+            return TryResolveConstraintMethodApprox(constrainedType, interfaceType, interfaceMethod, out forceRuntimeLookup, ref Unsafe.NullRef<DefaultInterfaceMethodResolution>());
+        }
+
+        /// <summary>
+        /// Attempts to resolve constrained call to <paramref name="interfaceMethod"/> into a concrete non-unboxing
+        /// method on <paramref name="constrainedType"/>.
+        /// The ability to resolve constraint methods is affected by the degree of code sharing we are performing
+        /// for generic code.
+        /// </summary>
+        /// <returns>The resolved method or null if the constraint couldn't be resolved.</returns>
+        public static MethodDesc TryResolveConstraintMethodApprox(this TypeDesc constrainedType, TypeDesc interfaceType, MethodDesc interfaceMethod, out bool forceRuntimeLookup, ref DefaultInterfaceMethodResolution staticResolution)
+        {
+            forceRuntimeLookup = false;
+
+            // Interface method may or may not be fully canonicalized here.
+            // It would be canonical on the CoreCLR side so canonicalize here to keep the algorithms similar.
+            Instantiation methodInstantiation = interfaceMethod.Instantiation;
+            interfaceMethod = interfaceMethod.GetCanonMethodTarget(CanonicalFormKind.Specific);
+
+            // Static virtual methods are resolved separately, matching the C++ early return path
+            // in MethodTable::TryResolveConstraintMethodApprox.
+            if (interfaceMethod.Signature.IsStatic)
+            {
+                // ResolveVirtualStaticMethod in the C++ only resolves when the interface and method
+                // are exact (not shared by generic instantiations). For canonical forms, return null.
+                // Note: interfaceMethod was canonicalized above so its instantiation may contain
+                // __Canon even when the original was exact. Check methodInstantiation (saved before
+                // canonicalization) to match the C++ IsSharedByGenericMethodInstantiations check.
+                bool methodHasCanonInstantiation = false;
+                foreach (TypeDesc arg in methodInstantiation)
+                {
+                    if (arg.IsCanonicalSubtype(CanonicalFormKind.Any))
+                    {
+                        methodHasCanonInstantiation = true;
+                        break;
+                    }
+                }
+
+                if (methodHasCanonInstantiation ||
+                    interfaceType.IsCanonicalSubtype(CanonicalFormKind.Any))
+                {
+                    return null;
+                }
+
+                // Check that there is no implementation of the interface on this type which is the canonical interface for a shared generic. If so, that indicates that
+                // we cannot exactly compute a target method result, as even if there is an exact match in the type hierarchy
+                // it isn't guaranteed that we will always find the right result, as we may find a match on a base type when we should find the match
+                // on a more derived type.
+                TypeDesc interfaceTypeCanonical = interfaceType.ConvertToCanonForm(CanonicalFormKind.Specific);
+                if (interfaceType != interfaceTypeCanonical)
+                {
+                    foreach (DefType runtimeIface in constrainedType.RuntimeInterfaces)
+                    {
+                        if (runtimeIface == interfaceTypeCanonical)
+                        {
+                            return null;
+                        }
+                    }
+                }
+
+                MethodDesc staticMethodDef = interfaceMethod.GetMethodDefinition();
+                MethodDesc exactInterfaceMethod = staticMethodDef;
+                if (staticMethodDef.OwningType != interfaceType)
+                    exactInterfaceMethod = constrainedType.Context.GetMethodForInstantiatedType(
+                        staticMethodDef.GetTypicalMethodDefinition(), (InstantiatedType)interfaceType);
+
+                MethodDesc result = constrainedType.ResolveVariantInterfaceMethodToStaticVirtualMethodOnType(exactInterfaceMethod);
+                if (result is null)
+                {
+                    staticResolution = constrainedType.ResolveVariantInterfaceMethodToDefaultImplementationOnType(exactInterfaceMethod, out result);
+                    if (staticResolution != DefaultInterfaceMethodResolution.DefaultImplementation)
+                        result = null;
+                }
+
+                if (result is null)
+                {
+                    return null;
+                }
+
+                if (methodInstantiation.Length != 0)
+                    result = result.MakeInstantiatedMethod(methodInstantiation);
+
+                return result;
+            }
+
+            // We can't resolve constraint calls effectively for reference types, and there's
+            // not a lot of perf. benefit in doing it anyway.
+            if (!constrainedType.IsValueType)
+            {
+                return null;
+            }
+
+            // 1. Find the (possibly generic) method that would implement the
+            // constraint if we were making a call on a boxed value type.
+
+            TypeDesc canonType = constrainedType.ConvertToCanonForm(CanonicalFormKind.Specific);
+            TypeSystemContext context = constrainedType.Context;
+
+            MethodDesc genInterfaceMethod = interfaceMethod.GetMethodDefinition();
+            MethodDesc method = null;
+            if (genInterfaceMethod.OwningType.IsInterface)
+            {
+                // Sometimes (when compiling shared generic code)
+                // we don't have enough exact type information at JIT time
+                // even to decide whether we will be able to resolve to an unboxed entry point...
+                // To cope with this case we always go via the helper function if there's any
+                // chance of this happening by checking for all interfaces which might possibly
+                // be compatible with the call (verification will have ensured that
+                // at least one of them will be)
+
+                // Enumerate all potential interface instantiations
+                int potentialMatchingInterfaces = 0;
+                foreach (DefType potentialInterfaceType in canonType.RuntimeInterfaces)
+                {
+                    if (potentialInterfaceType.ConvertToCanonForm(CanonicalFormKind.Specific) ==
+                        interfaceType.ConvertToCanonForm(CanonicalFormKind.Specific))
+                    {
+                        potentialMatchingInterfaces++;
+
+                        MethodDesc potentialInterfaceMethod = genInterfaceMethod;
+                        if (potentialInterfaceMethod.OwningType != potentialInterfaceType)
+                        {
+                            potentialInterfaceMethod = context.GetMethodForInstantiatedType(
+                                potentialInterfaceMethod.GetTypicalMethodDefinition(), (InstantiatedType)potentialInterfaceType);
+                        }
+
+                        method = canonType.ResolveInterfaceMethodToVirtualMethodOnType(potentialInterfaceMethod)
+                            // Do not lose track of `method` if we were able to resolve it previously
+                            ?? method;
+
+                        // See code:#TryResolveConstraintMethodApprox_DoNotReturnParentMethod
+                        if (method != null && !method.OwningType.IsValueType)
+                        {
+                            // We explicitly wouldn't want to abort if we found a default implementation.
+                            // The above resolution doesn't consider the default methods.
+                            Debug.Assert(!method.OwningType.IsInterface);
+                            return null;
+                        }
+                    }
+                }
+
+                Debug.Assert(potentialMatchingInterfaces != 0);
+
+                if (potentialMatchingInterfaces > 1)
+                {
+                    // We have more potentially matching interfaces
+                    Debug.Assert(interfaceType.HasInstantiation);
+
+                    bool isExactMethodResolved = false;
+
+                    if (!interfaceType.IsCanonicalSubtype(CanonicalFormKind.Any) &&
+                        !interfaceType.IsGenericDefinition &&
+                        !constrainedType.IsCanonicalSubtype(CanonicalFormKind.Any) &&
+                        !constrainedType.IsGenericDefinition)
+                    {
+                        // We have exact interface and type instantiations (no generic variables and __Canon used
+                        // anywhere)
+                        if (constrainedType.CanCastTo(interfaceType))
+                        {
+                            // We can resolve to exact method
+                            MethodDesc exactInterfaceMethod = context.GetMethodForInstantiatedType(
+                                genInterfaceMethod.GetTypicalMethodDefinition(), (InstantiatedType)interfaceType);
+
+                            method = constrainedType.ResolveVariantInterfaceMethodToVirtualMethodOnType(exactInterfaceMethod);
+
+                            isExactMethodResolved = method != null;
+                        }
+                    }
+
+                    if (!isExactMethodResolved)
+                    {
+                        // We couldn't resolve the interface statically
+                        // Notify the caller that it should use runtime lookup
+                        // Note that we can leave pMD incorrect, because we will use runtime lookup
+                        forceRuntimeLookup = true;
+                    }
+                }
+                else
+                {
+                    // If we can resolve the interface exactly then do so (e.g. when doing the exact
+                    // lookup at runtime, or when not sharing generic code).
+                    if (constrainedType.CanCastTo(interfaceType))
+                    {
+                        MethodDesc exactInterfaceMethod = genInterfaceMethod;
+                        if (genInterfaceMethod.OwningType != interfaceType)
+                            exactInterfaceMethod = context.GetMethodForInstantiatedType(
+                                genInterfaceMethod.GetTypicalMethodDefinition(), (InstantiatedType)interfaceType);
+
+                        method = constrainedType.ResolveVariantInterfaceMethodToVirtualMethodOnType(exactInterfaceMethod);
+                    }
+                }
+            }
+            else if (genInterfaceMethod.IsVirtual)
+            {
+                MethodDesc targetMethod = interfaceType.FindMethodOnTypeWithMatchingTypicalMethod(genInterfaceMethod);
+                method = constrainedType.FindVirtualFunctionTargetMethodOnObjectType(targetMethod);
+            }
+            else
+            {
+                // The method will be null if calling a non-virtual instance
+                // methods on System.Object, i.e. when these are used as a constraint.
+                method = null;
+            }
+
+            if (method == null)
+            {
+                // Fall back to VSD
+                return null;
+            }
+
+            //#TryResolveConstraintMethodApprox_DoNotReturnParentMethod
+            // Only return a method if the value type itself declares the method,
+            // otherwise we might get a method from Object or System.ValueType
+            if (!method.OwningType.IsValueType)
+            {
+                // Fall back to VSD
+                return null;
+            }
+
+            // We've resolved the method, ignoring its generic method arguments
+            // If the method is a generic method then go and get the instantiated descriptor
+            if (methodInstantiation.Length != 0)
+            {
+                method = method.MakeInstantiatedMethod(methodInstantiation);
+            }
+
+            // It's difficult to discern what runtime determined form the interface method
+            // is on later so fail the resolution if this would be that.
+            // This is pretty conservative and can be narrowed down.
+            if (method.IsCanonicalMethod(CanonicalFormKind.Any)
+                && !method.OwningType.IsValueType)
+            {
+                Debug.Assert(method.Signature.IsStatic);
+                return null;
+            }
+
+            Debug.Assert(method != null);
+
+            return method;
+        }
+
+        // Rebind a resolved constrained target to its runtime-determined declaring context and
+        // method arguments. An ambiguous declaring context still requires constrained dispatch.
+        public static MethodDesc TryGetRuntimeDeterminedConstrainedMethod(this TypeDesc constrainedType,
+            MethodDesc method, Instantiation methodInstantiation)
+        {
+            TypeDesc owner = TryGetRuntimeDeterminedDeclaringType(constrainedType, method.OwningType);
+            if (owner == null)
+                return null;
+
+            MethodDesc result;
+            if (owner is RuntimeDeterminedType runtimeOwner)
+                result = method.Context.GetMethodForRuntimeDeterminedType(method.GetTypicalMethodDefinition(), runtimeOwner);
+            else if (owner is InstantiatedType instantiatedOwner)
+                result = method.Context.GetMethodForInstantiatedType(method.GetTypicalMethodDefinition(), instantiatedOwner);
+            else
+                result = method.GetMethodDefinition();
+
+            if (result.HasInstantiation)
+                result = result.MakeInstantiatedMethod(methodInstantiation);
+
+            Debug.Assert(result.GetCanonMethodTarget(CanonicalFormKind.Specific) == method.GetCanonMethodTarget(CanonicalFormKind.Specific));
+            return result;
+        }
+
+        private static TypeDesc TryGetRuntimeDeterminedDeclaringType(TypeDesc constrainedType, TypeDesc declaringType)
+        {
+            TypeDesc constraintDefinition = constrainedType is RuntimeDeterminedType runtimeType
+                ? runtimeType.CanonicalType : constrainedType;
+            if (constraintDefinition.HasSameTypeDefinition(declaringType))
+                return constrainedType;
+
+            if (constrainedType.IsRuntimeDeterminedType)
+                return null;
+
+            TypeDesc canonicalOwner = declaringType.ConvertToCanonForm(CanonicalFormKind.Specific);
+            if (!declaringType.IsInterface)
+            {
+                for (DefType current = constrainedType.BaseType; current != null; current = current.BaseType)
+                {
+                    if (current.ConvertToCanonForm(CanonicalFormKind.Specific) == canonicalOwner)
+                        return current;
+                }
+                Debug.Fail("Not a base?");
+                return null;
+            }
+
+            TypeDesc result = null;
+            foreach (DefType iface in constrainedType.RuntimeInterfaces)
+            {
+                if (iface.ConvertToCanonForm(CanonicalFormKind.Specific) != canonicalOwner)
+                    continue;
+
+                if (result != null && result != iface)
+                    return null;
+
+                result = iface;
+            }
+            Debug.Assert(result != null, "Not an implemented interface?");
+            return result;
         }
 
         private static TypeDesc MergeClassWithInterface(TypeDesc type, TypeDesc interfaceType)
@@ -518,6 +801,28 @@ namespace ILCompiler
                 if (c.ContainsSignatureVariables())
                     return null;
 
+                // If there's unimplemented static abstract methods, this is not a suitable instantiation.
+                // We shortcut to look for any static virtuals. It matches what Roslyn does for error CS8920.
+                // Once TypeSystemConstraintsHelpers is updated to check constraints around static virtuals,
+                // we could dispatch there instead.
+                if (c.IsInterface)
+                {
+                    if (HasStaticVirtualMethods(c))
+                        return null;
+
+                    foreach (DefType intface in c.RuntimeInterfaces)
+                        if (HasStaticVirtualMethods(intface))
+                            return null;
+
+                    static bool HasStaticVirtualMethods(TypeDesc type)
+                    {
+                        foreach (MethodDesc method in type.GetVirtualMethods())
+                            if (method.Signature.IsStatic)
+                                return true;
+                        return false;
+                    }
+                }
+
                 constrainedType = c;
             }
 
@@ -536,28 +841,6 @@ namespace ILCompiler
         }
 
         /// <summary>
-        /// Return true when the type in question is marked with the NonVersionable attribute.
-        /// </summary>
-        /// <param name="type">Type to check</param>
-        /// <returns>True when the type is marked with the non-versionable custom attribute, false otherwise.</returns>
-        public static bool IsNonVersionable(this MetadataType type)
-        {
-            return type.HasCustomAttribute("System.Runtime.Versioning", "NonVersionableAttribute");
-        }
-
-        /// <summary>
-        /// Return true when the method is marked as non-versionable. Non-versionable methods
-        /// may be freely inlined into ReadyToRun images even when they don't reside in the
-        /// same version bubble as the module being compiled.
-        /// </summary>
-        /// <param name="method">Method to check</param>
-        /// <returns>True when the method is marked as non-versionable, false otherwise.</returns>
-        public static bool IsNonVersionable(this MethodDesc method)
-        {
-            return method.HasCustomAttribute("System.Runtime.Versioning", "NonVersionableAttribute");
-        }
-
-        /// <summary>
         /// Returns true if <paramref name="method"/> is an actual native entrypoint.
         /// There's a distinction between when a method reports it's a PInvoke in the metadata
         /// versus how it's treated in the compiler. For many PInvoke methods the compiler will generate
@@ -566,6 +849,65 @@ namespace ILCompiler
         public static bool IsRawPInvoke(this MethodDesc method)
         {
             return method.IsPInvoke && (method is Internal.IL.Stubs.PInvokeTargetNativeMethod);
+        }
+
+        public static bool IsDynamicInterfaceCastableImplementation(this MetadataType interfaceType)
+        {
+            Debug.Assert(interfaceType.IsInterface);
+            return interfaceType.HasCustomAttribute("System.Runtime.InteropServices", "DynamicInterfaceCastableImplementationAttribute");
+        }
+
+        public static bool HasImpliedRepeatedFields(this MetadataType mdType)
+        {
+            if (mdType.IsInlineArray)
+            {
+                return true;
+            }
+
+            // If the type is not an [InlineArray] type, do a best-effort detection of whether the type is a fixed buffer type
+            // as emitted by the C# compiler.
+
+            if (!mdType.IsSequentialLayout)
+            {
+                return false;
+            }
+
+            if (mdType.GetClassLayout().Size == 0)
+            {
+                // Unsafe fixed buffers have a specified size in the class layout information.
+                return false;
+            }
+
+            FieldDesc firstField = null;
+            foreach (FieldDesc field in mdType.GetFields())
+            {
+                if (!field.IsStatic)
+                {
+                    // A type is only an unsafe fixed buffer type if it has exactly one field.
+                    if (firstField is not null)
+                    {
+                        return false;
+                    }
+                    firstField = field;
+                }
+            }
+
+            if (firstField is null)
+            {
+                return false;
+            }
+            TypeDesc firstFieldElementType = firstField.FieldType;
+
+            // A fixed buffer type is always a value type that has exactly one value type field at offset 0
+            // and whose size is an exact multiple of the size of the field.
+            // It is possible that we catch a false positive with this check, but that chance is extremely slim
+            // and the user can always change their structure to something more descriptive of what they want
+            // instead of adding additional padding at the end of a one-field structure.
+            // We do this check here to save looking up the FixedBufferAttribute when loading the field
+            // from metadata.
+            return firstFieldElementType.IsValueType
+                    && firstField.Offset.AsInt == 0
+                    && ((mdType.GetElementSize().AsInt % firstFieldElementType.GetElementSize().AsInt) == 0);
         }
     }
 }

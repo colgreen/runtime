@@ -1,0 +1,318 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+
+.intel_syntax noprefix
+#include "AsmMacros_Shared.h"
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// RhpThrowHwEx
+//
+// INPUT:  RDI:  exception code of fault
+//         RSI:  faulting RIP
+//
+// OUTPUT:
+//
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+NESTED_ENTRY RhpThrowHwEx, _TEXT, NoHandler
+
+        STACKSIZEOF_ExInfo      = ((SIZEOF__ExInfo + 15) & (~15))
+        rsp_offsetof_Context    = STACKSIZEOF_ExInfo
+
+        mov     rax, rsp        // save the faulting RSP
+
+        // Align the stack towards zero
+        and     rsp, -16
+
+        xor     rdx, rdx
+
+//  struct PAL_LIMITED_CONTEXT
+//  {
+        push_nonvol_reg r15
+        push_nonvol_reg r14
+        push_nonvol_reg r13
+        push_nonvol_reg r12
+        push_register   rdx             // rdx set to 0
+        push_nonvol_reg rbx
+        push_register   rdx             // rax set to 0
+        push_nonvol_reg rbp
+        push_register   rax             // faulting RSP
+        push_register   rsi             // faulting IP
+//  }
+        // allocate outgoing args area and space for the ExInfo
+        alloc_stack     STACKSIZEOF_ExInfo
+
+        END_PROLOGUE
+
+        mov     ebx, edi                                             // ebx <- exception code
+
+        mov     rdi, rsp                                             // rdi <- ExInfo*
+        lea     rsi, [rsp + rsp_offsetof_Context]                    // rsi <- PAL_LIMITED_CONTEXT*
+        mov     edx, 2                                               // edx <- ExKind.HardwareFault
+        call    C_FUNC(RhpPushExInfo)
+
+        mov     edi, ebx                                             // edi <- exception code
+        mov     rsi, rsp                                             // rsi <- ExInfo*
+        call    EXTERNAL_C_FUNC(RhThrowHwEx)
+
+ALTERNATE_ENTRY RhpThrowHwEx2
+
+        // no return
+        int 3
+
+NESTED_END RhpThrowHwEx, _TEXT
+
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// RhpThrowExact
+//
+// SUMMARY:  Similar to RhpThrowEx, except that it sets the rethrow flag
+//
+// INPUT:  RDI:  exception object
+//
+// OUTPUT:
+//
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+LEAF_ENTRY RhpThrowExact, _TEXT
+
+        mov     r8d, 4                  // r8d = ExKind.RethrowFlag
+        jmp     C_FUNC(RhpThrowImpl)
+
+LEAF_END RhpThrowExact, _TEXT
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// RhpThrowEx
+//
+// INPUT:  RDI:  exception object
+//
+// OUTPUT:
+//
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+LEAF_ENTRY RhpThrowEx, _TEXT
+
+        mov     r8d, 1                  // r8d = ExKind.Throw
+        jmp     C_FUNC(RhpThrowImpl)
+
+LEAF_END RhpThrowEx, _TEXT
+
+NESTED_ENTRY RhpThrowImpl, _TEXT, NoHandler
+
+        STACKSIZEOF_ExInfo      = ((SIZEOF__ExInfo + 15) & (~ 15))
+        rsp_offsetof_Context    = STACKSIZEOF_ExInfo
+
+        lea     rax, [rsp+8]    // save the RSP of the throw site
+        mov     rsi, [rsp]      // get return address
+
+        xor     rdx, rdx
+        push_register   rdx             // padding
+
+//  struct PAL_LIMITED_CONTEXT
+//  {
+        push_nonvol_reg r15
+        push_nonvol_reg r14
+        push_nonvol_reg r13
+        push_nonvol_reg r12
+        push_register   rdx             // rdx set to 0
+        push_nonvol_reg rbx
+        push_register   rdx             // rax set to 0
+        push_nonvol_reg rbp
+        push_register   rax             // 'faulting' RSP
+        push_register   rsi             // 'faulting' IP
+//  }
+
+        // allocate space for the ExInfo
+        alloc_stack     STACKSIZEOF_ExInfo
+
+        END_PROLOGUE
+
+        mov     rbx, rdi                                            // rbx <- exception object
+
+        mov     rdi, rsp                                            // rdi <- ExInfo*
+        lea     rsi, [rsp + rsp_offsetof_Context]                   // rsi <- PAL_LIMITED_CONTEXT*
+        mov     edx, r8d                                            // edx <- ExKind
+        call    C_FUNC(RhpPushExInfo)
+
+        mov     rdi, rbx                                            // rdi <- exception object
+        mov     rsi, rsp                                            // rsi <- ExInfo*
+        call    EXTERNAL_C_FUNC(RhThrowEx)
+
+ALTERNATE_ENTRY RhpThrowImpl2
+
+        // no return
+        int 3
+
+NESTED_END RhpThrowImpl, _TEXT
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// void FASTCALL RhpRethrow()
+//
+// SUMMARY:  Similar to RhpThrowEx, except that it passes along the currently active ExInfo
+//
+// INPUT:
+//
+// OUTPUT:
+//
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+NESTED_ENTRY RhpRethrow, _TEXT, NoHandler
+
+        STACKSIZEOF_ExInfo      = ((SIZEOF__ExInfo + 15) & (~ 15))
+        rsp_offsetof_Context    = STACKSIZEOF_ExInfo
+
+        lea     rax, [rsp+8]    // save the RSP of the throw site
+        mov     rsi, [rsp]      // get return address
+
+        xor     rdx, rdx
+        push_register   rdx             // padding
+
+//  struct PAL_LIMITED_CONTEXT
+//  {
+        push_nonvol_reg r15
+        push_nonvol_reg r14
+        push_nonvol_reg r13
+        push_nonvol_reg r12
+        push_register   rdx             // rdx set to 0
+        push_nonvol_reg rbx
+        push_register   rdx             // rax set to 0
+        push_nonvol_reg rbp
+        push_register   rax             // 'faulting' RSP
+        push_register   rsi             // 'faulting' IP
+//  }
+
+        // allocate space for the ExInfo
+        alloc_stack     STACKSIZEOF_ExInfo
+
+        END_PROLOGUE
+
+        mov     rdi, rsp                                            // rdi <- ExInfo*
+        lea     rsi, [rsp + rsp_offsetof_Context]                   // rsi <- PAL_LIMITED_CONTEXT*
+        xor     edx, edx                                            // edx <- ExKind.None
+        call    C_FUNC(RhpPushExInfo)
+
+        mov     rdi, rax                                            // rdi <- currently active ExInfo
+        mov     rsi, rsp                                            // rsi <- ExInfo*
+        call    EXTERNAL_C_FUNC(RhRethrow)
+
+ALTERNATE_ENTRY RhpRethrow2
+
+        // no return
+        int 3
+
+NESTED_END RhpRethrow, _TEXT
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// void FASTCALL RhpResumeAfterCatch(REGDISPLAY* pRegDisplay, void* pResumeIP)
+//
+// Resumes execution after a catch funclet called by CallEHFunclet has returned and the dispatcher has popped
+// the ExInfos below the resume SP. Does not return.
+//
+// INPUT:  RDI:  REGDISPLAY* of the frame that contains the catch
+//         RSI:  resume address returned by the catch funclet
+//
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+NESTED_ENTRY RhpResumeAfterCatch, _TEXT, NoHandler
+
+        alloc_stack     8                                           // align the stack for the calls below
+        END_PROLOGUE
+
+        // The preserved registers are reloaded from the REGDISPLAY before resuming, so they can be used here.
+        mov     rbx, rdi                                            // rbx <- REGDISPLAY*
+        mov     r13, rsi                                            // r13 <- resume IP
+
+        INLINE_GETTHREAD
+        mov     r14, rax                                            // r14 <- Thread*
+
+        // Clear the DoNotTriggerGc state before resuming in the managed code after the catch.
+   lock and     dword ptr [r14 + OFFSETOF__Thread__m_ThreadStateFlags], ~TSF_DoNotTriggerGc
+
+        // We must unhijack the thread at this point because the section of stack where the hijack is applied
+        // may go dead.  If it does, then the next time we try to unhijack the thread, it will corrupt the stack.
+        INLINE_THREAD_UNHIJACK r14, rdi, rcx                        // Thread in r14, trashes rdi and rcx
+
+        mov     rdx, [rbx + OFFSETOF__REGDISPLAY__SP]               // rdx <- resume SP value
+        mov     rax, r13                                            // rax <- resume IP
+        mov     rcx, rbx                                            // rcx <- REGDISPLAY*
+
+        LOAD_FUNCLET_REGISTER(rcx, Rbx, rsi)
+        LOAD_FUNCLET_REGISTER(rcx, Rbp, rsi)
+        LOAD_FUNCLET_REGISTER(rcx, R12, rsi)
+        LOAD_FUNCLET_REGISTER(rcx, R13, rsi)
+        LOAD_FUNCLET_REGISTER(rcx, R14, rsi)
+        LOAD_FUNCLET_REGISTER(rcx, R15, rsi)
+
+        // reset RSP and jump to the continuation address
+        mov     rsp, rdx                                            // reset the SP
+        jmp     rax
+
+NESTED_END RhpResumeAfterCatch, _TEXT
+
+
+#ifdef FEATURE_OBJCMARSHAL
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// void* FASTCALL RhpCallPropagateExceptionCallback(void* pCallbackContext, void* pCallback, REGDISPLAY* pRegDisplay,
+//                                    PInvokeTransitionFrame* pPreviousTransitionFrame)
+//
+// Jumps to the propagation callback after the dispatcher has popped the ExInfos below the SP of the frame
+// described by pRegDisplay. Does not return.
+//
+// INPUT:  RDI:  callback context
+//         RSI:  callback
+//         RDX:  REGDISPLAY*
+//         RCX:  pPreviousTransitionFrame
+//
+// OUTPUT:
+//
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+NESTED_ENTRY RhpCallPropagateExceptionCallback, _TEXT, NoHandler
+
+        alloc_stack     8                                           // align the stack for the calls below
+        END_PROLOGUE
+
+        // The preserved registers are reloaded from the REGDISPLAY before calling the callback, so they can be used here.
+        mov     rbx, rdi                                            // rbx <- callback context
+        mov     r12, rsi                                            // r12 <- callback
+        mov     r13, rdx                                            // r13 <- REGDISPLAY*
+        mov     r14, rcx                                            // r14 <- pPreviousTransitionFrame
+
+        INLINE_GETTHREAD
+        mov     r15, rax                                            // r15 <- Thread*
+
+        // Clear the DoNotTriggerGc state before calling out to the propagation callback.
+   lock and     dword ptr [r15 + OFFSETOF__Thread__m_ThreadStateFlags], ~TSF_DoNotTriggerGc
+
+        // We must unhijack the thread at this point because the section of stack where the hijack is applied
+        // may go dead.  If it does, then the next time we try to unhijack the thread, it will corrupt the stack.
+        INLINE_THREAD_UNHIJACK r15, rdi, rcx                        // Thread in r15, trashes rdi and rcx
+
+        mov     rdi, rbx                                            // rdi <- callback context
+        mov     rax, r12                                            // rax <- callback
+        mov     rdx, r13                                            // rdx <- REGDISPLAY*
+        mov     r8, r14                                             // r8 <- pPreviousTransitionFrame
+        mov     r9, r15                                             // r9 <- Thread*
+
+        LOAD_FUNCLET_REGISTER(rdx, Rbx, rcx)
+        LOAD_FUNCLET_REGISTER(rdx, Rbp, rcx)
+        LOAD_FUNCLET_REGISTER(rdx, R12, rcx)
+        LOAD_FUNCLET_REGISTER(rdx, R13, rcx)
+        LOAD_FUNCLET_REGISTER(rdx, R14, rcx)
+        LOAD_FUNCLET_REGISTER(rdx, R15, rcx)
+
+        // Switch to preemptive mode.
+        mov     [r9 + OFFSETOF__Thread__m_pTransitionFrame], r8
+
+        // reset RSP and jump to the propagation callback
+        mov     rsp, [rdx + OFFSETOF__REGDISPLAY__SP]               // reset the SP
+        // Don't restore the stack pointer to exact same context. Leave the
+        // return IP on the stack to let the unwinder work if the callback throws
+        // an exception as opposed to failing fast.
+        sub     rsp, 8
+        jmp     rax
+
+NESTED_END RhpCallPropagateExceptionCallback, _TEXT
+
+#endif // FEATURE_OBJCMARSHAL

@@ -4,6 +4,7 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -83,10 +84,14 @@ public class ReadAndWrite
         Console.Write("{0}", null, null);
         Console.Write("{0} {1} {2}", 32, "Hello", (uint)50);
         Console.Write("{0}", null, null, null);
-        Console.Write("{0} {1} {2} {3}", 32, "Hello", (uint)50, (ulong)5);
-        Console.Write("{0}", null, null, null, null);
-        Console.Write("{0} {1} {2} {3} {4}", 32, "Hello", (uint)50, (ulong)5, 'a');
-        Console.Write("{0}", null, null, null, null, null);
+        Console.Write("{0} {1} {2} {3}", new object[] { 32, "Hello", (uint)50, (ulong)5 });
+        Console.Write("{0} {1} {2} {3}", new object[] { 32, "Hello", (uint)50, (ulong)5 }.AsSpan());
+        Console.Write("{0}", new object[] { null, null, null, null });
+        Console.Write("{0}", new object[] { null, null, null, null }.AsSpan());
+        Console.Write("{0} {1} {2} {3} {4}", new object[] { 32, "Hello", (uint)50, (ulong)5, 'a' });
+        Console.Write("{0} {1} {2} {3} {4}", new object[] { 32, "Hello", (uint)50, (ulong)5, 'a' }.AsSpan());
+        Console.Write("{0}", new object[] { null, null, null, null, null });
+        Console.Write("{0}", new object[] { null, null, null, null, null }.AsSpan());
         Console.Write(true);
         Console.Write('a');
         Console.Write(new char[] { 'a', 'b', 'c', 'd', });
@@ -100,6 +105,7 @@ public class ReadAndWrite
         Console.Write(50UL);
         Console.Write(new object());
         Console.Write("Hello World");
+        Console.Write("Hello World".AsSpan());
     }
 
     private static void WriteLineCore()
@@ -119,10 +125,14 @@ public class ReadAndWrite
         Console.WriteLine("{0}", null, null);
         Console.WriteLine("{0} {1} {2}", 32, "Hello", (uint)50);
         Console.WriteLine("{0}", null, null, null);
-        Console.WriteLine("{0} {1} {2} {3}", 32, "Hello", (uint)50, (ulong)5);
-        Console.WriteLine("{0}", null, null, null, null);
-        Console.WriteLine("{0} {1} {2} {3} {4}", 32, "Hello", (uint)50, (ulong)5, 'a');
-        Console.WriteLine("{0}", null, null, null, null, null);
+        Console.WriteLine("{0} {1} {2} {3}", new object[] { 32, "Hello", (uint)50, (ulong)5 });
+        Console.WriteLine("{0} {1} {2} {3}", new object[] { 32, "Hello", (uint)50, (ulong)5 }.AsSpan());
+        Console.WriteLine("{0}", new object[] { null, null, null, null });
+        Console.WriteLine("{0}", new object[] { null, null, null, null }.AsSpan());
+        Console.WriteLine("{0} {1} {2} {3} {4}", new object[] { 32, "Hello", (uint)50, (ulong)5, 'a' });
+        Console.WriteLine("{0} {1} {2} {3} {4}", new object[] { 32, "Hello", (uint)50, (ulong)5, 'a' }.AsSpan());
+        Console.WriteLine("{0}", new object[] { null, null, null, null, null });
+        Console.WriteLine("{0}", new object[] { null, null, null, null, null }.AsSpan());
         Console.WriteLine(true);
         Console.WriteLine('a');
         Console.WriteLine(new char[] { 'a', 'b', 'c', 'd', });
@@ -136,6 +146,7 @@ public class ReadAndWrite
         Console.WriteLine(50UL);
         Console.WriteLine(new object());
         Console.WriteLine("Hello World");
+        Console.WriteLine("Hello World".AsSpan());
     }
 
     [Fact]
@@ -149,7 +160,11 @@ public class ReadAndWrite
                 Console.SetOut(sw);
                 TextWriter writer = Console.Out;
                 Assert.NotNull(writer);
-                Assert.NotEqual(writer, sw); // the writer we provide gets wrapped
+                // single-threaded WASM bypasses SyncTextWriter for faster startup
+                if (PlatformDetection.IsMultithreadingSupported)
+                    Assert.NotEqual(writer, sw); // the writer we provide gets wrapped
+                else
+                    Assert.Equal(writer, sw); // the writer we provide does not get wrapped
 
                 // We just want to ensure none of these throw exceptions, we don't actually validate
                 // what was written.
@@ -157,8 +172,10 @@ public class ReadAndWrite
                 writer.Write("{0}", 32);
                 writer.Write("{0} {1}", 32, "Hello");
                 writer.Write("{0} {1} {2}", 32, "Hello", (uint)50);
-                writer.Write("{0} {1} {2} {3}", 32, "Hello", (uint)50, (ulong)5);
-                writer.Write("{0} {1} {2} {3} {4}", 32, "Hello", (uint)50, (ulong)5, 'a');
+                writer.Write("{0} {1} {2} {3}", new object[] { 32, "Hello", (uint)50, (ulong)5 });
+                writer.Write("{0} {1} {2} {3}", new object[] { 32, "Hello", (uint)50, (ulong)5 }.AsSpan());
+                writer.Write("{0} {1} {2} {3} {4}", new object[] { 32, "Hello", (uint)50, (ulong)5, 'a' });
+                writer.Write("{0} {1} {2} {3} {4}", new object[] { 32, "Hello", (uint)50, (ulong)5, 'a' }.AsSpan());
                 writer.Write(true);
                 writer.Write('a');
                 writer.Write(new char[] { 'a', 'b', 'c', 'd', });
@@ -172,6 +189,7 @@ public class ReadAndWrite
                 writer.Write(50UL);
                 writer.Write(new object());
                 writer.Write("Hello World");
+                writer.Write("Hello World".AsSpan());
 
                 writer.Flush();
 
@@ -194,7 +212,26 @@ public class ReadAndWrite
         }
     }
 
-    private static unsafe void ValidateConsoleEncoding(Encoding encoding)
+    [Fact]
+    [PlatformSpecific(TestPlatforms.iOS | TestPlatforms.MacCatalyst | TestPlatforms.tvOS)]
+    public void TestConsoleWrite()
+    {
+        Stream s = new MemoryStream();
+        TextWriter w = new StreamWriter(s);
+        ((StreamWriter)w).AutoFlush = true;
+        TextReader r = new StreamReader(s);
+        Console.SetOut(w);
+
+        Console.Write("A");
+        Console.Write("B");
+        Console.Write("C");
+
+        s.Position = 0;
+        string line = r.ReadToEnd();
+        Assert.Equal("ABC", line);
+    }
+
+    private static void ValidateConsoleEncoding(Encoding encoding)
     {
         Assert.NotNull(encoding);
 
@@ -231,12 +268,20 @@ public class ReadAndWrite
 
             fixed (char* charsPtr = outputArr)
             {
-                len = encoding.GetChars(bytesPtr, strAsBytes.Length, charsPtr, outputArr.Length);
-                Assert.Equal(str, new string(charsPtr, 0, len));
-                Assert.Equal(len, encoding.GetCharCount(bytesPtr, strAsBytes.Length));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    len = encoding.GetChars(bytesPtr, strAsBytes.Length, charsPtr, outputArr.Length);
+                    Assert.Equal(str, new string(charsPtr, 0, len));
+                    Assert.Equal(len, encoding.GetCharCount(bytesPtr, strAsBytes.Length));
+                }
             }
 
-            Assert.Equal(str, encoding.GetString(bytesPtr, strAsBytes.Length));
+            // SAFETY: To be audited
+            unsafe
+            {
+                Assert.Equal(str, encoding.GetString(bytesPtr, strAsBytes.Length));
+            }
         }
 
         Assert.Equal(strAsBytes, encoding.GetBytes(strAsChars));
@@ -245,13 +290,21 @@ public class ReadAndWrite
         Assert.Equal(strAsBytes.Length, encoding.GetByteCount(strAsChars, 0, strAsChars.Length));
         fixed (char* charsPtr = strAsChars)
         {
-            Assert.Equal(strAsBytes.Length, encoding.GetByteCount(charsPtr, strAsChars.Length));
+            // SAFETY: To be audited
+            unsafe
+            {
+                Assert.Equal(strAsBytes.Length, encoding.GetByteCount(charsPtr, strAsChars.Length));
+            }
 
             byte[] outputArr = new byte[encoding.GetMaxByteCount(strAsChars.Length)];
             Assert.Equal(strAsBytes.Length, encoding.GetBytes(strAsChars, 0, strAsChars.Length, outputArr, 0));
             fixed (byte* bytesPtr = outputArr)
             {
-                Assert.Equal(strAsBytes.Length, encoding.GetBytes(charsPtr, strAsChars.Length, bytesPtr, outputArr.Length));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Assert.Equal(strAsBytes.Length, encoding.GetBytes(charsPtr, strAsChars.Length, bytesPtr, outputArr.Length));
+                }
             }
             Assert.Equal(strAsBytes.Length, encoding.GetBytes(str, 0, str.Length, outputArr, 0));
         }
@@ -259,7 +312,7 @@ public class ReadAndWrite
 
     [Fact]
     [SkipOnPlatform(TestPlatforms.Browser | TestPlatforms.iOS | TestPlatforms.MacCatalyst | TestPlatforms.tvOS, "Not supported on Browser, iOS, MacCatalyst, or tvOS.")]
-    public static unsafe void OutputEncodingPreamble()
+    public static void OutputEncodingPreamble()
     {
         Encoding curEncoding = Console.OutputEncoding;
 
@@ -282,7 +335,7 @@ public class ReadAndWrite
 
     [Fact]
     [SkipOnPlatform(TestPlatforms.Browser | TestPlatforms.iOS | TestPlatforms.MacCatalyst | TestPlatforms.tvOS, "Not supported on Browser, iOS, MacCatalyst, or tvOS.")]
-    public static unsafe void OutputEncoding()
+    public static void OutputEncoding()
     {
         Encoding curEncoding = Console.OutputEncoding;
 
@@ -413,5 +466,21 @@ public class ReadAndWrite
     public static void OpenStandardError_NegativeBufferSize_ThrowsArgumentOutOfRangeException()
     {
         AssertExtensions.Throws<ArgumentOutOfRangeException>("bufferSize", () => Console.OpenStandardError(-1));
+    }
+
+    [Fact]
+    [SkipOnPlatform(TestPlatforms.Browser | TestPlatforms.iOS | TestPlatforms.MacCatalyst | TestPlatforms.tvOS, "Not supported on Browser, iOS, MacCatalyst, or tvOS.")]
+    public static async Task FlushOnStreams_Nop()
+    {
+        using Stream input = Console.OpenStandardInput();
+        using Stream output = Console.OpenStandardOutput();
+        using Stream error = Console.OpenStandardError();
+
+        foreach (Stream s in new[] { input, output, error })
+        {
+            s.Flush();
+            await s.FlushAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await s.FlushAsync(new CancellationToken(canceled: true)));
+        }
     }
 }

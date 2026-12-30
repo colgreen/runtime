@@ -1,10 +1,11 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Microsoft.Win32;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
+using Microsoft.Win32;
 
 namespace System.IO.Ports
 {
@@ -56,21 +57,23 @@ namespace System.IO.Ports
         private int _writeBufferSize = DefaultWriteBufferSize;
 
         // ---------- members for internal support ---------*
-        private SerialStream _internalSerialStream;
+        private SerialStream? _internalSerialStream;
         private byte[] _inBuffer = new byte[DefaultBufferSize];
         private int _readPos;    // position of next byte to read in the read buffer.  readPos <= readLen
         private int _readLen;    // position of first unreadable byte => CachedBytesToRead is the number of readable bytes left.
         private readonly char[] _oneChar = new char[1];
-        private char[] _singleCharBuffer;
+        private char[]? _singleCharBuffer;
 
-        public event SerialErrorReceivedEventHandler ErrorReceived;
-        public event SerialPinChangedEventHandler PinChanged;
+        public event SerialErrorReceivedEventHandler? ErrorReceived;
 
-        // handler for the underlying stream
+        // handlers for the underlying stream
         private readonly SerialDataReceivedEventHandler _dataReceivedHandler;
+        private readonly SerialPinChangedEventHandler _pinChangedHandler;
 
-        private SerialDataReceivedEventHandler _dataReceived;
-        public event SerialDataReceivedEventHandler DataReceived
+        private SerialDataReceivedEventHandler? _dataReceived;
+        private SerialPinChangedEventHandler? _pinChanged;
+
+        public event SerialDataReceivedEventHandler? DataReceived
         {
             add
             {
@@ -94,6 +97,35 @@ namespace System.IO.Ports
                     if (_internalSerialStream != null)
                     {
                         _internalSerialStream.DataReceived -= _dataReceivedHandler;
+                    }
+                }
+            }
+        }
+
+        public event SerialPinChangedEventHandler? PinChanged
+        {
+            add
+            {
+                bool wasNull = _pinChanged == null;
+                _pinChanged += value;
+
+                if (wasNull)
+                {
+                    if (_internalSerialStream != null)
+                    {
+                        _internalSerialStream.PinChanged += _pinChangedHandler;
+                    }
+                }
+            }
+            remove
+            {
+                _pinChanged -= value;
+
+                if (_pinChanged == null)
+                {
+                    if (_internalSerialStream != null)
+                    {
+                        _internalSerialStream.PinChanged -= _pinChangedHandler;
                     }
                 }
             }
@@ -304,6 +336,7 @@ namespace System.IO.Ports
             }
         }
 
+        [MemberNotNullWhen(true, nameof(_internalSerialStream))]
         public bool IsOpen
         {
             // true only if the Open() method successfully called on this SerialPort object, without Close() being called more recently.
@@ -511,6 +544,7 @@ namespace System.IO.Ports
         public SerialPort()
         {
             _dataReceivedHandler = new SerialDataReceivedEventHandler(CatchReceivedEvents);
+            _pinChangedHandler = CatchPinChangedEvents;
         }
 
         public SerialPort(IContainer container) : this()
@@ -563,6 +597,7 @@ namespace System.IO.Ports
                 if (IsOpen)
                 {
                     _internalSerialStream.DataReceived -= _dataReceivedHandler;
+                    _internalSerialStream.PinChanged -= _pinChangedHandler;
                     _internalSerialStream.Flush();
                     _internalSerialStream.Close();
                     _internalSerialStream = null;
@@ -601,7 +636,11 @@ namespace System.IO.Ports
             _internalSerialStream.SetBufferSizes(_readBufferSize, _writeBufferSize);
 
             _internalSerialStream.ErrorReceived += new SerialErrorReceivedEventHandler(CatchErrorEvents);
-            _internalSerialStream.PinChanged += new SerialPinChangedEventHandler(CatchPinChangedEvents);
+
+            if (_pinChanged != null)
+            {
+                _internalSerialStream.PinChanged += _pinChangedHandler;
+            }
 
             if (_dataReceived != null)
             {
@@ -855,7 +894,7 @@ namespace System.IO.Ports
 
             // There are lots of checks to determine if this really is a single byte encoding with no
             // funky fallbacks that would make it not single byte
-            DecoderReplacementFallback fallback = _encoding.DecoderFallback as DecoderReplacementFallback;
+            DecoderReplacementFallback? fallback = _encoding.DecoderFallback as DecoderReplacementFallback;
             if (_encoding.IsSingleByte && _encoding.GetMaxCharCount(bytesToRead) == bytesToRead &&
                 fallback != null && fallback.MaxCharCount == 1)
             {
@@ -963,7 +1002,21 @@ namespace System.IO.Ports
                 Buffer.BlockCopy(_inBuffer, _readPos, bytesReceived, 0, CachedBytesToRead);
             }
 
-            _internalSerialStream.Read(bytesReceived, CachedBytesToRead, bytesReceived.Length - (CachedBytesToRead));    // get everything
+#if NET
+            _internalSerialStream.ReadExactly(bytesReceived, CachedBytesToRead, bytesReceived.Length - CachedBytesToRead);    // get everything
+#else
+            int readCount = bytesReceived.Length - CachedBytesToRead;
+            int totalRead = 0;
+            while (totalRead < readCount)
+            {
+                int bytesRead = _internalSerialStream.Read(bytesReceived, CachedBytesToRead + totalRead, readCount - totalRead);
+                if (bytesRead <= 0)
+                {
+                    throw new EndOfStreamException();
+                }
+                totalRead += bytesRead;
+            }
+#endif
 
             // Read full characters and leave partial input in the buffer. Encoding.GetCharCount doesn't work because
             // it returns fallback characters on partial input, meaning that it overcounts. Instead, we use
@@ -1024,11 +1077,8 @@ namespace System.IO.Ports
 
             _readLen += _internalSerialStream.Read(_inBuffer, _readLen, bytesInStream);
 
-            if (_singleCharBuffer == null)
-            {
-                // This is somewhat of an approximate guesstimate to get the max char[] size needed to encode a single character
-                _singleCharBuffer = new char[_maxByteCountForSingleChar];
-            }
+            // This is somewhat of an approximate guesstimate to get the max char[] size needed to encode a single character
+            _singleCharBuffer ??= new char[_maxByteCountForSingleChar];
 
             try
             {
@@ -1123,13 +1173,11 @@ namespace System.IO.Ports
         }
 
         // Writes string to output, no matter string's length.
-        public void Write(string text)
+        public void Write(string? text)
         {
             if (!IsOpen)
                 throw new InvalidOperationException(SR.Port_not_open);
-            if (text == null)
-                throw new ArgumentNullException(nameof(text));
-            if (text.Length == 0) return;
+            if (string.IsNullOrEmpty(text)) return;
             byte[] bytesToWrite;
 
             bytesToWrite = _encoding.GetBytes(text);
@@ -1176,20 +1224,19 @@ namespace System.IO.Ports
             _internalSerialStream.Write(buffer, offset, count, _writeTimeout);
         }
 
-        public void WriteLine(string text)
+        public void WriteLine(string? text)
         {
             Write(text + NewLine);
         }
 
-#pragma warning disable CA2002
         // ----- SECTION: internal utility methods ----------------*
 
         // included here just to use the event filter to block unwanted invocations of the Serial Port's events.
         // Plus, this enforces the requirement on the received event that the number of buffered bytes >= receivedBytesThreshold
         private void CatchErrorEvents(object src, SerialErrorReceivedEventArgs e)
         {
-            SerialErrorReceivedEventHandler eventHandler = ErrorReceived;
-            SerialStream stream = _internalSerialStream;
+            SerialErrorReceivedEventHandler? eventHandler = ErrorReceived;
+            SerialStream? stream = _internalSerialStream;
 
             if ((eventHandler != null) && (stream != null))
             {
@@ -1203,8 +1250,8 @@ namespace System.IO.Ports
 
         private void CatchPinChangedEvents(object src, SerialPinChangedEventArgs e)
         {
-            SerialPinChangedEventHandler eventHandler = PinChanged;
-            SerialStream stream = _internalSerialStream;
+            SerialPinChangedEventHandler? eventHandler = _pinChanged;
+            SerialStream? stream = _internalSerialStream;
 
             if ((eventHandler != null) && (stream != null))
             {
@@ -1218,8 +1265,8 @@ namespace System.IO.Ports
 
         private void CatchReceivedEvents(object src, SerialDataReceivedEventArgs e)
         {
-            SerialDataReceivedEventHandler eventHandler = _dataReceived;
-            SerialStream stream = _internalSerialStream;
+            SerialDataReceivedEventHandler? eventHandler = _dataReceived;
+            SerialStream? stream = _internalSerialStream;
 
             if ((eventHandler != null) && (stream != null))
             {
@@ -1253,7 +1300,6 @@ namespace System.IO.Ports
                 }
             }
         }
-#pragma warning restore CA2002
 
         private void CompactBuffer()
         {

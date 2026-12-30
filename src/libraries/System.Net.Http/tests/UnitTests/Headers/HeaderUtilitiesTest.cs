@@ -12,8 +12,8 @@ namespace System.Net.Http.Tests
         [Fact]
         public void AreEqualCollections_UseSetOfEqualCollections_ReturnsTrue()
         {
-            ObjectCollection<NameValueHeaderValue> x = new ObjectCollection<NameValueHeaderValue>();
-            ObjectCollection<NameValueHeaderValue> y = new ObjectCollection<NameValueHeaderValue>();
+            var x = new UnvalidatedObjectCollection<NameValueHeaderValue>();
+            var y = new UnvalidatedObjectCollection<NameValueHeaderValue>();
 
             Assert.True(HeaderUtilities.AreEqualCollections(x, y));
 
@@ -34,8 +34,8 @@ namespace System.Net.Http.Tests
         [Fact]
         public void AreEqualCollections_UseSetOfNotEqualCollections_ReturnsFalse()
         {
-            ObjectCollection<NameValueHeaderValue> x = new ObjectCollection<NameValueHeaderValue>();
-            ObjectCollection<NameValueHeaderValue> y = new ObjectCollection<NameValueHeaderValue>();
+            var x = new UnvalidatedObjectCollection<NameValueHeaderValue>();
+            var y = new UnvalidatedObjectCollection<NameValueHeaderValue>();
 
             Assert.True(HeaderUtilities.AreEqualCollections(x, y), "Expected '<empty>' == '<empty>'");
 
@@ -82,7 +82,7 @@ namespace System.Net.Http.Tests
             HeaderUtilities.CheckValidQuotedString("\"x\"", "param");
             HeaderUtilities.CheckValidQuotedString("\"x y\"", "param");
 
-            AssertExtensions.Throws<ArgumentException>("param", () => { HeaderUtilities.CheckValidQuotedString(null, "param"); });
+            AssertExtensions.Throws<ArgumentNullException>("param", () => { HeaderUtilities.CheckValidQuotedString(null, "param"); });
             AssertExtensions.Throws<ArgumentException>("param", () => { HeaderUtilities.CheckValidQuotedString("", "param"); });
             Assert.Throws<FormatException>(() => { HeaderUtilities.CheckValidQuotedString("\"x", "param"); });
             Assert.Throws<FormatException>(() => { HeaderUtilities.CheckValidQuotedString("\"x\"y", "param"); });

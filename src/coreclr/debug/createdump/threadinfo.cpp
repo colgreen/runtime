@@ -7,10 +7,6 @@
 #define THUMB_CODE 1
 #endif
 
-#ifndef __GLIBC__
-typedef int __ptrace_request;
-#endif
-
 extern CrashInfo* g_crashInfo;
 
 // Helper for UnwindNativeFrames
@@ -20,14 +16,17 @@ GetFrameLocation(CONTEXT* pContext, uint64_t* ip, uint64_t* sp)
 #if defined(__x86_64__)
     *ip = pContext->Rip;
     *sp = pContext->Rsp;
-#elif defined(__i386__)
-    *ip = pContext->Eip;
-    *sp = pContext->Esp;
 #elif defined(__aarch64__)
     *ip = pContext->Pc;
     *sp = pContext->Sp;
 #elif defined(__arm__)
     *ip = pContext->Pc & ~THUMB_CODE;
+    *sp = pContext->Sp;
+#elif defined(__riscv)
+    *ip = pContext->Pc;
+    *sp = pContext->Sp;
+#elif defined(__loongarch64)
+    *ip = pContext->Pc;
     *sp = pContext->Sp;
 #endif
 }
@@ -45,6 +44,8 @@ ThreadInfo::UnwindNativeFrames(CONTEXT* pContext)
     uint64_t previousSp = 0;
     uint64_t previousIp = 0;
     int ipMatchCount = 0;
+    bool isSignalFrame = false;
+    bool crossedSignalTrampoline = false;
 
     // For each native frame, add a page around the IP and any unwind info not already
     // added in VisitProgramHeader (Linux) and VisitSection (MacOS) to the dump.
@@ -53,9 +54,28 @@ ThreadInfo::UnwindNativeFrames(CONTEXT* pContext)
         uint64_t ip = 0, sp = 0;
         GetFrameLocation(pContext, &ip, &sp);
 
-        if (ip == 0 || sp <= previousSp) {
+#if defined(__aarch64__)
+        // ARM64 can have frames with the same SP but different IPs. Increment sp so it gets added to the stack
+        // frames in the correct order and to prevent the below loop termination on non-increasing sp. Since stack
+        // pointers are always 8 byte align, this increase is masked off in StackFrame::StackPointer() to get the
+        // original stack pointer.
+        if (sp == previousSp && ip != previousIp)
+        {
+            sp++;
+        }
+#endif
+        // When a signal handler uses SA_ONSTACK (alternate signal stack), the SP can legitimately
+        // decrease when unwinding crosses the signal trampoline back to the original thread stack.
+        // Allow the SP decrease if the current frame is a signal trampoline (detected by the
+        // previous unwind call) and we haven't already crossed one (limit to one crossing to
+        // bound corruption damage).
+        if (ip == 0 || sp == 0 || (sp <= previousSp && (!isSignalFrame || crossedSignalTrampoline))) {
             TRACE_VERBOSE("Unwind: sp not increasing or ip == 0 sp %p ip %p\n", (void*)sp, (void*)ip);
             break;
+        }
+        if (sp < previousSp)
+        {
+            crossedSignalTrampoline = true;
         }
         // Break out of the endless loop if the IP matches over a 1000 times. This is a fallback
         // behavior of libunwind when the module the IP is in doesn't have unwind info and for
@@ -88,8 +108,9 @@ ThreadInfo::UnwindNativeFrames(CONTEXT* pContext)
 
         // Unwind the native frame adding all the memory accessed to the core dump via the read memory adapter.
         ULONG64 functionStart;
-        if (!PAL_VirtualUnwindOutOfProc(pContext, nullptr, &functionStart, baseAddress, ReadMemoryAdapter)) {
-            TRACE("Unwind: PAL_VirtualUnwindOutOfProc returned false\n");
+        isSignalFrame = false;
+        if (!VirtualUnwindOutOfProc(pContext, &functionStart, baseAddress, ReadMemoryAdapter, &isSignalFrame)) {
+            TRACE("Unwind: VirtualUnwindOutOfProc returned false\n");
             break;
         }
 
@@ -170,10 +191,10 @@ ThreadInfo::UnwindThread(IXCLRDataProcess* pClrDataProcess, ISOSDacInterface* pS
                     ReleaseHolder<IXCLRDataTypeInstance> pExceptionType;
                     if (SUCCEEDED(pExceptionValue->GetType(&pExceptionType)))
                     {
-                        ArrayHolder<WCHAR> typeName = new WCHAR[MAX_LONGPATH + 1];
-                        if (SUCCEEDED(pExceptionType->GetName(0, MAX_LONGPATH, nullptr, typeName.GetPtr())))
+                        WStringHolder typeName(new WCHAR[MAX_LONGPATH + 1]);
+                        if (SUCCEEDED(pExceptionType->GetName(0, MAX_LONGPATH, nullptr, typeName)))
                         {
-                            m_exceptionType = FormatString("%S", typeName.GetPtr());
+                            m_exceptionType = ConvertString(typeName);
                             TRACE("Unwind: exception type %s\n", m_exceptionType.c_str());
                         }
                     }
@@ -245,7 +266,7 @@ ThreadInfo::GatherStackFrames(CONTEXT* pContext, IXCLRDataStackWalk* pStackwalk)
                 {
                     TRACE("Unwind: GetTokenAndScope sp %p ip %p FAILED\n", (void*)sp, (void*)ip);
                 }
-                if (FAILED(pMethod->GetILOffsetsByAddress(ip, 1, NULL, &ilOffset)))
+                if (FAILED(pMethod->GetILOffsetsByAddress(ip, 1, nullptr, &ilOffset)))
                 {
                     TRACE("Unwind: GetILOffsetsByAddress sp %p ip %p FAILED\n", (void*)sp, (void*)ip);
                 }
@@ -271,15 +292,16 @@ ThreadInfo::GatherStackFrames(CONTEXT* pContext, IXCLRDataStackWalk* pStackwalk)
     }
 
     // Add managed stack frame for the crash info notes
-    StackFrame frame(moduleAddress, ip, sp, pMethod.Detach(), nativeOffset, token, ilOffset);
+    StackFrame frame(moduleAddress, ip, sp, pMethod, nativeOffset, token, ilOffset);
+    pMethod.Detach();
     AddStackFrame(frame);
 }
 
-// This function deals with two types of frames: duplicate stack frames (SP is equal) and repeated frames (IP is 
+// This function deals with two types of frames: duplicate stack frames (SP is equal) and repeated frames (IP is
 // equal) because of a stack overflow.
-// 
+//
 // The list of constraints:
-// 
+//
 // 1) The StackFrame is immutable i.e. can't add some kind of repeat count to the frame. Making it mutable is big hassle.
 // 2) The native unwinding can repeat the same frame SP/IP. These frames are not counted as repeated stack overflow ones.
 // 3) Only add the repeated stack overflow frames once to frames set. This saves time and memory.
@@ -324,7 +346,7 @@ ThreadInfo::AddStackFrame(const StackFrame& frame)
             }
         }
 
-        // Add the non-duplicate and (if stack overflow) non-repeating frames to set 
+        // Add the non-duplicate and (if stack overflow) non-repeating frames to set
         std::pair<std::set<StackFrame>::iterator, bool> result = m_frames.insert(frame);
         assert(result.second);
 
@@ -343,7 +365,7 @@ ThreadInfo::AddStackFrame(const StackFrame& frame)
             {
                 framesRepeated++;
             }
-            // The total number of individually repeated frames has to be greater than the number of frames in the repeating sequence 
+            // The total number of individually repeated frames has to be greater than the number of frames in the repeating sequence
             m_repeatedFrames = framesRepeated > 0 && m_repeatedFrames >= framesRepeated ? (m_repeatedFrames / framesRepeated) + 1 : 0;
         }
     }
@@ -359,14 +381,14 @@ ThreadInfo::GetThreadStack()
     {
         MemoryRegion search(0, startAddress, startAddress + PAGE_SIZE);
         const MemoryRegion* region = CrashInfo::SearchMemoryRegions(m_crashInfo.OtherMappings(), search);
-        if (region != nullptr) {
-
+        if (region != nullptr)
+        {
             // Use the mapping found for the size of the thread's stack
             size = region->EndAddress() - startAddress;
 
             if (g_diagnostics)
             {
-                TRACE("Thread %04x stack found in other mapping (size %08zx): ", m_tid, size);
+                TRACE("Thread %04x stack found in other mapping (size %08zx): ", Tid(), size);
                 region->Trace();
             }
         }
@@ -374,6 +396,12 @@ ThreadInfo::GetThreadStack()
     }
     else
     {
-        TRACE("Thread %04x null stack pointer\n", m_tid);
+        TRACE("Thread %04x null stack pointer\n", Tid());
     }
+}
+
+bool
+ThreadInfo::IsCrashThread() const
+{
+    return Tid() == m_crashInfo.CrashThread();
 }

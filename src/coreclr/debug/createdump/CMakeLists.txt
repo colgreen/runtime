@@ -14,7 +14,9 @@ if(CLR_CMAKE_HOST_WIN32)
 
     set(CREATEDUMP_SOURCES
         main.cpp
-        dumpname.cpp
+        createdumpmain.cpp
+        shared/createdumpcore.cpp
+        shared/dumpname.cpp
         createdumpwindows.cpp
         createdump.rc
     )
@@ -24,15 +26,23 @@ if(CLR_CMAKE_HOST_WIN32)
     )
 
     target_link_libraries(createdump
+        PRIVATE
         kernel32.lib
         ${STATIC_MT_CRT_LIB}
         advapi32.lib
         version.lib
         dbghelp.lib
         ws2_32.lib
+        ntdll.lib
     )
 
 else(CLR_CMAKE_HOST_WIN32)
+
+    if(NOT DEFINED ENV{ROOTFS_DIR})
+      include_directories(SYSTEM /usr/local/include)
+    elseif (CLR_CMAKE_TARGET_FREEBSD)
+      include_directories(SYSTEM $ENV{ROOTFS_DIR}/usr/local/include)
+    endif()
 
     include(configure.cmake)
 
@@ -47,50 +57,97 @@ else(CLR_CMAKE_HOST_WIN32)
       endif(CLR_CMAKE_HOST_OSX)
     endif (CORECLR_SET_RPATH)
 
-    add_definitions(-DPAL_STDCPP_COMPAT)
-
     # This is so we can include "version.c"
     include_directories(${CMAKE_BINARY_DIR})
 
+    set(CREATEDUMP_SHARED_SOURCES
+        shared/createdumpcore.cpp
+        shared/dumpname.cpp
+        shared/processinfo.cpp
+        shared/dumpwriter.cpp
+    )
+
     set(CREATEDUMP_SOURCES
-        main.cpp
-        dumpname.cpp
+        createdumpmain.cpp
         createdumpunix.cpp
         crashinfo.cpp
         threadinfo.cpp
         datatarget.cpp
-        dumpwriter.cpp
         crashreportwriter.cpp
+        remoteunwind.cpp
+        ${CREATEDUMP_SHARED_SOURCES}
     )
 
 if(CLR_CMAKE_HOST_OSX)
-    add_executable_clr(createdump
+    add_library_clr(createdump_static
+        STATIC
         crashinfomac.cpp
         threadinfomac.cpp
-        dumpwritermacho.cpp
+        shared/dumpwritermacho.cpp
         ${CREATEDUMP_SOURCES}
     )
 else()
-    add_executable_clr(createdump
+    set(CREATEDUMP_SHARED_LINUX_SOURCES
+        shared/processinfounix.cpp
+        shared/createdumpunixcore.cpp
+        shared/dumpwriterelf.cpp
+        shared/threadsnapshot.cpp
+    )
+
+    add_library_clr(createdump_static
+        STATIC
         crashinfounix.cpp
         threadinfounix.cpp
-        dumpwriterelf.cpp
+        ${CREATEDUMP_SHARED_LINUX_SOURCES}
         ${CREATEDUMP_SOURCES}
-        ${PAL_REDEFINES_FILE}
     )
-    add_dependencies(createdump pal_redefines_file)
 endif(CLR_CMAKE_HOST_OSX)
+target_link_libraries(createdump_static PRIVATE minipal)
+
+if(CLR_CMAKE_HOST_APPLE OR NOT CLR_CMAKE_USE_SYSTEM_LIBUNWIND)
+    target_include_directories(createdump_static PRIVATE
+        ${CLR_SRC_NATIVE_DIR}/external/libunwind/include
+        ${CLR_SRC_NATIVE_DIR}/external/libunwind/include/tdep
+        ${CLR_ARTIFACTS_OBJ_DIR}/external/libunwind/include
+        ${CLR_ARTIFACTS_OBJ_DIR}/external/libunwind/include/tdep
+    )
+endif()
+
+if(CLR_CMAKE_HOST_APPLE)
+    # The OS libunwind has no remote unwinding support, so link the remote-only build of the bundled one.
+    target_sources(createdump_static PRIVATE $<TARGET_OBJECTS:libunwind_dac>)
+    target_compile_definitions(createdump_static PRIVATE UNW_REMOTE_ONLY)
+elseif(CLR_CMAKE_USE_SYSTEM_LIBUNWIND)
+    find_unwind_libs(UNWIND_LIBS)
+    target_compile_definitions(createdump_static PRIVATE FEATURE_USE_SYSTEM_LIBUNWIND)
+    target_link_libraries(createdump_static PUBLIC ${UNWIND_LIBS})
+else()
+    target_sources(createdump_static PRIVATE $<TARGET_OBJECTS:libunwind>)
+endif()
+
+    add_executable_clr(createdump
+        main.cpp
+        createdumppal.cpp
+    )
 
     target_link_libraries(createdump
+        PRIVATE
+        createdump_static
         corguids
         dbgutil
-        # share the PAL in the dac module
-        mscordaccore
-        dl
+        ${CMAKE_DL_LIBS}
     )
 
-    add_dependencies(createdump mscordaccore)
-
 endif(CLR_CMAKE_HOST_WIN32)
+
+target_link_libraries(createdump PRIVATE minipal)
+
+if(CLR_CMAKE_TARGET_OSX)
+    set_macos_bundle_identifier(createdump com.microsoft.dotnet.createdump)
+endif()
+
+if (CLR_CMAKE_HOST_APPLE)
+    adhoc_sign_with_entitlements(createdump "${CLR_ENG_NATIVE_DIR}/createdump-entitlements.plist")
+endif()
 
 install_clr(TARGETS createdump DESTINATIONS . sharedFramework COMPONENT runtime)

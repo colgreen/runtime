@@ -194,7 +194,7 @@ HRESULT GetAppDomainStaticAddress::ModuleUnloadStarted(ModuleID moduleId)
             {
                 if (DEBUG_OUT)
                 {
-                    printf("ClassID 0x%" PRIxPTR " being removed due to parent module unloading\n", classId);
+                    printf("ClassID 0x%" PRIxPTR " being removed due to parent module unloading\n", (uintptr_t)classId);
                 }
 
                 it = classADMap.erase(it);
@@ -211,7 +211,7 @@ HRESULT GetAppDomainStaticAddress::ModuleUnloadStarted(ModuleID moduleId)
 
                 if (DEBUG_OUT)
                 {
-                    printf("Checking generic argument 0x%" PRIxPTR " of class 0x%" PRIxPTR "\n", typeArg, classId);
+                    printf("Checking generic argument 0x%" PRIxPTR " of class 0x%" PRIxPTR "\n", (uintptr_t)typeArg, (uintptr_t)classId);
                 }
 
                 hr = pCorProfilerInfo->GetClassIDInfo(typeArg, &typeArgModId, NULL);
@@ -255,8 +255,8 @@ HRESULT GetAppDomainStaticAddress::ClassLoadFinished(ClassID classId, HRESULT hr
 
     HRESULT hr = S_OK;
 
-    ThreadID threadId = NULL;
-    AppDomainID appDomainId = NULL;
+    ThreadID threadId = 0;
+    AppDomainID appDomainId = 0;
     CorElementType baseElemType;
     ClassID        baseClassId;
     ULONG          cRank;
@@ -285,7 +285,7 @@ HRESULT GetAppDomainStaticAddress::ClassLoadFinished(ClassID classId, HRESULT hr
     hr = pCorProfilerInfo->GetThreadAppDomain(threadId, &appDomainId);
     if (FAILED(hr))
     {
-        printf("GetThreadAppDomain returned 0x%x for ThreadID 0x%" PRIxPTR "\n", hr, threadId);
+        printf("GetThreadAppDomain returned 0x%x for ThreadID 0x%" PRIxPTR "\n", hr, (uintptr_t)threadId);
         ++failures;
         return hr;
     }
@@ -298,12 +298,12 @@ HRESULT GetAppDomainStaticAddress::ClassLoadFinished(ClassID classId, HRESULT hr
                                           &modId,
                                           NULL,
                                           NULL,
-                                          NULL,
+                                          0,
                                           NULL,
                                           NULL);
     if (FAILED(hr))
     {
-        printf("GetClassIDInfo2 returned 0x%x for ClassID 0x%" PRIxPTR "\n", hr, classId);
+        printf("GetClassIDInfo2 returned 0x%x for ClassID 0x%" PRIxPTR "\n", hr, (uintptr_t)classId);
         ++failures;
     }
 
@@ -320,6 +320,15 @@ HRESULT GetAppDomainStaticAddress::ClassLoadFinished(ClassID classId, HRESULT hr
 HRESULT GetAppDomainStaticAddress::ClassUnloadStarted(ClassID classId)
 {
     SHUTDOWNGUARD();
+
+    // We don't care about array classes, so skip them.
+    CorElementType baseElemType;
+    ClassID        baseClassId;
+    ULONG          cRank;
+    if (pCorProfilerInfo->IsArrayClass(classId, &baseElemType, &baseClassId, &cRank) == S_OK)
+    {
+        return S_OK;
+    }
 
     lock_guard<mutex> guard(classADMapLock);
 
@@ -386,21 +395,21 @@ HRESULT GetAppDomainStaticAddress::GarbageCollectionFinished()
 
         if (DEBUG_OUT)
         {
-            printf("Calling GetClassIDInfo2 on classId 0x%" PRIxPTR "\n", classId);
+            printf("Calling GetClassIDInfo2 on classId 0x%" PRIxPTR "\n", (uintptr_t)classId);
             fflush(stdout);
         }
 
-        ModuleID classModuleId = NULL;
+        ModuleID classModuleId = 0;
         hr = pCorProfilerInfo->GetClassIDInfo2(classId,
                                     &classModuleId,
                                     NULL,
                                     NULL,
-                                    NULL,
+                                    0,
                                     NULL,
                                     NULL);
         if (FAILED(hr))
         {
-            printf("GetClassIDInfo2 returned 0x%x for ClassID 0x%" PRIxPTR "\n", hr, classId);
+            printf("GetClassIDInfo2 returned 0x%x for ClassID 0x%" PRIxPTR "\n", hr, (uintptr_t)classId);
             ++failures;
             continue;
         }
@@ -418,19 +427,19 @@ HRESULT GetAppDomainStaticAddress::GarbageCollectionFinished()
         }
         else if (FAILED(hr))
         {
-            printf("GetModuleMetaData returned 0x%x  for ModuleID 0x%" PRIxPTR "\n", hr, classModuleId);
+            printf("GetModuleMetaData returned 0x%x  for ModuleID 0x%" PRIxPTR "\n", hr, (uintptr_t)classModuleId);
             ++failures;
             continue;
         }
 
         HCORENUM hEnum = NULL;
-        mdTypeDef token = NULL;
+        mdTypeDef token = 0;
         mdFieldDef fieldTokens[SHORT_LENGTH];
-        ULONG cTokens = NULL;
+        ULONG cTokens = 0;
 
         if (DEBUG_OUT)
         {
-            printf("Calling GetClassIDInfo2 (again?) on classId 0x%" PRIxPTR "\n", classId);
+            printf("Calling GetClassIDInfo2 (again?) on classId 0x%" PRIxPTR "\n", (uintptr_t)classId);
             fflush(stdout);
         }
 
@@ -439,7 +448,7 @@ HRESULT GetAppDomainStaticAddress::GarbageCollectionFinished()
                                             NULL,
                                             &token,
                                             NULL,
-                                            NULL,
+                                            0,
                                             NULL,
                                             NULL);
         if (hr == CORPROF_E_DATAINCOMPLETE)
@@ -469,13 +478,13 @@ HRESULT GetAppDomainStaticAddress::GarbageCollectionFinished()
 
         for (ULONG i = 0; i < cTokens; i++)
         {
-            mdTypeDef fieldClassToken = NULL;
+            mdTypeDef fieldClassToken = 0;
             WCHAR tokenName[256];
-            ULONG nameLength = NULL;
-            DWORD fieldAttributes = NULL;
-            PCCOR_SIGNATURE pvSig = NULL;
-            ULONG cbSig = NULL;
-            DWORD corElementType = NULL;
+            ULONG nameLength = 0;
+            DWORD fieldAttributes = 0;
+            PCCOR_SIGNATURE pvSig = 0;
+            ULONG cbSig = 0;
+            DWORD corElementType = 0;
 
             hr = pIMDImport->GetFieldProps(fieldTokens[i],
                                             &fieldClassToken,
@@ -513,7 +522,7 @@ HRESULT GetAppDomainStaticAddress::GarbageCollectionFinished()
 
                     if (DEBUG_OUT)
                     {
-                        printf("Calling GetAppDomainStaticAddress on classId=0x%" PRIxPTR "\n", classId);
+                        printf("Calling GetAppDomainStaticAddress on classId=0x%" PRIxPTR "\n", (uintptr_t)classId);
                         fflush(stdout);
                     }
 

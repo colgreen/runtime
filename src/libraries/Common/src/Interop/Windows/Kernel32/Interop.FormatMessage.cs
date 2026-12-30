@@ -15,8 +15,9 @@ internal static partial class Interop
         private const int FORMAT_MESSAGE_ALLOCATE_BUFFER = 0x00000100;
         private const int ERROR_INSUFFICIENT_BUFFER = 0x7A;
 
-        [DllImport(Libraries.Kernel32, CharSet = CharSet.Unicode, EntryPoint = "FormatMessageW", SetLastError = true, BestFitMapping = true, ExactSpelling = true)]
-        private static extern unsafe int FormatMessage(
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.Kernel32, EntryPoint = "FormatMessageW", SetLastError = true)]
+        private static unsafe partial int FormatMessage(
             int dwFlags,
             IntPtr lpSource,
             uint dwMessageId,
@@ -31,7 +32,7 @@ internal static partial class Interop
         internal static string GetMessage(int errorCode) =>
             GetMessage(errorCode, IntPtr.Zero);
 
-        internal static unsafe string GetMessage(int errorCode, IntPtr moduleHandle)
+        internal static string GetMessage(int errorCode, IntPtr moduleHandle)
         {
             int flags = FORMAT_MESSAGE_IGNORE_INSERTS | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_ARGUMENT_ARRAY;
             if (moduleHandle != IntPtr.Zero)
@@ -43,7 +44,12 @@ internal static partial class Interop
             Span<char> stackBuffer = stackalloc char[256]; // arbitrary stack limit
             fixed (char* bufferPtr = stackBuffer)
             {
-                int length = FormatMessage(flags, moduleHandle, unchecked((uint)errorCode), 0, bufferPtr, stackBuffer.Length, IntPtr.Zero);
+                int length;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    length = FormatMessage(flags, moduleHandle, unchecked((uint)errorCode), 0, bufferPtr, stackBuffer.Length, IntPtr.Zero);
+                }
                 if (length > 0)
                 {
                     return GetAndTrimString(stackBuffer.Slice(0, length));
@@ -58,15 +64,28 @@ internal static partial class Interop
                 IntPtr nativeMsgPtr = default;
                 try
                 {
-                    int length = FormatMessage(flags | FORMAT_MESSAGE_ALLOCATE_BUFFER, moduleHandle, unchecked((uint)errorCode), 0, &nativeMsgPtr, 0, IntPtr.Zero);
+                    int length;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        length = FormatMessage(flags | FORMAT_MESSAGE_ALLOCATE_BUFFER, moduleHandle, unchecked((uint)errorCode), 0, &nativeMsgPtr, 0, IntPtr.Zero);
+                    }
                     if (length > 0)
                     {
-                        return GetAndTrimString(new Span<char>((char*)nativeMsgPtr, length));
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            return GetAndTrimString(new ReadOnlySpan<char>((char*)nativeMsgPtr, length));
+                        }
                     }
                 }
                 finally
                 {
-                    Marshal.FreeHGlobal(nativeMsgPtr);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.FreeHGlobal(nativeMsgPtr);
+                    }
                 }
             }
 
@@ -74,7 +93,7 @@ internal static partial class Interop
             return $"Unknown error (0x{errorCode:x})";
         }
 
-        private static string GetAndTrimString(Span<char> buffer)
+        private static string GetAndTrimString(ReadOnlySpan<char> buffer)
         {
             int length = buffer.Length;
             while (length > 0 && buffer[length - 1] <= 32)

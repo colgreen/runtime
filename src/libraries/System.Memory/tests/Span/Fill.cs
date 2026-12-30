@@ -84,7 +84,7 @@ namespace System.SpanTests
 
             var span = new Span<string>(actual);
             span.Fill("d");
-            Assert.Equal<string>(expected, actual);
+            Assert.Equal(expected, actual);
         }
 
         [Fact]
@@ -105,7 +105,7 @@ namespace System.SpanTests
         }
 
         [Fact]
-        public static unsafe void FillNativeBytes()
+        public static void FillNativeBytes()
         {
             // Arrange
             int length = 50;
@@ -128,24 +128,41 @@ namespace System.SpanTests
                 byte initial = 1;
                 for (int i = 0; i < length; i++)
                 {
-                    *(ptr + i) = initial;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        *(ptr + i) = initial;
+                    }
                 }
                 const byte fill = 5;
-                var span = new Span<byte>(ptr, length);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    var span = new Span<byte>(ptr, length);
 
-                // Act
-                span.Fill(fill);
+                    // Act
+                    span.Fill(fill);
+                }
 
                 // Assert using custom code for perf and to avoid allocating extra memory
                 for (int i = 0; i < length; i++)
                 {
-                    var actual = *(ptr + i);
+                    byte actual;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        actual = *(ptr + i);
+                    }
                     Assert.Equal(fill, actual);
                 }
             }
             finally
             {
-                Marshal.FreeHGlobal(new IntPtr(ptr));
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.FreeHGlobal(new IntPtr(ptr));
+                }
             }
         }
 
@@ -177,6 +194,7 @@ namespace System.SpanTests
                 0x1111111111111111, 0x2222222222222222, 0x3333333333333333, 0x4444444444444444,
                 0x5555555555555555, 0x6666666666666666, 0x7777777777777777, 0x8888888888888888)); // 512-bit struct, no SIMD
             RunTest<MyRefContainingStruct>(new("Hello world!")); // struct contains refs, no SIMD
+            RunTest<int?>(42); // nullable type
 
             static void RunTest<T>(T value)
             {

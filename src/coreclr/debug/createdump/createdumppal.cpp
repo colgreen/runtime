@@ -1,0 +1,39 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+
+#include "createdump.h"
+
+#define INITGUID
+#include <guiddef.h>
+
+// Used by the ICLRDataTarget and ICLRDataEnumMemoryRegionsCallback implementations.
+DEFINE_GUID(IID_IUnknown, 0x00000000, 0x0000, 0x0000, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46);
+
+#if defined(HOST_ARM64)
+// Used by the PAL interlocked helpers.
+bool g_arm64_atomics_present = false;
+#endif
+
+//
+// Used by _ASSERTE
+//
+
+#ifdef _DEBUG
+VOID
+PALAPI
+DebugBreak()
+{
+    abort();
+}
+
+#endif // DEBUG
+
+// createdump_static registers this callback when embedded in a host that owns a PAL.
+// The standalone createdump executable calls createdump_main directly.
+PALIMPORT
+VOID
+PALAPI
+PAL_SetCreateDumpCallback(
+    IN PCREATEDUMP_CALLBACK callback)
+{
+}

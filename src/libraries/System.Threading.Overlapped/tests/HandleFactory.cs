@@ -23,23 +23,28 @@ internal static partial class HandleFactory
         return CreateHandle(async:true, fileName:fileName);
     }
 
-    private static unsafe Win32Handle CreateHandle(bool async, string fileName)
+    private static Win32Handle CreateHandle(bool async, string fileName)
     {
-        Win32Handle handle = DllImport.CreateFile(
-            fileName,
-            DllImport.FileAccess.GenericWrite,
-            DllImport.FileShare.Write,
-            IntPtr.Zero,
-            DllImport.CreationDisposition.CreateAlways,
-            async ? DllImport.FileAttributes.Overlapped : DllImport.FileAttributes.Normal,
-            IntPtr.Zero);
+        Win32Handle handle;
+        // SAFETY: To be audited
+        unsafe
+        {
+            handle = DllImport.CreateFile(
+                fileName,
+                DllImport.FileAccess.GenericWrite,
+                DllImport.FileShare.Write,
+                IntPtr.Zero,
+                DllImport.CreationDisposition.CreateAlways,
+                async ? DllImport.FileAttributes.Overlapped : DllImport.FileAttributes.Normal,
+                IntPtr.Zero);
+        }
 
         if (!handle.IsInvalid)
         {
             return handle;
         }
 
-        int errorCode = Marshal.GetLastWin32Error();
+        int errorCode = Marshal.GetLastPInvokeError();
         string filePath = Path.GetFullPath(fileName);
         string message =
             $"CreateFile or CreateFile2 failed (error code {errorCode}): {new Win32Exception(errorCode).Message}{Environment.NewLine}" +

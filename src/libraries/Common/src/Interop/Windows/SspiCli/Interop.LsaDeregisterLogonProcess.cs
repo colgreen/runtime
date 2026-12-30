@@ -8,7 +8,8 @@ internal static partial class Interop
 {
     internal static partial class SspiCli
     {
-        [DllImport(Interop.Libraries.SspiCli)]
-        internal static extern int LsaDeregisterLogonProcess(IntPtr LsaHandle);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Interop.Libraries.SspiCli)]
+        internal static unsafe partial int LsaDeregisterLogonProcess(IntPtr LsaHandle);
     }
 }

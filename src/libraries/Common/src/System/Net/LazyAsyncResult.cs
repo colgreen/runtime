@@ -15,25 +15,10 @@ namespace System.Net
         private const int ForceAsyncCount = 50;
 
         // This is to avoid user mistakes when they queue another async op from a callback the completes sync.
-        [ThreadStatic]
-        private static ThreadContext? t_threadContext;
+        [field: ThreadStatic]
+        private static ThreadContext CurrentThreadContext => field ??= new();
 
-        private static ThreadContext CurrentThreadContext
-        {
-            get
-            {
-                ThreadContext? threadContext = t_threadContext;
-                if (threadContext == null)
-                {
-                    threadContext = new ThreadContext();
-                    t_threadContext = threadContext;
-                }
-
-                return threadContext;
-            }
-        }
-
-        private class ThreadContext
+        private sealed class ThreadContext
         {
             internal int _nestedIOCount;
         }
@@ -173,6 +158,7 @@ namespace System.Net
             }
         }
 
+#pragma warning disable CA1822
         // This allows ContextAwareResult to not let anyone trigger the CompletedSynchronously tripwire while the context is being captured.
         [Conditional("DEBUG")]
         protected void DebugProtectState(bool protect)
@@ -181,6 +167,7 @@ namespace System.Net
             _protectState = protect;
 #endif
         }
+#pragma warning restore CA1822
 
         // Interface property, returning synchronous completion status.
         public bool CompletedSynchronously

@@ -17,6 +17,7 @@ namespace Microsoft.CSharp.RuntimeBinder.Semantics
 
     internal readonly partial struct ExpressionBinder
     {
+        [RequiresDynamicCode(Binder.DynamicCodeWarning)]
         internal sealed class GroupToArgsBinder
         {
             private enum Result
@@ -300,10 +301,7 @@ namespace Microsoft.CSharp.RuntimeBinder.Semantics
                 dst.carg = src.carg;
                 dst.types = src.types;
                 dst.prgexpr.Clear();
-                for (int i = 0; i < src.prgexpr.Count; i++)
-                {
-                    dst.prgexpr.Add(src.prgexpr[i]);
-                }
+                dst.prgexpr.AddRange(src.prgexpr);
             }
 
             [RequiresUnreferencedCode(Binder.TrimmerWarning)]
@@ -347,10 +345,7 @@ namespace Microsoft.CSharp.RuntimeBinder.Semantics
 
                     // Record our best match in the memgroup as well. This is temporary.
 
-                    if (true)
-                    {
-                        ReportErrorsOnSuccess();
-                    }
+                    ReportErrorsOnSuccess();
 
                     return true;
                 }
@@ -701,10 +696,7 @@ namespace Microsoft.CSharp.RuntimeBinder.Semantics
                 }
 
                 // Success. Lets copy them in now.
-                for (int n = 0; n < index; n++)
-                {
-                    _pArguments.prgexpr.Add(pArguments[n]);
-                }
+                _pArguments.prgexpr.AddRange(pArguments.AsSpan(0, index));
                 CType[] prgTypes = new CType[@params.Count];
                 for (int n = 0; n < @params.Count; n++)
                 {
@@ -758,27 +750,18 @@ namespace Microsoft.CSharp.RuntimeBinder.Semantics
                     Name name = named.Name;
                     if (!methprop.ParameterNames.Contains(name))
                     {
-                        if (_pInvalidSpecifiedName == null)
-                        {
-                            _pInvalidSpecifiedName = name;
-                        }
+                        _pInvalidSpecifiedName ??= name;
                         return false;
                     }
                     else if (!currentPosition.Contains(name))
                     {
-                        if (_pNameUsedInPositionalArgument == null)
-                        {
-                            _pNameUsedInPositionalArgument = name;
-                        }
+                        _pNameUsedInPositionalArgument ??= name;
                         return false;
                     }
 
                     if (!names.Add(name))
                     {
-                        if (_pDuplicateSpecifiedName == null)
-                        {
-                            _pDuplicateSpecifiedName = name;
-                        }
+                        _pDuplicateSpecifiedName ??= name;
                         return false;
                     }
                 }
@@ -816,7 +799,7 @@ namespace Microsoft.CSharp.RuntimeBinder.Semantics
                 while (_HiddenTypes.Contains(_pCurrentType))
                 {
                     // Move through this type and get the next one.
-                    for (; iterator.CurrentType == _pCurrentType; iterator.MoveNext());
+                    for (; iterator.CurrentType == _pCurrentType; iterator.MoveNext()) ;
                     _pCurrentSym = iterator.CurrentSymbol;
                     _pCurrentType = iterator.CurrentType;
 

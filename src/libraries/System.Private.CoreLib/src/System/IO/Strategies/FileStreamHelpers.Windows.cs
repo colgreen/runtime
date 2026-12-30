@@ -14,9 +14,8 @@ namespace System.IO.Strategies
     // this type defines a set of stateless FileStream/FileStreamStrategy helper methods
     internal static partial class FileStreamHelpers
     {
-        // Async completion/return codes shared by:
-        // - AsyncWindowsFileStreamStrategy.ValueTaskSource
-        // - Net5CompatFileStreamStrategy.CompletionSource
+        // Async completion/return codes used by
+        // SafeFileHandle.OverlappedValueTaskSource
         internal static class TaskSourceCodes
         {
             internal const long NoResult = 0;
@@ -32,22 +31,31 @@ namespace System.IO.Strategies
                 new AsyncWindowsFileStreamStrategy(handle, access) :
                 new SyncWindowsFileStreamStrategy(handle, access);
 
-        private static FileStreamStrategy ChooseStrategyCore(string path, FileMode mode, FileAccess access, FileShare share, FileOptions options, long preallocationSize) =>
+        private static FileStreamStrategy ChooseStrategyCore(string path, FileMode mode, FileAccess access, FileShare share, FileOptions options, long preallocationSize, UnixFileMode? unixCreateMode) =>
             (options & FileOptions.Asynchronous) != 0 ?
-                new AsyncWindowsFileStreamStrategy(path, mode, access, share, options, preallocationSize) :
-                new SyncWindowsFileStreamStrategy(path, mode, access, share, options, preallocationSize);
+                new AsyncWindowsFileStreamStrategy(path, mode, access, share, options, preallocationSize, unixCreateMode) :
+                new SyncWindowsFileStreamStrategy(path, mode, access, share, options, preallocationSize, unixCreateMode);
 
         internal static void FlushToDisk(SafeFileHandle handle)
         {
             if (!Interop.Kernel32.FlushFileBuffers(handle))
             {
-                throw Win32Marshal.GetExceptionForLastWin32Error(handle.Path);
+                int errorCode = Marshal.GetLastPInvokeError();
+
+                // NOTE: unlike fsync() on Unix, the FlushFileBuffers() function on Windows doesn't
+                // support flushing handles opened for read-only access and will return an error. We
+                // ignore this error to harmonize the two platforms: i.e. users can flush handles
+                // opened for read-only access on BOTH platforms and no exception will be thrown.
+                if (errorCode != Interop.Errors.ERROR_ACCESS_DENIED)
+                {
+                    throw Win32Marshal.GetExceptionForLastWin32Error(handle.Path);
+                }
             }
         }
 
         internal static long Seek(SafeFileHandle handle, long offset, SeekOrigin origin, bool closeInvalidHandle = false)
         {
-            Debug.Assert(origin >= SeekOrigin.Begin && origin <= SeekOrigin.End, "origin >= SeekOrigin.Begin && origin <= SeekOrigin.End");
+            Debug.Assert(origin >= SeekOrigin.Begin && origin <= SeekOrigin.End);
 
             if (!Interop.Kernel32.SetFilePointerEx(handle, offset, out long ret, (uint)origin))
             {
@@ -96,7 +104,7 @@ namespace System.IO.Strategies
             return errorCode;
         }
 
-        internal static void Lock(SafeFileHandle handle, bool canWrite, long position, long length)
+        internal static void Lock(SafeFileHandle handle, bool _ /*canWrite*/, long position, long length)
         {
             int positionLow = unchecked((int)(position));
             int positionHigh = unchecked((int)(position >> 32));
@@ -122,29 +130,9 @@ namespace System.IO.Strategies
             }
         }
 
-        internal static unsafe void SetFileLength(SafeFileHandle handle, long length)
-        {
-            var eofInfo = new Interop.Kernel32.FILE_END_OF_FILE_INFO
-            {
-                EndOfFile = length
-            };
-
-            if (!Interop.Kernel32.SetFileInformationByHandle(
-                handle,
-                Interop.Kernel32.FileEndOfFileInfo,
-                &eofInfo,
-                (uint)sizeof(Interop.Kernel32.FILE_END_OF_FILE_INFO)))
-            {
-                int errorCode = Marshal.GetLastPInvokeError();
-                if (errorCode == Interop.Errors.ERROR_INVALID_PARAMETER)
-                    throw new ArgumentOutOfRangeException(nameof(length), SR.ArgumentOutOfRange_FileLengthTooBig);
-                throw Win32Marshal.GetExceptionForWin32Error(errorCode, handle.Path);
-            }
-        }
-
         internal static unsafe int ReadFileNative(SafeFileHandle handle, Span<byte> bytes, NativeOverlapped* overlapped, out int errorCode)
         {
-            Debug.Assert(handle != null, "handle != null");
+            Debug.Assert(handle != null);
 
             int r;
             int numBytesRead = 0;
@@ -246,40 +234,34 @@ namespace System.IO.Strategies
                         }
 
                         // If the operation did not synchronously succeed, it either failed or initiated the asynchronous operation.
-                        if (!synchronousSuccess)
+                        if (!synchronousSuccess && errorCode != Interop.Errors.ERROR_IO_PENDING)
                         {
-                            switch (errorCode)
+                            if (!RandomAccess.IsEndOfFile(errorCode, handle, readAwaitable._position))
                             {
-                                case Interop.Errors.ERROR_IO_PENDING:
-                                    // Async operation in progress.
-                                    break;
-                                case Interop.Errors.ERROR_BROKEN_PIPE:
-                                case Interop.Errors.ERROR_HANDLE_EOF:
-                                    // We're at or past the end of the file, and the overlapped callback
-                                    // won't be raised in these cases. Mark it as completed so that the await
-                                    // below will see it as such.
-                                    readAwaitable.MarkCompleted();
-                                    break;
-                                default:
-                                    // Everything else is an error (and there won't be a callback).
-                                    throw Win32Marshal.GetExceptionForWin32Error(errorCode, handle.Path);
+                                throw Win32Marshal.GetExceptionForWin32Error(errorCode, handle.Path);
                             }
+
+                            // We're at or past the end of the file, and the overlapped callback
+                            // won't be raised in these cases. Mark it as completed so that the await
+                            // below will see it as such.
+                            readAwaitable.MarkCompleted();
                         }
 
                         // Wait for the async operation (which may or may not have already completed), then throw if it failed.
                         await readAwaitable;
-                        switch (readAwaitable._errorCode)
+
+                        if (readAwaitable._errorCode != Interop.Errors.ERROR_SUCCESS)
                         {
-                            case 0: // success
-                                break;
-                            case Interop.Errors.ERROR_BROKEN_PIPE: // logically success with 0 bytes read (write end of pipe closed)
-                            case Interop.Errors.ERROR_HANDLE_EOF:  // logically success with 0 bytes read (read at end of file)
-                                Debug.Assert(readAwaitable._numBytes == 0, $"Expected 0 bytes read, got {readAwaitable._numBytes}");
-                                break;
-                            case Interop.Errors.ERROR_OPERATION_ABORTED: // canceled
+                            if (readAwaitable._errorCode == Interop.Errors.ERROR_OPERATION_ABORTED)
+                            {
                                 throw new OperationCanceledException(cancellationToken.IsCancellationRequested ? cancellationToken : new CancellationToken(true));
-                            default: // error
+                            }
+                            else if (!RandomAccess.IsEndOfFile((int)readAwaitable._errorCode, handle, readAwaitable._position))
+                            {
                                 throw Win32Marshal.GetExceptionForWin32Error((int)readAwaitable._errorCode, handle.Path);
+                            }
+
+                            Debug.Assert(readAwaitable._numBytes == 0, $"Expected 0 bytes read, got {readAwaitable._numBytes}");
                         }
 
                         // Successful operation.  If we got zero bytes, we're done: exit the read/write loop.
@@ -327,7 +309,7 @@ namespace System.IO.Strategies
             }
         }
 
-        /// <summary>Used by AsyncWindowsFileStreamStrategy and Net5CompatFileStreamStrategy CopyToAsync to enable awaiting the result of an overlapped I/O operation with minimal overhead.</summary>
+        /// <summary>Used by AsyncWindowsFileStreamStrategy.CopyToAsync to enable awaiting the result of an overlapped I/O operation with minimal overhead.</summary>
         private sealed unsafe class AsyncCopyToAwaitable : ICriticalNotifyCompletion
         {
             /// <summary>Sentinel object used to indicate that the I/O operation has completed before being awaited.</summary>

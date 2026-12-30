@@ -12,40 +12,126 @@ using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 using Internal.CorConstants;
 using Internal.ReadyToRunConstants;
+using ILCompiler.ReadyToRun.TypeSystem;
+using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
 {
-    public class MethodFixupSignature : Signature
+    public class MethodFixupSignature : GCRefMapSignature
     {
         private readonly ReadyToRunFixupKind _fixupKind;
 
         private readonly MethodWithToken _method;
 
-        private readonly bool _isInstantiatingStub;
-
         public MethodFixupSignature(
-            ReadyToRunFixupKind fixupKind, 
+            ReadyToRunFixupKind fixupKind,
             MethodWithToken method,
             bool isInstantiatingStub)
         {
             _fixupKind = fixupKind;
             _method = method;
-            _isInstantiatingStub = isInstantiatingStub;
+            IsInstantiatingStub = isInstantiatingStub;
 
             // Ensure types in signature are loadable and resolvable, otherwise we'll fail later while emitting the signature
             CompilerTypeSystemContext compilerContext = (CompilerTypeSystemContext)method.Method.Context;
             compilerContext.EnsureLoadableMethod(method.Method);
             compilerContext.EnsureLoadableType(_method.OwningType);
 
-            if (method.ConstrainedType != null)
+            if (method.ConstrainedType != null && !method.ConstrainedType.IsRuntimeDeterminedSubtype)
                 compilerContext.EnsureLoadableType(method.ConstrainedType);
         }
 
         public MethodDesc Method => _method.Method;
+        internal bool IsReadyToRunEntry => _fixupKind == ReadyToRunFixupKind.MethodEntry_ReadyToRun;
+
+        internal bool RequiresEagerActivation =>
+            _fixupKind is ReadyToRunFixupKind.MethodEntry or ReadyToRunFixupKind.MethodEntry_ReadyToRun;
+
+        public bool IsInstantiatingStub { get; }
 
         public override int ClassCode => 150063499;
 
         public bool IsUnboxingStub => _method.Unboxing;
+
+        public TypeDesc ConstrainedType => _method.ConstrainedType;
+
+        public bool NeedsInstantiationArg => _method.ConstrainedType?.IsCanonicalSubtype(CanonicalFormKind.Any) ?? false;
+
+        protected override void BuildGCRefMap(GCRefMapBuilder builder)
+        {
+            builder.GetCallRefMap(Method, IsUnboxingStub || IsInstantiatingStub);
+        }
+
+        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        {
+            base.ComputeNonRelocationBasedDependencies(sink, factory);
+            if (_fixupKind == ReadyToRunFixupKind.VirtualEntry)
+            {
+                AddVirtualEntryDependencies(sink, factory, Method);
+            }
+        }
+
+        /// <summary>
+        /// Adds the dependencies of a virtual dispatch to <paramref name="method"/>.
+        /// </summary>
+        internal static void AddVirtualEntryDependencies(IDependencySink sink, NodeFactory factory, MethodDesc method)
+        {
+            MethodDesc canonMethod = method.GetCanonMethodTarget(CanonicalFormKind.Specific);
+            if (!method.IsAbstract &&
+                !method.HasInstantiation &&
+                !factory.CompilationModuleGroup.VersionsWithMethodBody(canonMethod) &&
+                factory.CompilationModuleGroup.CrossModuleCompileable(canonMethod) &&
+                factory.CompilationModuleGroup.ContainsMethodBody(canonMethod, false))
+            {
+                try
+                {
+                    factory.DetectGenericCycles(method, canonMethod);
+                    sink.Add(factory.CompiledMethodNode(canonMethod), "Virtual function dependency on cross module inlineable method");
+                }
+                catch (TypeSystemException)
+                {
+                }
+            }
+
+            // For generic virtual method calls, create a virtual dependency node that will
+            // dynamically discover implementations on types as they are added to the graph.
+            if (method.IsVirtual &&
+                method.HasInstantiation &&
+                !method.IsFinal &&
+                !method.IsGenericMethodDefinition &&
+                !method.OwningType.IsGenericDefinition &&
+                (method.OwningType.IsInterface || !method.OwningType.IsSealed()))
+            {
+                // Because methods with generic parameters are already compiled in their canonical form, we are only interested in finding
+                // instantiations of virtual methods that have at least one non-canonical argument (aka a valuetype).
+                if (HasNonCanonicalInstantiationArguments(canonMethod) && !factory.CanBeInGenericCycle(method))
+                {
+                    sink.Add(factory.GVMDependencies(method), "Virtual dispatch dependency");
+                }
+            }
+
+            // For non-GVM virtual method calls, mark the virtual slot as used so that
+            // conditional dependencies on InheritedVirtualMethodsNode can trigger compilation
+            // of concrete implementations.
+            if (method.IsVirtual &&
+                !method.HasInstantiation &&
+                !method.IsFinal &&
+                !method.OwningType.IsGenericDefinition)
+            {
+                sink.Add(factory.VirtualMethodUse(canonMethod), "Non-GVM virtual slot use");
+            }
+        }
+
+        private static bool HasNonCanonicalInstantiationArguments(MethodDesc canonMethod)
+        {
+            TypeDesc canonType = canonMethod.Context.CanonType;
+            foreach (TypeDesc arg in canonMethod.Instantiation)
+            {
+                if (arg != canonType)
+                    return true;
+            }
+            return false;
+        }
 
         public override ObjectData GetData(NodeFactory factory, bool relocsOnly = false)
         {
@@ -55,14 +141,26 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                 return new ObjectData(data: Array.Empty<byte>(), relocs: null, alignment: 0, definedSymbols: null);
             }
 
-            ObjectDataSignatureBuilder dataBuilder = new ObjectDataSignatureBuilder();
+            ObjectDataSignatureBuilder dataBuilder = new ObjectDataSignatureBuilder(factory, relocsOnly);
+            if (EmitGCRefMap)
+            {
+                foreach (byte value in GetGCRefMap(factory))
+                {
+                    dataBuilder.EmitByte(value);
+                }
+            }
+
+            // Keep the symbol at the fixup opcode so plain signature consumers do not mistake
+            // the preceding GCRefMap for a fixup.
             dataBuilder.AddSymbol(this);
 
-            // Optimize some of the fixups into a more compact form
+            // Optimize some of the fixups into a more compact form.
+            // The compact token forms cannot carry signature flags, so instantiating and unboxing
+            // stubs must use the full method signature.
             ReadyToRunFixupKind fixupKind = _fixupKind;
             bool optimized = false;
-            if (!_method.Unboxing && !_isInstantiatingStub && _method.ConstrainedType == null &&
-                fixupKind == ReadyToRunFixupKind.MethodEntry)
+            if (_method.Method.IsPrimaryMethodDesc() && !IsInstantiatingStub && !_method.Unboxing
+                && _method.ConstrainedType == null && fixupKind == ReadyToRunFixupKind.MethodEntry)
             {
                 if (!_method.Method.HasInstantiation && !_method.Method.OwningType.HasInstantiation && !_method.Method.OwningType.IsArray)
                 {
@@ -82,23 +180,9 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                 }
             }
 
-            MethodWithToken method = _method;
-            
-            if (factory.CompilationModuleGroup.VersionsWithMethodBody(method.Method))
-            {
-                if (method.Token.TokenType == CorTokenType.mdtMethodSpec)
-                {
-                    method = new MethodWithToken(method.Method, factory.SignatureContext.GetModuleTokenForMethod(method.Method, throwIfNotFound: false), method.ConstrainedType, unboxing: _method.Unboxing, null);
-                }
-                else if (!optimized && (method.Token.TokenType == CorTokenType.mdtMemberRef))
-                {
-                    if (method.Method.OwningType.GetTypeDefinition() is EcmaType)
-                    {
-                        method = new MethodWithToken(method.Method, factory.SignatureContext.GetModuleTokenForMethod(method.Method, throwIfNotFound: false), method.ConstrainedType, unboxing: _method.Unboxing, null);
-                    }
-                }
-            }
+            MethodWithToken method = GetEncodedMethod(factory, _method, optimized);
 
+            dataBuilder.ValidateMethod(method);
             SignatureContext innerContext = dataBuilder.EmitFixup(factory, fixupKind, method.Token.Module, factory.SignatureContext);
 
             if (optimized && method.Token.TokenType == CorTokenType.mdtMethodDef)
@@ -111,10 +195,27 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             }
             else
             {
-                dataBuilder.EmitMethodSignature(method, enforceDefEncoding: false, enforceOwningType: false, innerContext, _isInstantiatingStub);
+                dataBuilder.EmitMethodSignature(method, enforceDefEncoding: false, enforceOwningType: false, innerContext, IsInstantiatingStub);
             }
 
             return dataBuilder.ToObjectData();
+        }
+
+        internal static MethodWithToken GetEncodedMethod(NodeFactory factory, MethodWithToken method, bool optimized = false)
+        {
+            // Use the definition token when the signature emitter can identify the
+            // method uniquely within the version bubble.
+            if ((method.Token.TokenType == CorTokenType.mdtMethodSpec ||
+                (!optimized && method.Token.TokenType == CorTokenType.mdtMemberRef &&
+                 method.Method.OwningType.GetTypeDefinition() is EcmaType)) &&
+                factory.CompilationModuleGroup.VersionsWithMethodBody(method.Method) &&
+                method.Method.IsPrimaryMethodDesc())
+            {
+                return new MethodWithToken(method.Method, factory.SignatureContext.GetModuleTokenForMethod(method.Method),
+                    method.ConstrainedType, unboxing: method.Unboxing, genericContextObject: null);
+            }
+
+            return method;
         }
 
         public override void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)
@@ -122,11 +223,15 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             sb.Append(nameMangler.CompilationUnitPrefix);
             sb.Append($@"MethodFixupSignature(");
             sb.Append(_fixupKind.ToString());
-            if (_isInstantiatingStub)
+            if (IsInstantiatingStub)
             {
-                sb.Append(" [INST]");
+                sb.Append(" [INST]"u8);
             }
-            sb.Append(": ");
+            if (_method.Method.IsAsyncVariant())
+            {
+                sb.Append(" [ASYNC]"u8);
+            }
+            sb.Append(": "u8);
             _method.AppendMangledName(nameMangler, sb);
         }
 
@@ -137,7 +242,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             if (result != 0)
                 return result;
 
-            result = _isInstantiatingStub.CompareTo(otherNode._isInstantiatingStub);
+            result = IsInstantiatingStub.CompareTo(otherNode.IsInstantiatingStub);
             if (result != 0)
                 return result;
 

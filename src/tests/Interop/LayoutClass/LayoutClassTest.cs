@@ -3,9 +3,10 @@ using System.Security;
 using System.Collections.Generic;
 using System.Text;
 using System.Runtime.InteropServices;
+using Xunit;
 using TestLibrary;
 
-namespace PInvokeTests
+namespace LayoutClass
 {
     [StructLayout(LayoutKind.Sequential)]
     public class EmptyBase
@@ -137,7 +138,23 @@ namespace PInvokeTests
         public RecursiveTestClass c;
     }
 
-    class StructureTests
+    public class RecursiveLayoutMetadataTest
+    {
+        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsCoreCLR))]
+        [InlineData(typeof(RecursiveTestClass))]
+        [InlineData(typeof(RecursiveTestStruct))]
+        public static void RepeatedRecursiveLayoutFailure(Type type)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                Assert.Throws<TypeLoadException>(() => Marshal.SizeOf(type));
+                Assert.Equal(sizeof(int), Marshal.SizeOf<Blittable>());
+            }
+        }
+    }
+
+    [ActiveIssue("https://github.com/dotnet/runtime/issues/91388", typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.PlatformDoesNotSupportNativeTestAssets))]
+    public class LayoutClassTest
     {
         private const string SimpleBlittableSeqLayoutClass_UpdateField = nameof(SimpleBlittableSeqLayoutClass_UpdateField);
 
@@ -183,40 +200,44 @@ namespace PInvokeTests
         [DllImport("LayoutClassNative")]
         private static extern bool SimpleNestedLayoutClassByValue(NestedLayout p);
 
-        [DllImport("LayoutClassNative", EntryPoint = "Invalid")]
+        [DllImport("LayoutClassNative", EntryPoint = "LayoutClass_Invalid")]
         private static extern void RecursiveNativeLayoutInvalid(RecursiveTestStruct str);
 
+        [Fact]
         public static void SequentialClass()
         {
             Console.WriteLine($"Running {nameof(SequentialClass)}...");
 
             string s = "before";
             var p = new SeqClass(0, false, s);
-            Assert.IsTrue(SimpleSeqLayoutClassByRef(p));
+            Assert.True(SimpleSeqLayoutClassByRef(p));
         }
 
+        [Fact]
         public static void SequentialClassNull()
         {
             Console.WriteLine($"Running {nameof(SequentialClassNull)}...");
 
-            Assert.IsTrue(SimpleSeqLayoutClassByRefNull(null));
+            Assert.True(SimpleSeqLayoutClassByRefNull(null));
         }
 
+        [Fact]
         public static void DerivedClassWithEmptyBase()
         {
             Console.WriteLine($"Running {nameof(DerivedClassWithEmptyBase)}...");
 
             string s = "before";
-            Assert.IsTrue(DerivedSeqLayoutClassByRef(new SeqDerivedClass(42), 42));
-            Assert.IsTrue(DerivedSeqLayoutClassByRef(new SeqDerivedClass2(42), 42));
+            Assert.True(DerivedSeqLayoutClassByRef(new SeqDerivedClass(42), 42));
+            Assert.True(DerivedSeqLayoutClassByRef(new SeqDerivedClass2(42), 42));
         }
 
+        [Fact]
         public static void ExplicitClass()
         {
             Console.WriteLine($"Running {nameof(ExplicitClass)}...");
 
             var p = new ExpClass(DialogResult.None, 10);
-            Assert.IsTrue(SimpleExpLayoutClassByRef(p));
+            Assert.True(SimpleExpLayoutClassByRef(p));
         }
 
         private static void ValidateBlittableClassInOut(Func<Blittable, bool> pinvoke)
@@ -224,10 +245,11 @@ namespace PInvokeTests
             int a = 10;
             int expected = a + 1;
             Blittable p = new Blittable(a);
-            Assert.IsTrue(pinvoke(p));
-            Assert.AreEqual(expected, p.a);
+            Assert.True(pinvoke(p));
+            Assert.Equal(expected, p.a);
         }
 
+        [Fact]
         public static void BlittableClass()
         {
             // [Compat] Marshalled with [In, Out] behaviour by default
@@ -235,13 +257,15 @@ namespace PInvokeTests
             ValidateBlittableClassInOut(SimpleBlittableSeqLayoutClassByRef);
         }
 
+        [Fact]
         public static void BlittableClassNull()
         {
             // [Compat] Marshalled with [In, Out] behaviour by default
             Console.WriteLine($"Running {nameof(BlittableClassNull)}...");
-            Assert.IsTrue(SimpleBlittableSeqLayoutClass_Null(null));
+            Assert.True(SimpleBlittableSeqLayoutClass_Null(null));
         }
 
+        [Fact]
         public static void BlittableClassByInAttr()
         {
             // [Compat] Marshalled with [In, Out] behaviour even when only [In] is specified
@@ -249,6 +273,7 @@ namespace PInvokeTests
             ValidateBlittableClassInOut(SimpleBlittableSeqLayoutClassByInAttr);
         }
 
+        [Fact]
         public static void BlittableClassByOutAttr()
         {
             // [Compat] Marshalled with [In, Out] behaviour even when only [Out] is specified
@@ -261,10 +286,11 @@ namespace PInvokeTests
             int a = 10;
             int expected = a + 1;
             SealedBlittable p = new SealedBlittable(a);
-            Assert.IsTrue(pinvoke(p));
-            Assert.AreEqual(expected, p.a);
+            Assert.True(pinvoke(p));
+            Assert.Equal(expected, p.a);
         }
 
+        [Fact]
         public static void SealedBlittableClass()
         {
             // [Compat] Marshalled with [In, Out] behaviour by default
@@ -272,6 +298,7 @@ namespace PInvokeTests
             ValidateSealedBlittableClassInOut(SealedBlittableSeqLayoutClassByRef);
         }
 
+        [Fact]
         public static void SealedBlittableClassByInAttr()
         {
             // [Compat] Marshalled with [In, Out] behaviour even when only [In] is specified
@@ -279,6 +306,7 @@ namespace PInvokeTests
             ValidateSealedBlittableClassInOut(SealedBlittableSeqLayoutClassByInAttr);
         }
 
+        [Fact]
         public static void SealedBlittableClassByOutAttr()
         {
             // [Compat] Marshalled with [In, Out] behaviour even when only [Out] is specified
@@ -286,20 +314,24 @@ namespace PInvokeTests
             ValidateSealedBlittableClassInOut(SealedBlittableSeqLayoutClassByOutAttr);
         }
 
+        [Fact]
         public static void SealedBlittablePinned()
         {
             Console.WriteLine($"Running {nameof(SealedBlittablePinned)}...");
             var blittable = new SealedBlittable(1);
-            Assert.IsTrue(PointersEqual(blittable, ref blittable.a));
+            Assert.True(PointersEqual(blittable, ref blittable.a));
         }
 
+        [Fact]
         public static void BlittablePinned()
         {
             Console.WriteLine($"Running {nameof(BlittablePinned)}...");
             var blittable = new Blittable(1);
-            Assert.IsTrue(PointersEqual(blittable, ref blittable.a));
+            Assert.True(PointersEqual(blittable, ref blittable.a));
         }
 
+        [Fact]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/131811", typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsCoreCLR), nameof(TestLibrary.PlatformDetection.IsWasm))]
         public static void NestedLayoutClass()
         {
             Console.WriteLine($"Running {nameof(NestedLayoutClass)}...");
@@ -310,43 +342,15 @@ namespace PInvokeTests
             {
                 value = p
             };
-            Assert.IsTrue(SimpleNestedLayoutClassByValue(target));
+            Assert.True(SimpleNestedLayoutClassByValue(target));
         }
 
+        [Fact]
         public static void RecursiveNativeLayout()
         {
             Console.WriteLine($"Running {nameof(RecursiveNativeLayout)}...");
 
             Assert.Throws<TypeLoadException>(() => RecursiveNativeLayoutInvalid(new RecursiveTestStruct()));
-        }
-
-        public static int Main(string[] argv)
-        {
-            try
-            {
-                SequentialClass();
-                SequentialClassNull();
-                DerivedClassWithEmptyBase();
-                ExplicitClass();
-                BlittableClass();
-                BlittableClassNull();
-                SealedBlittableClass();
-                BlittableClassByInAttr();
-                SealedBlittableClassByInAttr();
-                BlittableClassByOutAttr();
-                SealedBlittableClassByOutAttr();
-                NestedLayoutClass();
-                RecursiveNativeLayout();
-                SealedBlittablePinned();
-                BlittablePinned();
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine($"Test Failure: {e}");
-                return 101;
-            }
-
-            return 100;
         }
     }
 }

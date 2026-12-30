@@ -3,27 +3,33 @@
   "isRoot": true,
   "tools": {
     "coverlet.console": {
-      "version": "1.7.2",
+      "version": "6.0.4",
       "commands": [
         "coverlet"
       ]
     },
     "dotnet-reportgenerator-globaltool": {
-      "version": "4.5.8",
+      "version": "5.4.3",
       "commands": [
         "reportgenerator"
       ]
     },
     "microsoft.dotnet.xharness.cli": {
-      "version": "1.0.0-prerelease.21404.1",
+      "version": "11.0.0-prerelease.26611.4",
       "commands": [
         "xharness"
       ]
     },
     "microsoft.visualstudio.slngen.tool": {
-      "version": "6.1.0",
+      "version": "12.0.15",
       "commands": [
         "slngen"
+      ]
+    },
+    "microsoft.dotnet.helix.jobmonitor": {
+      "version": "12.0.0-beta.26610.125",
+      "commands": [
+        "dotnet-helix-job-monitor"
       ]
     }
   }

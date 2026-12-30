@@ -15,6 +15,8 @@ internal static partial class Interop
         private const int kSuccess = 1;
         private const int kErrorSeeError = -2;
         private const int kPlatformNotSupported = -5;
+        private const int kKeyIsSensitive = -6;
+        private const int kKeyIsNotExtractable = -7;
 
         internal enum PAL_KeyAlgorithm : uint
         {
@@ -23,8 +25,8 @@ internal static partial class Interop
             RSA = 2,
         }
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static extern ulong AppleCryptoNative_SecKeyGetSimpleKeySizeInBytes(SafeSecKeyRefHandle publicKey);
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial ulong AppleCryptoNative_SecKeyGetSimpleKeySizeInBytes(SafeSecKeyRefHandle publicKey);
 
         private delegate int SecKeyTransform(ReadOnlySpan<byte> source, out SafeCFDataHandle outputHandle, out SafeCFErrorHandle errorHandle);
 
@@ -82,7 +84,12 @@ internal static partial class Interop
 
         internal static int GetSimpleKeySizeInBits(SafeSecKeyRefHandle publicKey)
         {
-            ulong keySizeInBytes = AppleCryptoNative_SecKeyGetSimpleKeySizeInBytes(publicKey);
+            ulong keySizeInBytes;
+            // SAFETY: To be audited
+            unsafe
+            {
+                keySizeInBytes = AppleCryptoNative_SecKeyGetSimpleKeySizeInBytes(publicKey);
+            }
 
             checked
             {
@@ -90,20 +97,27 @@ internal static partial class Interop
             }
         }
 
-        internal static unsafe SafeSecKeyRefHandle CreateDataKey(
+        internal static SafeSecKeyRefHandle CreateDataKey(
             ReadOnlySpan<byte> keyData,
             PAL_KeyAlgorithm keyAlgorithm,
             bool isPublic)
         {
             fixed (byte* pKey = keyData)
             {
-                int result = AppleCryptoNative_SecKeyCreateWithData(
-                    pKey,
-                    keyData.Length,
-                    keyAlgorithm,
-                    isPublic ? 1 : 0,
-                    out SafeSecKeyRefHandle dataKey,
-                    out SafeCFErrorHandle errorHandle);
+                SafeSecKeyRefHandle dataKey;
+                SafeCFErrorHandle errorHandle;
+                int result;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    result = AppleCryptoNative_SecKeyCreateWithData(
+                        pKey,
+                        keyData.Length,
+                        keyAlgorithm,
+                        isPublic ? 1 : 0,
+                        out dataKey,
+                        out errorHandle);
+                }
 
                 using (errorHandle)
                 {
@@ -125,12 +139,17 @@ internal static partial class Interop
             SafeSecKeyRefHandle key,
             out byte[] externalRepresentation)
         {
-            const int errSecPassphraseRequired = -25260;
-
-            int result = AppleCryptoNative_SecKeyCopyExternalRepresentation(
-                key,
-                out SafeCFDataHandle data,
-                out SafeCFErrorHandle errorHandle);
+            SafeCFDataHandle data;
+            SafeCFErrorHandle errorHandle;
+            int result;
+            // SAFETY: To be audited
+            unsafe
+            {
+                result = AppleCryptoNative_SecKeyCopyExternalRepresentation(
+                    key,
+                    out data,
+                    out errorHandle);
+            }
 
             using (errorHandle)
             using (data)
@@ -140,12 +159,12 @@ internal static partial class Interop
                     case kSuccess:
                         externalRepresentation = CoreFoundation.CFGetData(data);
                         return true;
+                    case kKeyIsSensitive:
+                        externalRepresentation = [];
+                        return false;
+                    case kKeyIsNotExtractable:
+                        throw new CryptographicException(SR.Cryptography_KeyNotExtractable);
                     case kErrorSeeError:
-                        if (Interop.CoreFoundation.GetErrorCode(errorHandle) == errSecPassphraseRequired)
-                        {
-                            externalRepresentation = Array.Empty<byte>();
-                            return false;
-                        }
                         throw CreateExceptionForCFError(errorHandle);
                     default:
                         Debug.Fail($"SecKeyCopyExternalRepresentation returned {result}");
@@ -154,8 +173,8 @@ internal static partial class Interop
             }
         }
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static unsafe extern int AppleCryptoNative_SecKeyCreateWithData(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_SecKeyCreateWithData(
             byte* pKey,
             int cbKey,
             PAL_KeyAlgorithm keyAlgorithm,
@@ -163,14 +182,14 @@ internal static partial class Interop
             out SafeSecKeyRefHandle pDataKey,
             out SafeCFErrorHandle pErrorOut);
 
-        [DllImport(Libraries.AppleCryptoNative)]
-        private static unsafe extern int AppleCryptoNative_SecKeyCopyExternalRepresentation(
+        [LibraryImport(Libraries.AppleCryptoNative)]
+        private static unsafe partial int AppleCryptoNative_SecKeyCopyExternalRepresentation(
             SafeSecKeyRefHandle key,
             out SafeCFDataHandle pDataOut,
             out SafeCFErrorHandle pErrorOut);
 
-        [DllImport(Libraries.AppleCryptoNative, EntryPoint = "AppleCryptoNative_SecKeyCopyPublicKey")]
-        internal static unsafe extern SafeSecKeyRefHandle CopyPublicKey(SafeSecKeyRefHandle privateKey);
+        [LibraryImport(Libraries.AppleCryptoNative, EntryPoint = "AppleCryptoNative_SecKeyCopyPublicKey")]
+        internal static unsafe partial SafeSecKeyRefHandle CopyPublicKey(SafeSecKeyRefHandle privateKey);
     }
 }
 
@@ -178,15 +197,42 @@ namespace System.Security.Cryptography.Apple
 {
     internal sealed class SafeSecKeyRefHandle : SafeHandle
     {
+        private SafeHandle? _parentHandle;
+
         public SafeSecKeyRefHandle()
             : base(IntPtr.Zero, ownsHandle: true)
         {
         }
 
+        internal void SetParentHandle(SafeHandle parentHandle)
+        {
+            Debug.Assert(_parentHandle is null);
+
+            bool added = false;
+            parentHandle.DangerousAddRef(ref added);
+            _parentHandle = parentHandle;
+
+            // If we became invalid while the parent handle was being incremented, release the parent handle since
+            // ReleaseHandle will not get called.
+            if (IsInvalid)
+            {
+                _parentHandle.DangerousRelease();
+                _parentHandle = null;
+            }
+        }
+
         protected override bool ReleaseHandle()
         {
-            Interop.CoreFoundation.CFRelease(handle);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.CoreFoundation.CFRelease(handle);
+            }
             SetHandle(IntPtr.Zero);
+
+            _parentHandle?.DangerousRelease();
+            _parentHandle = null;
+
             return true;
         }
 

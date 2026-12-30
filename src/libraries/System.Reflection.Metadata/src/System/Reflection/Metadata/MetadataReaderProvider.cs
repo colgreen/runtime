@@ -54,7 +54,14 @@ namespace System.Reflection.Metadata
         /// The caller is responsible for keeping the memory alive and unmodified throughout the lifetime of the <see cref="MetadataReaderProvider"/>.
         /// The content of the blob is not read during the construction of the <see cref="MetadataReaderProvider"/>
         /// </remarks>
-        public static unsafe MetadataReaderProvider FromPortablePdbImage(byte* start, int size) => FromMetadataImage(start, size);
+        public static unsafe MetadataReaderProvider FromPortablePdbImage(byte* start, int size)
+        {
+            // SAFETY: To be audited
+            unsafe
+            {
+                return FromMetadataImage(start, size);
+            }
+        }
 
         /// <summary>
         /// Creates a metadata provider over an image stored in memory.
@@ -70,9 +77,9 @@ namespace System.Reflection.Metadata
         /// </remarks>
         public static unsafe MetadataReaderProvider FromMetadataImage(byte* start, int size)
         {
-            if (start == null)
+            if (start is null)
             {
-                throw new ArgumentNullException(nameof(start));
+                Throw.ArgumentNull(nameof(start));
             }
 
             if (size < 0)
@@ -80,7 +87,11 @@ namespace System.Reflection.Metadata
                 throw new ArgumentOutOfRangeException(nameof(size));
             }
 
-            return new MetadataReaderProvider(new ExternalMemoryBlockProvider(start, size));
+            // SAFETY: To be audited
+            unsafe
+            {
+                return new MetadataReaderProvider(new ExternalMemoryBlockProvider(start, size));
+            }
         }
 
         /// <summary>
@@ -105,7 +116,7 @@ namespace System.Reflection.Metadata
         {
             if (image.IsDefault)
             {
-                throw new ArgumentNullException(nameof(image));
+                Throw.ArgumentNull(nameof(image));
             }
 
             return new MetadataReaderProvider(new ByteArrayMemoryProvider(image));
@@ -162,9 +173,9 @@ namespace System.Reflection.Metadata
         /// <exception cref="IOException">Error reading from the stream (only when <see cref="MetadataStreamOptions.PrefetchMetadata"/> is specified).</exception>
         public static MetadataReaderProvider FromMetadataStream(Stream stream, MetadataStreamOptions options = MetadataStreamOptions.Default, int size = 0)
         {
-            if (stream == null)
+            if (stream is null)
             {
-                throw new ArgumentNullException(nameof(stream));
+                Throw.ArgumentNull(nameof(stream));
             }
 
             if (!stream.CanRead || !stream.CanSeek)
@@ -184,17 +195,15 @@ namespace System.Reflection.Metadata
             bool closeStream = true;
             try
             {
-                bool isFileStream = FileStreamReadLightUp.IsFileStream(stream);
-
                 if ((options & MetadataStreamOptions.PrefetchMetadata) == 0)
                 {
-                    result = new MetadataReaderProvider(new StreamMemoryBlockProvider(stream, start, actualSize, isFileStream, (options & MetadataStreamOptions.LeaveOpen) != 0));
+                    result = new MetadataReaderProvider(new StreamMemoryBlockProvider(stream, start, actualSize, (options & MetadataStreamOptions.LeaveOpen) != 0));
                     closeStream = false;
                 }
                 else
                 {
                     // Read in the entire image or metadata blob:
-                    result = new MetadataReaderProvider(StreamMemoryBlockProvider.ReadMemoryBlockNoLock(stream, isFileStream, start, actualSize));
+                    result = new MetadataReaderProvider(StreamMemoryBlockProvider.ReadMemoryBlockNoLock(stream, start, actualSize));
 
                     // We read all we need, the stream is going to be closed.
                 }
@@ -242,7 +251,7 @@ namespace System.Reflection.Metadata
         /// <exception cref="PlatformNotSupportedException">The current platform is big-endian.</exception>
         /// <exception cref="IOException">IO error while reading from the underlying stream.</exception>
         /// <exception cref="ObjectDisposedException">Provider has been disposed.</exception>
-        public unsafe MetadataReader GetMetadataReader(MetadataReaderOptions options = MetadataReaderOptions.Default, MetadataStringDecoder? utf8Decoder = null)
+        public MetadataReader GetMetadataReader(MetadataReaderOptions options = MetadataReaderOptions.Default, MetadataStringDecoder? utf8Decoder = null)
         {
             var cachedReader = _lazyMetadataReader;
 
@@ -265,7 +274,12 @@ namespace System.Reflection.Metadata
                 }
 
                 AbstractMemoryBlock metadata = GetMetadataBlock();
-                var newReader = new MetadataReader(metadata.Pointer, metadata.Size, options, utf8Decoder, memoryOwner: this);
+                MetadataReader? newReader;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    newReader = new MetadataReader(metadata.Pointer, metadata.Size, options, utf8Decoder, memoryOwner: this);
+                }
                 _lazyMetadataReader = newReader;
                 return newReader;
             }

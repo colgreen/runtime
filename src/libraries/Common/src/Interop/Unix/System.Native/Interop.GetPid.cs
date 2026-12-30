@@ -7,7 +7,8 @@ internal static partial class Interop
 {
     internal static partial class Sys
     {
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_GetPid")]
-        internal static extern int GetPid();
+        // SAFETY: Returns the process ID.
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_GetPid")]
+        internal static safe partial int GetPid();
     }
 }

@@ -13,10 +13,11 @@
 #ifndef _INSTMETHHASH_H
 #define _INSTMETHHASH_H
 
-#include "ngenhash.h"
+#include "dacenumerablehash.h"
+#include "cdacdata.h"
 
 class AllocMemTracker;
-
+enum class AsyncVariantLookup;
 //========================================================================================
 // The hash table types defined in this header file are used by the loader to
 // look up instantiation-specific methods:
@@ -26,7 +27,7 @@ class AllocMemTracker;
 // Each persisted Module has an InstMethodHashTable used for such methods that
 // were ngen'ed into that module. See ceeload.hpp for more information about ngen modules.
 //
-// Methods created at runtime are placed in an InstMethHashTable in BaseDomain.
+// Methods created at runtime are placed in an InstMethHashTable in Module.
 //
 // Keys are always derivable from the data stored in the table (MethodDesc)
 //
@@ -60,9 +61,6 @@ typedef struct InstMethodHashEntry
 
 private:
     friend class InstMethodHashTable;
-#ifdef DACCESS_COMPILE
-    friend class NativeImageDumper;
-#endif
 
     PTR_MethodDesc      data;
 } InstMethodHashEntry_t;
@@ -70,11 +68,8 @@ private:
 
 // The method-desc hash table itself
 typedef DPTR(class InstMethodHashTable) PTR_InstMethodHashTable;
-class InstMethodHashTable : public NgenHashTable<InstMethodHashTable, InstMethodHashEntry, 4>
+class InstMethodHashTable : public DacEnumerableHashTable<InstMethodHashTable, InstMethodHashEntry, 4>
 {
-#ifdef DACCESS_COMPILE
-    friend class NativeImageDumper;
-#endif
 
 public:
     // This is the allocator
@@ -87,8 +82,8 @@ private:
 public:
     void            InitUnseal() { LIMITED_METHOD_CONTRACT; m_dwSealCount = 0; }
     bool            IsUnsealed() { LIMITED_METHOD_CONTRACT; return (m_dwSealCount == 0); }
-    void            Seal()   { LIMITED_METHOD_CONTRACT; FastInterlockIncrement(&m_dwSealCount); }
-    void            Unseal() { LIMITED_METHOD_CONTRACT; FastInterlockDecrement(&m_dwSealCount); }
+    void            Seal()   { LIMITED_METHOD_CONTRACT; InterlockedIncrement(&m_dwSealCount); }
+    void            Unseal() { LIMITED_METHOD_CONTRACT; InterlockedDecrement(&m_dwSealCount); }
 #endif  // _DEBUG
 
 private:
@@ -99,11 +94,10 @@ public:
     static InstMethodHashTable* Create(LoaderAllocator *pAllocator, Module *pModule, DWORD dwNumBuckets, AllocMemTracker *pamTracker);
 
 private:
-    friend class NgenHashTable<InstMethodHashTable, InstMethodHashEntry, 4>;
 
 #ifndef DACCESS_COMPILE
     InstMethodHashTable(Module *pModule, LoaderHeap *pHeap, DWORD cInitialBuckets) :
-        NgenHashTable<InstMethodHashTable, InstMethodHashEntry, 4>(pModule, pHeap, cInitialBuckets) {}
+        DacEnumerableHashTable<InstMethodHashTable, InstMethodHashEntry, 4>(pModule, pHeap, cInitialBuckets) {}
 #endif
     void               operator delete(void *p);
 
@@ -116,7 +110,8 @@ public:
                                mdMethodDef token,
                                BOOL unboxingStub,
                                Instantiation inst,
-                               BOOL getSharedNotStub);
+                               BOOL getSharedNotStub,
+                               AsyncVariantLookup variantLookup);
 
     BOOL ContainsMethodDesc(MethodDesc* pMD);
 
@@ -146,12 +141,23 @@ public:
     DWORD GetCount();
 
 #ifdef DACCESS_COMPILE
-    void EnumMemoryRegions(CLRDataEnumMemoryFlags flags);
     void EnumMemoryRegionsForEntry(InstMethodHashEntry_t *pEntry, CLRDataEnumMemoryFlags flags);
 #endif
 
 private:
     LoaderAllocator* GetLoaderAllocator();
+
+    friend struct ::cdac_data<InstMethodHashTable>;
+};
+
+template<>
+struct cdac_data<InstMethodHashTable>
+{
+    static constexpr size_t Buckets = offsetof(InstMethodHashTable, m_pBuckets);
+    static constexpr size_t Count = offsetof(InstMethodHashTable, m_cEntries);
+
+    static constexpr size_t VolatileEntryValue = offsetof(InstMethodHashTable::VolatileEntry, m_sValue);
+    static constexpr size_t VolatileEntryNextEntry = offsetof(InstMethodHashTable::VolatileEntry, m_pNextEntry);
 };
 
 #endif /* _INSTMETHHASH_H */

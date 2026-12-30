@@ -6,7 +6,7 @@ syntax: glob
 # note: there is no trailing slash so if these are symlinks (which are seen as files,
 #       instead of directories), git will still ignore them.
 .dotnet
-.dotnet-mono
+.dotnet-tools-global
 .packages
 .tools
 
@@ -26,15 +26,18 @@ artifacts/
 bld/
 [Bb]in/
 [Oo]bj/
+MSBuild_Logs/
 msbuild.log
 msbuild.err
 msbuild.wrn
 *.binlog
+*.pp
 .deps/
 .dirstamp
 .libs/
 *.lo
 *.o
+*.exe
 
 # Cross building rootfs
 cross/rootfs/
@@ -83,9 +86,6 @@ dlldata.c
 *.pidb
 *.svclog
 *.scc
-
-# Special file
-!src/coreclr/.nuget/_.pdb
 
 # Chutzpah Test files
 _Chutzpah*
@@ -185,6 +185,7 @@ node_modules/
 *.metaproj
 *.metaproj.tmp
 bin.localpkg/
+*.d.ts.sha256
 
 # RIA/Silverlight projects
 Generated_Code/
@@ -214,6 +215,13 @@ browse.VC.db
 # Local settings folder for Visual Studio Code
 **/.vscode/**
 !**/.vscode/c_cpp_properties.json
+
+# C# Dev Kit language server caches
+*.lscache
+
+# Dump files
+*.dmp
+*.dump
 
 ### MonoDevelop ###
 *.userprefs
@@ -278,7 +286,9 @@ Session.vim
 
 # Visual Studio Code
 .vscode/
-.devcontainer/
+
+# Codespaces
+.venv/
 
 # Private test configuration and binaries.
 config.ps1
@@ -286,6 +296,7 @@ config.ps1
 
 # VS debug support files
 launchSettings.json
+!src/wasm/templates/**/launchSettings.json
 
 # Snapcraft files
 .snapcraft
@@ -318,12 +329,11 @@ Vagrantfile
 CMakeFiles/
 cmake_install.cmake
 CMakeCache.txt
+CMakeUserPresets.json
 
 # Cross compilation
 cross/rootfs/*
 cross/android-rootfs/*
-# add x86 as it is ignored in 'Build results'
-!cross/x86
 
 #python import files
 *.pyc
@@ -333,9 +343,6 @@ jit32
 
 # performance testing sandbox
 sandbox
-
-#IL linker for testing
-linker
 
 # Symbolic link for the shared portion of CoreLib to make grep/findstr work for runtime devs
 #
@@ -350,7 +357,22 @@ src/coreclr/System.Private.CoreLib/shared
 src/coreclr/System.Private.CoreLib/common
 
 # Exceptions to the exclusions
-!src/coreclr/.nuget/_.pdb
 !src/coreclr/inc/obj/
 !src/coreclr/vm/.vscode/
 !src/coreclr/vm/.vscode/c_cpp_properties.json
+!src/libraries/System.Diagnostics.FileVersionInfo/tests/System.Diagnostics.FileVersionInfo.Tests/NativeConsoleApp.exe
+!src/libraries/System.Reflection.Metadata/tests/Resources/NetModule/AppCS.exe
+!src/libraries/System.Reflection.Metadata/tests/Resources/Misc/Signed.exe
+
+# Temporary artifacts from local libraries stress builds
+.dotnet-daily/
+run-stress-*
+test:.cs
+
+# XUnit
+*.tempLog.xml
+*.testResults.xml
+*.testStats.csv
+
+# Copilot CLI local configuration
+.github/copilot/settings.local.json

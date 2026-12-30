@@ -3,12 +3,10 @@
 
 using System;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
-using System.Runtime.InteropServices;
-
 using Microsoft.Win32.SafeHandles;
-
 using static Interop.Crypt32;
 
 namespace Internal.Cryptography.Pal.Windows
@@ -27,6 +25,7 @@ namespace Internal.Cryptography.Pal.Windows
         {
             get
             {
+                // SAFETY: To be audited
                 unsafe
                 {
                     return WithCmsgCmsRecipientInfo<int>(
@@ -42,6 +41,7 @@ namespace Internal.Cryptography.Pal.Windows
         {
             get
             {
+                // SAFETY: To be audited
                 unsafe
                 {
                     return WithCmsgCmsRecipientInfo<SubjectIdentifier>(
@@ -58,6 +58,7 @@ namespace Internal.Cryptography.Pal.Windows
         {
             get
             {
+                // SAFETY: To be audited
                 unsafe
                 {
                     return WithCmsgCmsRecipientInfo<AlgorithmIdentifier>(
@@ -73,6 +74,7 @@ namespace Internal.Cryptography.Pal.Windows
         {
             get
             {
+                // SAFETY: To be audited
                 unsafe
                 {
                     return WithCmsgCmsRecipientInfo<byte[]>(
@@ -89,6 +91,7 @@ namespace Internal.Cryptography.Pal.Windows
         {
             get
             {
+                // SAFETY: To be audited
                 unsafe
                 {
                     return WithCmsgCmsRecipientInfo<SubjectIdentifierOrKey>(
@@ -117,13 +120,14 @@ namespace Internal.Cryptography.Pal.Windows
                 if (RecipientIdentifier.Type != SubjectIdentifierType.SubjectKeyIdentifier)
                     throw new InvalidOperationException(SR.Cryptography_Cms_Key_Agree_Date_Not_Available);
 
+                // SAFETY: To be audited
                 unsafe
                 {
                     return WithCmsgCmsRecipientInfo<DateTime>(
                         delegate (CMSG_KEY_AGREE_RECIPIENT_INFO* recipient)
                         {
                             CMSG_RECIPIENT_ENCRYPTED_KEY_INFO* pEncryptedKeyInfo = recipient->rgpRecipientEncryptedKeys[SubIndex];
-                            long date = (((long)(uint)(pEncryptedKeyInfo->Date.dwHighDateTime)) << 32) | ((long)(uint)(pEncryptedKeyInfo->Date.dwLowDateTime));
+                            long date = (((long)pEncryptedKeyInfo->Date.ftTimeHigh) << 32) | ((long)pEncryptedKeyInfo->Date.ftTimeLow);
                             DateTime dateTime = DateTime.FromFileTimeUtc(date);
                             return dateTime;
                         });
@@ -138,6 +142,7 @@ namespace Internal.Cryptography.Pal.Windows
                 if (RecipientIdentifier.Type != SubjectIdentifierType.SubjectKeyIdentifier)
                     throw new InvalidOperationException(SR.Cryptography_Cms_Key_Agree_Date_Not_Available);
 
+                // SAFETY: To be audited
                 unsafe
                 {
                     return WithCmsgCmsRecipientInfo<CryptographicAttributeObject?>(
@@ -166,6 +171,7 @@ namespace Internal.Cryptography.Pal.Windows
         // help avoid the easy trap of forgetting to prevent the underlying memory block from being GC'd early.
         internal T WithCmsgCmsRecipientInfo<T>(KeyAgreeReceiver<T> receiver)
         {
+            // SAFETY: To be audited
             unsafe
             {
                 CMSG_CMS_RECIPIENT_INFO* pRecipientInfo = (CMSG_CMS_RECIPIENT_INFO*)(_pCmsgCmsRecipientInfoMemory.DangerousGetHandle());
@@ -176,7 +182,7 @@ namespace Internal.Cryptography.Pal.Windows
             }
         }
 
-        internal unsafe delegate T KeyAgreeReceiver<T>(CMSG_KEY_AGREE_RECIPIENT_INFO* recipient);
+        internal delegate T KeyAgreeReceiver<T>(CMSG_KEY_AGREE_RECIPIENT_INFO* recipient);
 
         // This is the backing store for the CMSG_CMS_RECIPIENT_INFO* structure for this RecipientInfo. CMSG_CMS_RECIPIENT_INFO is full of interior
         // pointers so we store in a native heap block to keep it pinned.

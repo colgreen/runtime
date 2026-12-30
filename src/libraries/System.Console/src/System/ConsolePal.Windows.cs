@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace System
 {
@@ -24,14 +25,6 @@ namespace System
         internal static void EnsureConsoleInitialized()
         { }
 
-        private static bool IsWindows7()
-        {
-            // Version lies for all apps from the OS kick in starting with Windows 8 (6.2). They can
-            // also be added via appcompat (by the OS or the users) so this can only be used as a hint.
-            Version version = Environment.OSVersion.Version;
-            return version.Major == 6 && version.Minor == 1;
-        }
-
         public static Stream OpenStandardInput() =>
             GetStandardFile(
                 Interop.Kernel32.HandleTypes.STD_INPUT_HANDLE,
@@ -50,18 +43,50 @@ namespace System
                 FileAccess.Write,
                 useFileAPIs: Console.OutputEncoding.CodePage != UnicodeCodePage || Console.IsErrorRedirected);
 
-        private static IntPtr InputHandle =>
-            Interop.Kernel32.GetStdHandle(Interop.Kernel32.HandleTypes.STD_INPUT_HANDLE);
+        private static IntPtr InputHandle
+        {
+            get
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return Interop.Kernel32.GetStdHandle(Interop.Kernel32.HandleTypes.STD_INPUT_HANDLE);
+                }
+            }
+        }
 
-        private static IntPtr OutputHandle =>
-            Interop.Kernel32.GetStdHandle(Interop.Kernel32.HandleTypes.STD_OUTPUT_HANDLE);
+        private static IntPtr OutputHandle
+        {
+            get
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return Interop.Kernel32.GetStdHandle(Interop.Kernel32.HandleTypes.STD_OUTPUT_HANDLE);
+                }
+            }
+        }
 
-        private static IntPtr ErrorHandle =>
-            Interop.Kernel32.GetStdHandle(Interop.Kernel32.HandleTypes.STD_ERROR_HANDLE);
+        private static IntPtr ErrorHandle
+        {
+            get
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return Interop.Kernel32.GetStdHandle(Interop.Kernel32.HandleTypes.STD_ERROR_HANDLE);
+                }
+            }
+        }
 
         private static Stream GetStandardFile(int handleType, FileAccess access, bool useFileAPIs)
         {
-            IntPtr handle = Interop.Kernel32.GetStdHandle(handleType);
+            IntPtr handle;
+            // SAFETY: To be audited
+            unsafe
+            {
+                handle = Interop.Kernel32.GetStdHandle(handleType);
+            }
 
             // If someone launches a managed process via CreateProcess, stdout,
             // stderr, & stdin could independently be set to INVALID_HANDLE_VALUE.
@@ -87,16 +112,37 @@ namespace System
         // you can still spawn a Windows app via CreateProcess and read stdout
         // and stderr. So, we always need to check each handle independently for validity
         // by trying to write or read to it, unless it is -1.
-        private static unsafe bool ConsoleHandleIsWritable(IntPtr outErrHandle)
+        private static bool ConsoleHandleIsWritable(IntPtr outErrHandle)
         {
             // Windows apps may have non-null valid looking handle values for
             // stdin, stdout and stderr, but they may not be readable or
             // writable.  Verify this by calling WriteFile in the
             // appropriate modes. This must handle console-less Windows apps.
-            int bytesWritten;
             byte junkByte = 0x41;
-            int r = Interop.Kernel32.WriteFile(outErrHandle, &junkByte, 0, out bytesWritten, IntPtr.Zero);
+            int r;
+            // SAFETY: To be audited
+            unsafe
+            {
+                r = Interop.Kernel32.WriteFile(outErrHandle, &junkByte, 0, out _, IntPtr.Zero);
+            }
             return r != 0; // In Win32 apps w/ no console, bResult should be 0 for failure.
+        }
+
+        public static SafeFileHandle OpenStandardInputHandle() => OpenStandardHandle(Interop.Kernel32.HandleTypes.STD_INPUT_HANDLE);
+
+        public static SafeFileHandle OpenStandardOutputHandle() => OpenStandardHandle(Interop.Kernel32.HandleTypes.STD_OUTPUT_HANDLE);
+
+        public static SafeFileHandle OpenStandardErrorHandle() => OpenStandardHandle(Interop.Kernel32.HandleTypes.STD_ERROR_HANDLE);
+
+        private static SafeFileHandle OpenStandardHandle(int handleType)
+        {
+            IntPtr handle;
+            // SAFETY: To be audited
+            unsafe
+            {
+                handle = Interop.Kernel32.GetStdHandle(handleType);
+            }
+            return new SafeFileHandle(handle, ownsHandle: false);
         }
 
         public static Encoding InputEncoding
@@ -108,8 +154,14 @@ namespace System
         {
             if (enc.CodePage != UnicodeCodePage)
             {
-                if (!Interop.Kernel32.SetConsoleCP(enc.CodePage))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.SetConsoleCP(enc.CodePage))
+                    {
+                        HandleSetConsoleEncodingError(Marshal.GetLastPInvokeError());
+                    }
+                }
             }
         }
 
@@ -122,9 +174,27 @@ namespace System
         {
             if (enc.CodePage != UnicodeCodePage)
             {
-                if (!Interop.Kernel32.SetConsoleOutputCP(enc.CodePage))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.SetConsoleOutputCP(enc.CodePage))
+                    {
+                        HandleSetConsoleEncodingError(Marshal.GetLastPInvokeError());
+                    }
+                }
             }
+        }
+
+        private static void HandleSetConsoleEncodingError(int lastError)
+        {
+            if (lastError == Interop.Errors.ERROR_INVALID_HANDLE
+                || lastError == Interop.Errors.ERROR_INVALID_ACCESS)
+            {
+                // no console, or not a valid handle, so fail silently
+                return;
+            }
+
+            throw Win32Marshal.GetExceptionForWin32Error(lastError);
         }
 
         /// <summary>Gets whether Console.In is targeting a terminal display.</summary>
@@ -148,7 +218,12 @@ namespace System
         private static bool IsHandleRedirected(IntPtr handle)
         {
             // If handle is not to a character device, we must be redirected:
-            uint fileType = Interop.Kernel32.GetFileType(handle);
+            uint fileType;
+            // SAFETY: To be audited
+            unsafe
+            {
+                fileType = Interop.Kernel32.GetFileType(handle);
+            }
             if ((fileType & Interop.Kernel32.FileTypes.FILE_TYPE_CHAR) != Interop.Kernel32.FileTypes.FILE_TYPE_CHAR)
                 return true;
 
@@ -178,26 +253,78 @@ namespace System
         // we will lose repeated keystrokes when someone switches from
         // calling ReadKey to calling Read or ReadLine.  Those methods should
         // ideally flush this cache as well.
-        private static Interop.InputRecord _cachedInputRecord;
+        private static Interop.INPUT_RECORD _cachedInputRecord;
 
         // Skip non key events. Generally we want to surface only KeyDown event
         // and suppress KeyUp event from the same Key press but there are cases
         // where the assumption of KeyDown-KeyUp pairing for a given key press
         // is invalid. For example in IME Unicode keyboard input, we often see
         // only KeyUp until the key is released.
-        private static bool IsKeyDownEvent(Interop.InputRecord ir)
+        private static bool IsReadKeyEvent(ref Interop.INPUT_RECORD ir)
         {
-            return (ir.eventType == Interop.KEY_EVENT && ir.keyEvent.keyDown != Interop.BOOL.FALSE);
-        }
+            if (ir.EventType != Interop.KEY_EVENT)
+            {
+                // Skip non key events.
+                return false;
+            }
 
-        private static bool IsModKey(Interop.InputRecord ir)
-        {
-            // We should also skip over Shift, Control, and Alt, as well as caps lock.
-            // Apparently we don't need to check for 0xA0 through 0xA5, which are keys like
-            // Left Control & Right Control. See the ConsoleKey enum for these values.
-            short keyCode = ir.keyEvent.virtualKeyCode;
-            return ((keyCode >= 0x10 && keyCode <= 0x12)
-                    || keyCode == 0x14 || keyCode == 0x90 || keyCode == 0x91);
+            if (ir.keyEvent.bKeyDown == Interop.BOOL.FALSE)
+            {
+                // The only keyup event we don't skip is Alt keyup with a synthesized unicode char,
+                // which is either the result of an Alt+Numpad key sequence, an IME-generated char,
+                // or a pasted char without a matching key.
+                return ir.keyEvent.wVirtualKeyCode == AltVKCode && ir.keyEvent.uChar != 0;
+            }
+            else
+            {
+                // Keydown event. Some of these we need to skip as well.
+                ushort keyCode = ir.keyEvent.wVirtualKeyCode;
+                if (keyCode is >= 0x10 and <= 0x12)
+                {
+                    // Skip modifier keys Shift, Control, Alt.
+                    return false;
+                }
+
+                if (keyCode is 0x14 or 0x90 or 0x91)
+                {
+                     // Skip CapsLock, NumLock, and ScrollLock keys,
+                    return false;
+                }
+
+                ControlKeyState keyState = (ControlKeyState)ir.keyEvent.dwControlKeyState;
+                if ((keyState & (ControlKeyState.LeftAltPressed | ControlKeyState.RightAltPressed)) != 0)
+                {
+                        // Possible Alt+NumPad unicode key sequence which surfaces by a subsequent
+                        // Alt keyup event with uChar (see above).
+                        ConsoleKey key = (ConsoleKey)keyCode;
+                        if (key is >= ConsoleKey.NumPad0 and <= ConsoleKey.NumPad9)
+                        {
+                            // Alt+Numpad keys (as received if NumLock is on).
+                            return false;
+                        }
+
+                        // If Numlock is off, the physical Numpad keys are received as navigation or
+                        // function keys. The EnhancedKey flag tells us whether these virtual keys
+                        // really originate from the numpad, or from the arrow pad / control pad.
+                        if ((keyState & ControlKeyState.EnhancedKey) == 0)
+                        {
+                            // If the EnhancedKey flag is not set, the following virtual keys originate
+                            // from the numpad.
+                            if (key is ConsoleKey.Clear or ConsoleKey.Insert)
+                            {
+                                // Skip Clear and Insert (usually mapped to Numpad 5 and 0).
+                                return false;
+                            }
+
+                            if (key is >= ConsoleKey.PageUp and <= ConsoleKey.DownArrow)
+                            {
+                                // Skip PageUp/Down, End/Home, and arrow keys.
+                                return false;
+                            }
+                        }
+                }
+                return true;
+            }
         }
 
         [Flags]
@@ -214,17 +341,6 @@ namespace System
             EnhancedKey = 0x0100
         }
 
-        // For tracking Alt+NumPad unicode key sequence. When you press Alt key down
-        // and press a numpad unicode decimal sequence and then release Alt key, the
-        // desired effect is to translate the sequence into one Unicode KeyPress.
-        // We need to keep track of the Alt+NumPad sequence and surface the final
-        // unicode char alone when the Alt key is released.
-        private static bool IsAltKeyDown(Interop.InputRecord ir)
-        {
-            return (((ControlKeyState)ir.keyEvent.controlKeyState)
-                              & (ControlKeyState.LeftAltPressed | ControlKeyState.RightAltPressed)) != 0;
-        }
-
         private const int NumberLockVKCode = 0x90;
         private const int CapsLockVKCode = 0x14;
 
@@ -234,7 +350,12 @@ namespace System
             {
                 try
                 {
-                    short s = Interop.User32.GetKeyState(NumberLockVKCode);
+                    short s;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        s = Interop.User32.GetKeyState(NumberLockVKCode);
+                    }
                     return (s & 1) == 1;
                 }
                 catch (Exception)
@@ -253,7 +374,12 @@ namespace System
             {
                 try
                 {
-                    short s = Interop.User32.GetKeyState(CapsLockVKCode);
+                    short s;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        s = Interop.User32.GetKeyState(CapsLockVKCode);
+                    }
                     return (s & 1) == 1;
                 }
                 catch (Exception)
@@ -270,14 +396,19 @@ namespace System
         {
             get
             {
-                if (_cachedInputRecord.eventType == Interop.KEY_EVENT)
+                if (_cachedInputRecord.EventType == Interop.KEY_EVENT)
                     return true;
 
-                Interop.InputRecord ir = default;
-                int numEventsRead = 0;
                 while (true)
                 {
-                    bool r = Interop.Kernel32.PeekConsoleInput(InputHandle, out ir, 1, out numEventsRead);
+                    Interop.INPUT_RECORD ir;
+                    int numEventsRead;
+                    bool r;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        r = Interop.Kernel32.PeekConsoleInput(InputHandle, out ir, 1, out numEventsRead);
+                    }
                     if (!r)
                     {
                         int errorCode = Marshal.GetLastPInvokeError();
@@ -289,10 +420,14 @@ namespace System
                     if (numEventsRead == 0)
                         return false;
 
-                    // Skip non key-down && mod key events.
-                    if (!IsKeyDownEvent(ir) || IsModKey(ir))
+                    // Skip non-significant events.
+                    if (!IsReadKeyEvent(ref ir))
                     {
-                        r = Interop.Kernel32.ReadConsoleInput(InputHandle, out ir, 1, out numEventsRead);
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            r = Interop.Kernel32.ReadConsoleInput(InputHandle, out _, 1, out _);
+                        }
 
                         if (!r)
                             throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
@@ -309,21 +444,20 @@ namespace System
 
         public static ConsoleKeyInfo ReadKey(bool intercept)
         {
-            Interop.InputRecord ir;
-            int numEventsRead = -1;
+            Interop.INPUT_RECORD ir;
             bool r;
 
             lock (s_readKeySyncObject)
             {
-                if (_cachedInputRecord.eventType == Interop.KEY_EVENT)
+                if (_cachedInputRecord.EventType == Interop.KEY_EVENT)
                 {
                     // We had a previous keystroke with repeated characters.
                     ir = _cachedInputRecord;
-                    if (_cachedInputRecord.keyEvent.repeatCount == 0)
-                        _cachedInputRecord.eventType = -1;
+                    if (_cachedInputRecord.keyEvent.wRepeatCount == 0)
+                        _cachedInputRecord.EventType = 0;
                     else
                     {
-                        _cachedInputRecord.keyEvent.repeatCount--;
+                        _cachedInputRecord.keyEvent.wRepeatCount--;
                     }
                     // We will return one key from this method, so we decrement the
                     // repeatCount here, leaving the cachedInputRecord in the "queue".
@@ -334,8 +468,13 @@ namespace System
 
                     while (true)
                     {
-                        r = Interop.Kernel32.ReadConsoleInput(InputHandle, out ir, 1, out numEventsRead);
-                        if (!r || numEventsRead == 0)
+                        int numEventsRead;
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            r = Interop.Kernel32.ReadConsoleInput(InputHandle, out ir, 1, out numEventsRead);
+                        }
+                        if (!r)
                         {
                             // This will fail when stdin is redirected from a file or pipe.
                             // We could theoretically call Console.Read here, but I
@@ -343,47 +482,36 @@ namespace System
                             throw new InvalidOperationException(SR.InvalidOperation_ConsoleReadKeyOnFile);
                         }
 
-                        short keyCode = ir.keyEvent.virtualKeyCode;
-
-                        // First check for non-keyboard events & discard them. Generally we tap into only KeyDown events and ignore the KeyUp events
-                        // but it is possible that we are dealing with a Alt+NumPad unicode key sequence, the final unicode char is revealed only when
-                        // the Alt key is released (i.e when the sequence is complete). To avoid noise, when the Alt key is down, we should eat up
-                        // any intermediate key strokes (from NumPad) that collectively forms the Unicode character.
-
-                        if (!IsKeyDownEvent(ir))
+                        if (numEventsRead == 0)
                         {
-                            // REVIEW: Unicode IME input comes through as KeyUp event with no accompanying KeyDown.
-                            if (keyCode != AltVKCode)
-                                continue;
+                            // This can happen when there are multiple console-attached
+                            // processes waiting for input, and another one is terminated
+                            // while we are waiting for input.
+                            //
+                            // (This is "almost certainly" a bug, but behavior has been
+                            // this way for a long time, so we should handle it:
+                            // https://github.com/microsoft/terminal/issues/15859)
+                            //
+                            // (It's a rare case to have multiple console-attached
+                            // processes waiting for input, but it can happen sometimes,
+                            // such as when ctrl+c'ing a build process that is spawning
+                            // tons of child processes--sometimes, due to the order in
+                            // which processes exit, a managed shell process (like pwsh)
+                            // might get back to the prompt and start trying to read input
+                            // while there are still child processes getting cleaned up.)
+                            //
+                            // In this case, we just need to retry the read.
+                            continue;
                         }
 
-                        char ch = (char)ir.keyEvent.uChar;
-
-                        // In a Alt+NumPad unicode sequence, when the alt key is released uChar will represent the final unicode character, we need to
-                        // surface this. VirtualKeyCode for this event will be Alt from the Alt-Up key event. This is probably not the right code,
-                        // especially when we don't expose ConsoleKey.Alt, so this will end up being the hex value (0x12). VK_PACKET comes very
-                        // close to being useful and something that we could look into using for this purpose...
-
-                        if (ch == 0)
-                        {
-                            // Skip mod keys.
-                            if (IsModKey(ir))
-                                continue;
-                        }
-
-                        // When Alt is down, it is possible that we are in the middle of a Alt+NumPad unicode sequence.
-                        // Escape any intermediate NumPad keys whether NumLock is on or not (notepad behavior)
-                        ConsoleKey key = (ConsoleKey)keyCode;
-                        if (IsAltKeyDown(ir) && ((key >= ConsoleKey.NumPad0 && key <= ConsoleKey.NumPad9)
-                                             || (key == ConsoleKey.Clear) || (key == ConsoleKey.Insert)
-                                             || (key >= ConsoleKey.PageUp && key <= ConsoleKey.DownArrow)))
+                        if (!IsReadKeyEvent(ref ir))
                         {
                             continue;
                         }
 
-                        if (ir.keyEvent.repeatCount > 1)
+                        if (ir.keyEvent.wRepeatCount > 1)
                         {
-                            ir.keyEvent.repeatCount--;
+                            ir.keyEvent.wRepeatCount--;
                             _cachedInputRecord = ir;
                         }
                         break;
@@ -391,12 +519,12 @@ namespace System
                 }  // we did NOT have a previous keystroke with repeated characters.
             }
 
-            ControlKeyState state = (ControlKeyState)ir.keyEvent.controlKeyState;
+            ControlKeyState state = (ControlKeyState)ir.keyEvent.dwControlKeyState;
             bool shift = (state & ControlKeyState.ShiftPressed) != 0;
             bool alt = (state & (ControlKeyState.LeftAltPressed | ControlKeyState.RightAltPressed)) != 0;
             bool control = (state & (ControlKeyState.LeftCtrlPressed | ControlKeyState.RightCtrlPressed)) != 0;
 
-            ConsoleKeyInfo info = new ConsoleKeyInfo((char)ir.keyEvent.uChar, (ConsoleKey)ir.keyEvent.virtualKeyCode, shift, alt, control);
+            ConsoleKeyInfo info = new ConsoleKeyInfo(ir.keyEvent.uChar, (ConsoleKey)ir.keyEvent.wVirtualKeyCode, shift, alt, control);
 
             if (!intercept)
                 Console.Write(ir.keyEvent.uChar);
@@ -411,9 +539,13 @@ namespace System
                 if (handle == InvalidHandleValue)
                     throw new IOException(SR.IO_NoConsole);
 
-                int mode = 0;
-                if (!Interop.Kernel32.GetConsoleMode(handle, out mode))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                int mode;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.GetConsoleMode(handle, out mode))
+                        throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                }
 
                 return (mode & Interop.Kernel32.ENABLE_PROCESSED_INPUT) == 0;
             }
@@ -423,9 +555,13 @@ namespace System
                 if (handle == InvalidHandleValue)
                     throw new IOException(SR.IO_NoConsole);
 
-                int mode = 0;
-                if (!Interop.Kernel32.GetConsoleMode(handle, out mode))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                int mode;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.GetConsoleMode(handle, out mode))
+                        throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                }
 
                 if (value)
                 {
@@ -436,8 +572,12 @@ namespace System
                     mode |= Interop.Kernel32.ENABLE_PROCESSED_INPUT;
                 }
 
-                if (!Interop.Kernel32.SetConsoleMode(handle, mode))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.SetConsoleMode(handle, mode))
+                        throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                }
             }
         }
 
@@ -473,7 +613,11 @@ namespace System
                 attrs = (short)(((uint)(ushort)attrs) | ((uint)(ushort)c));
                 // Ignore errors here - there are some scenarios for running code that wants
                 // to print in colors to the console in a Windows application.
-                Interop.Kernel32.SetConsoleTextAttribute(OutputHandle, attrs);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Interop.Kernel32.SetConsoleTextAttribute(OutputHandle, attrs);
+                }
             }
         }
 
@@ -507,7 +651,11 @@ namespace System
                 attrs = (short)(((uint)(ushort)attrs) | ((uint)(ushort)c));
                 // Ignore errors here - there are some scenarios for running code that wants
                 // to print in colors to the console in a Windows application.
-                Interop.Kernel32.SetConsoleTextAttribute(OutputHandle, attrs);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Interop.Kernel32.SetConsoleTextAttribute(OutputHandle, attrs);
+                }
             }
         }
 
@@ -525,7 +673,11 @@ namespace System
 
             // Ignore errors here - there are some scenarios for running code that wants
             // to print in colors to the console in a Windows application.
-            Interop.Kernel32.SetConsoleTextAttribute(OutputHandle, (short)(ushort)_defaultColors);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.Kernel32.SetConsoleTextAttribute(OutputHandle, (short)(ushort)_defaultColors);
+            }
         }
 
         public static int CursorSize
@@ -533,8 +685,12 @@ namespace System
             get
             {
                 Interop.Kernel32.CONSOLE_CURSOR_INFO cci;
-                if (!Interop.Kernel32.GetConsoleCursorInfo(OutputHandle, out cci))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.GetConsoleCursorInfo(OutputHandle, out cci))
+                        throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                }
 
                 return cci.dwSize;
             }
@@ -545,12 +701,20 @@ namespace System
                     throw new ArgumentOutOfRangeException(nameof(value), value, SR.ArgumentOutOfRange_CursorSize);
 
                 Interop.Kernel32.CONSOLE_CURSOR_INFO cci;
-                if (!Interop.Kernel32.GetConsoleCursorInfo(OutputHandle, out cci))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.GetConsoleCursorInfo(OutputHandle, out cci))
+                        throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                }
 
                 cci.dwSize = value;
-                if (!Interop.Kernel32.SetConsoleCursorInfo(OutputHandle, ref cci))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.SetConsoleCursorInfo(OutputHandle, ref cci))
+                        throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                }
             }
         }
 
@@ -559,20 +723,32 @@ namespace System
             get
             {
                 Interop.Kernel32.CONSOLE_CURSOR_INFO cci;
-                if (!Interop.Kernel32.GetConsoleCursorInfo(OutputHandle, out cci))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.GetConsoleCursorInfo(OutputHandle, out cci))
+                        throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                }
 
-                return cci.bVisible;
+                return cci.bVisible != Interop.BOOL.FALSE;
             }
             set
             {
                 Interop.Kernel32.CONSOLE_CURSOR_INFO cci;
-                if (!Interop.Kernel32.GetConsoleCursorInfo(OutputHandle, out cci))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.GetConsoleCursorInfo(OutputHandle, out cci))
+                        throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                }
 
-                cci.bVisible = value;
-                if (!Interop.Kernel32.SetConsoleCursorInfo(OutputHandle, ref cci))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                cci.bVisible = value ? Interop.BOOL.TRUE : Interop.BOOL.FALSE;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.SetConsoleCursorInfo(OutputHandle, ref cci))
+                        throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                }
             }
         }
 
@@ -582,7 +758,7 @@ namespace System
             return (csbi.dwCursorPosition.X, csbi.dwCursorPosition.Y);
         }
 
-        public static unsafe string Title
+        public static string Title
         {
             get
             {
@@ -594,7 +770,11 @@ namespace System
 
                     fixed (char* c = builder)
                     {
-                        result = Interop.Kernel32.GetConsoleTitleW(c, (uint)builder.Capacity);
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            result = Interop.Kernel32.GetConsoleTitleW(c, (uint)builder.Capacity);
+                        }
                     }
 
                     // The documentation asserts that the console's title is stored in a shared 64KB buffer.
@@ -618,14 +798,9 @@ namespace System
                                 throw Win32Marshal.GetExceptionForWin32Error(error, string.Empty);
                         }
                     }
-                    else if (result >= builder.Capacity - 1 || (IsWindows7() && result >= builder.Capacity / sizeof(char) - 1))
+                    else if (result >= builder.Capacity - 1)
                     {
                         // Our buffer was full. As this API truncates we need to increase our size and reattempt.
-                        // Note that Windows 7 copies count of bytes into the output buffer but returns count of chars
-                        // and as such our buffer is only "half" its actual size.
-                        //
-                        // (If we're Windows 10 with a version lie to 7 this will be inefficient so we'll want to remove
-                        //  this workaround when we no longer support Windows 7)
                         builder.EnsureCapacity(builder.Capacity * 2);
                         continue;
                     }
@@ -638,16 +813,43 @@ namespace System
             }
             set
             {
-                if (!Interop.Kernel32.SetConsoleTitle(value))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.SetConsoleTitle(value))
+                        throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                }
             }
         }
 
         public static void Beep()
         {
-            const int BeepFrequencyInHz = 800;
-            const int BeepDurationInMs = 200;
-            Interop.Kernel32.Beep(BeepFrequencyInHz, BeepDurationInMs);
+            if (!Console.IsOutputRedirected)
+            {
+                const string BellString = "\u0007"; // Windows doesn't use terminfo, so the codepoint is hardcoded.
+
+                Span<byte> bell = stackalloc byte[10];
+                if (Console.OutputEncoding.TryGetBytes(BellString, bell, out int bytesWritten))
+                {
+                    bell = bell.Slice(0, bytesWritten);
+                }
+                else
+                {
+                    bell = Console.OutputEncoding.GetBytes(BellString);
+                }
+
+                int errorCode = WindowsConsoleStream.WriteFileNative(OutputHandle, bell, useFileAPIs: Console.OutputEncoding.CodePage != UnicodeCodePage);
+                if (errorCode == Interop.Errors.ERROR_SUCCESS)
+                {
+                    return;
+                }
+            }
+
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.Kernel32.Beep(frequency: 800, duration: 200);
+            }
         }
 
         public static void Beep(int frequency, int duration)
@@ -657,13 +859,16 @@ namespace System
 
             if (frequency < MinBeepFrequency || frequency > MaxBeepFrequency)
                 throw new ArgumentOutOfRangeException(nameof(frequency), frequency, SR.Format(SR.ArgumentOutOfRange_BeepFrequency, MinBeepFrequency, MaxBeepFrequency));
-            if (duration <= 0)
-                throw new ArgumentOutOfRangeException(nameof(duration), duration, SR.ArgumentOutOfRange_NeedPosNum);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(duration);
 
-            Interop.Kernel32.Beep(frequency, duration);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.Kernel32.Beep(frequency, duration);
+            }
         }
 
-        public static unsafe void MoveBufferArea(int sourceLeft, int sourceTop,
+        public static void MoveBufferArea(int sourceLeft, int sourceTop,
             int sourceWidth, int sourceHeight, int targetLeft, int targetTop,
             char sourceChar, ConsoleColor sourceForeColor,
             ConsoleColor sourceBackColor)
@@ -713,7 +918,13 @@ namespace System
 
             bool r;
             fixed (Interop.Kernel32.CHAR_INFO* pCharInfo = data)
-                r = Interop.Kernel32.ReadConsoleOutput(OutputHandle, pCharInfo, bufferSize, bufferCoord, ref readRegion);
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    r = Interop.Kernel32.ReadConsoleOutput(OutputHandle, pCharInfo, bufferSize, bufferCoord, ref readRegion);
+                }
+            }
             if (!r)
                 throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
 
@@ -727,12 +938,20 @@ namespace System
             for (int i = sourceTop; i < sourceTop + sourceHeight; i++)
             {
                 writeCoord.Y = (short)i;
-                r = Interop.Kernel32.FillConsoleOutputCharacter(OutputHandle, sourceChar, sourceWidth, writeCoord, out numWritten);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    r = Interop.Kernel32.FillConsoleOutputCharacter(OutputHandle, sourceChar, sourceWidth, writeCoord, out numWritten);
+                }
                 Debug.Assert(numWritten == sourceWidth, "FillConsoleOutputCharacter wrote the wrong number of chars!");
                 if (!r)
                     throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
 
-                r = Interop.Kernel32.FillConsoleOutputAttribute(OutputHandle, attr, sourceWidth, writeCoord, out numWritten);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    r = Interop.Kernel32.FillConsoleOutputAttribute(OutputHandle, attr, sourceWidth, writeCoord, out numWritten);
+                }
                 if (!r)
                     throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
             }
@@ -745,7 +964,13 @@ namespace System
             writeRegion.Bottom = (short)(targetTop + sourceHeight);
 
             fixed (Interop.Kernel32.CHAR_INFO* pCharInfo = data)
-                Interop.Kernel32.WriteConsoleOutput(OutputHandle, pCharInfo, bufferSize, bufferCoord, ref writeRegion);
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Interop.Kernel32.WriteConsoleOutput(OutputHandle, pCharInfo, bufferSize, bufferCoord, ref writeRegion);
+                }
+            }
         }
 
         public static void Clear()
@@ -767,23 +992,29 @@ namespace System
 
             // fill the entire screen with blanks
 
-            int numCellsWritten = 0;
-            success = Interop.Kernel32.FillConsoleOutputCharacter(hConsole, ' ',
-                conSize, coordScreen, out numCellsWritten);
-            if (!success)
-                throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+            // SAFETY: To be audited
+            unsafe
+            {
+                success = Interop.Kernel32.FillConsoleOutputCharacter(hConsole, ' ',
+                    conSize, coordScreen, out _);
+                if (!success)
+                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
 
-            // now set the buffer's attributes accordingly
+                // now set the buffer's attributes accordingly
 
-            numCellsWritten = 0;
-            success = Interop.Kernel32.FillConsoleOutputAttribute(hConsole, csbi.wAttributes,
-                conSize, coordScreen, out numCellsWritten);
+                success = Interop.Kernel32.FillConsoleOutputAttribute(hConsole, csbi.wAttributes,
+                    conSize, coordScreen, out _);
+            }
             if (!success)
                 throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
 
             // put the cursor at (0, 0)
 
-            success = Interop.Kernel32.SetConsoleCursorPosition(hConsole, coordScreen);
+            // SAFETY: To be audited
+            unsafe
+            {
+                success = Interop.Kernel32.SetConsoleCursorPosition(hConsole, coordScreen);
+            }
             if (!success)
                 throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
         }
@@ -794,17 +1025,21 @@ namespace System
             Interop.Kernel32.COORD coords = default;
             coords.X = (short)left;
             coords.Y = (short)top;
-            if (!Interop.Kernel32.SetConsoleCursorPosition(hConsole, coords))
+            // SAFETY: To be audited
+            unsafe
             {
-                // Give a nice error message for out of range sizes
-                int errorCode = Marshal.GetLastPInvokeError();
-                Interop.Kernel32.CONSOLE_SCREEN_BUFFER_INFO csbi = GetBufferInfo();
-                if (left >= csbi.dwSize.X)
-                    throw new ArgumentOutOfRangeException(nameof(left), left, SR.ArgumentOutOfRange_ConsoleBufferBoundaries);
-                if (top >= csbi.dwSize.Y)
-                    throw new ArgumentOutOfRangeException(nameof(top), top, SR.ArgumentOutOfRange_ConsoleBufferBoundaries);
+                if (!Interop.Kernel32.SetConsoleCursorPosition(hConsole, coords))
+                {
+                    // Give a nice error message for out of range sizes
+                    int errorCode = Marshal.GetLastPInvokeError();
+                    Interop.Kernel32.CONSOLE_SCREEN_BUFFER_INFO csbi = GetBufferInfo();
+                    if (left >= csbi.dwSize.X)
+                        throw new ArgumentOutOfRangeException(nameof(left), left, SR.ArgumentOutOfRange_ConsoleBufferBoundaries);
+                    if (top >= csbi.dwSize.Y)
+                        throw new ArgumentOutOfRangeException(nameof(top), top, SR.ArgumentOutOfRange_ConsoleBufferBoundaries);
 
-                throw Win32Marshal.GetExceptionForWin32Error(errorCode);
+                    throw Win32Marshal.GetExceptionForWin32Error(errorCode);
+                }
             }
         }
 
@@ -847,9 +1082,13 @@ namespace System
             Interop.Kernel32.COORD size = default;
             size.X = (short)width;
             size.Y = (short)height;
-            if (!Interop.Kernel32.SetConsoleScreenBufferSize(OutputHandle, size))
+            // SAFETY: To be audited
+            unsafe
             {
-                throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                if (!Interop.Kernel32.SetConsoleScreenBufferSize(OutputHandle, size))
+                {
+                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                }
             }
         }
 
@@ -859,7 +1098,12 @@ namespace System
             {
                 // Note this varies based on current screen resolution and
                 // current console font.  Do not cache this value.
-                Interop.Kernel32.COORD bounds = Interop.Kernel32.GetLargestConsoleWindowSize(OutputHandle);
+                Interop.Kernel32.COORD bounds;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    bounds = Interop.Kernel32.GetLargestConsoleWindowSize(OutputHandle);
+                }
                 return bounds.X;
             }
         }
@@ -870,7 +1114,12 @@ namespace System
             {
                 // Note this varies based on current screen resolution and
                 // current console font.  Do not cache this value.
-                Interop.Kernel32.COORD bounds = Interop.Kernel32.GetLargestConsoleWindowSize(OutputHandle);
+                Interop.Kernel32.COORD bounds;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    bounds = Interop.Kernel32.GetLargestConsoleWindowSize(OutputHandle);
+                }
                 return bounds.Y;
             }
         }
@@ -928,7 +1177,7 @@ namespace System
             }
         }
 
-        public static unsafe void SetWindowPosition(int left, int top)
+        public static void SetWindowPosition(int left, int top)
         {
             // Get the size of the current console window
             Interop.Kernel32.CONSOLE_SCREEN_BUFFER_INFO csbi = GetBufferInfo();
@@ -949,17 +1198,25 @@ namespace System
             srWindow.Left = (short)left;
             srWindow.Top = (short)top;
 
-            bool r = Interop.Kernel32.SetConsoleWindowInfo(OutputHandle, true, &srWindow);
+            bool r;
+            // SAFETY: To be audited
+            unsafe
+            {
+                r = Interop.Kernel32.SetConsoleWindowInfo(OutputHandle, true, &srWindow);
+            }
             if (!r)
                 throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
         }
 
-        public static unsafe void SetWindowSize(int width, int height)
+        public static void SetWindowSize(int width, int height)
         {
-            if (width <= 0)
-                throw new ArgumentOutOfRangeException(nameof(width), width, SR.ArgumentOutOfRange_NeedPosNum);
-            if (height <= 0)
-                throw new ArgumentOutOfRangeException(nameof(height), height, SR.ArgumentOutOfRange_NeedPosNum);
+            if (Console.IsOutputRedirected)
+            {
+                throw new IOException(SR.InvalidOperation_SetWindowSize);
+            }
+
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width, nameof(width));
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height, nameof(height));
 
             // Get the position of the current console window
             Interop.Kernel32.CONSOLE_SCREEN_BUFFER_INFO csbi = GetBufferInfo();
@@ -986,8 +1243,12 @@ namespace System
             }
             if (resizeBuffer)
             {
-                if (!Interop.Kernel32.SetConsoleScreenBufferSize(OutputHandle, size))
-                    throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Kernel32.SetConsoleScreenBufferSize(OutputHandle, size))
+                        throw Win32Marshal.GetExceptionForWin32Error(Marshal.GetLastPInvokeError());
+                }
             }
 
             Interop.Kernel32.SMALL_RECT srWindow = csbi.srWindow;
@@ -995,24 +1256,28 @@ namespace System
             srWindow.Bottom = (short)(srWindow.Top + height - 1);
             srWindow.Right = (short)(srWindow.Left + width - 1);
 
-            if (!Interop.Kernel32.SetConsoleWindowInfo(OutputHandle, true, &srWindow))
+            // SAFETY: To be audited
+            unsafe
             {
-                int errorCode = Marshal.GetLastPInvokeError();
-
-                // If we resized the buffer, un-resize it.
-                if (resizeBuffer)
+                if (!Interop.Kernel32.SetConsoleWindowInfo(OutputHandle, true, &srWindow))
                 {
-                    Interop.Kernel32.SetConsoleScreenBufferSize(OutputHandle, csbi.dwSize);
+                    int errorCode = Marshal.GetLastPInvokeError();
+
+                    // If we resized the buffer, un-resize it.
+                    if (resizeBuffer)
+                    {
+                        Interop.Kernel32.SetConsoleScreenBufferSize(OutputHandle, csbi.dwSize);
+                    }
+
+                    // Try to give a better error message here
+                    Interop.Kernel32.COORD bounds = Interop.Kernel32.GetLargestConsoleWindowSize(OutputHandle);
+                    if (width > bounds.X)
+                        throw new ArgumentOutOfRangeException(nameof(width), width, SR.Format(SR.ArgumentOutOfRange_ConsoleWindowSize_Size, bounds.X));
+                    if (height > bounds.Y)
+                        throw new ArgumentOutOfRangeException(nameof(height), height, SR.Format(SR.ArgumentOutOfRange_ConsoleWindowSize_Size, bounds.Y));
+
+                    throw Win32Marshal.GetExceptionForWin32Error(errorCode);
                 }
-
-                // Try to give a better error message here
-                Interop.Kernel32.COORD bounds = Interop.Kernel32.GetLargestConsoleWindowSize(OutputHandle);
-                if (width > bounds.X)
-                    throw new ArgumentOutOfRangeException(nameof(width), width, SR.Format(SR.ArgumentOutOfRange_ConsoleWindowSize_Size, bounds.X));
-                if (height > bounds.Y)
-                    throw new ArgumentOutOfRangeException(nameof(height), height, SR.Format(SR.ArgumentOutOfRange_ConsoleWindowSize_Size, bounds.Y));
-
-                throw Win32Marshal.GetExceptionForWin32Error(errorCode);
             }
         }
 
@@ -1042,8 +1307,7 @@ namespace System
 
         private static Interop.Kernel32.CONSOLE_SCREEN_BUFFER_INFO GetBufferInfo()
         {
-            bool unused;
-            return GetBufferInfo(true, out unused);
+            return GetBufferInfo(true, out _);
         }
 
         // For apps that don't have a console (like Windows apps), they might
@@ -1066,14 +1330,18 @@ namespace System
             // Note that if stdout is redirected to a file, the console handle may be a file.
             // First try stdout; if this fails, try stderr and then stdin.
             Interop.Kernel32.CONSOLE_SCREEN_BUFFER_INFO csbi;
-            if (!Interop.Kernel32.GetConsoleScreenBufferInfo(outputHandle, out csbi) &&
-                !Interop.Kernel32.GetConsoleScreenBufferInfo(ErrorHandle, out csbi) &&
-                !Interop.Kernel32.GetConsoleScreenBufferInfo(InputHandle, out csbi))
+            // SAFETY: To be audited
+            unsafe
             {
-                int errorCode = Marshal.GetLastPInvokeError();
-                if (errorCode == Interop.Errors.ERROR_INVALID_HANDLE && !throwOnNoConsole)
-                    return default;
-                throw Win32Marshal.GetExceptionForWin32Error(errorCode);
+                if (!Interop.Kernel32.GetConsoleScreenBufferInfo(outputHandle, out csbi) &&
+                    !Interop.Kernel32.GetConsoleScreenBufferInfo(ErrorHandle, out csbi) &&
+                    !Interop.Kernel32.GetConsoleScreenBufferInfo(InputHandle, out csbi))
+                {
+                    int errorCode = Marshal.GetLastPInvokeError();
+                    if (errorCode == Interop.Errors.ERROR_INVALID_HANDLE && !throwOnNoConsole)
+                        return default;
+                    throw Win32Marshal.GetExceptionForWin32Error(errorCode);
+                }
             }
 
             if (!_haveReadDefaultColors)
@@ -1103,7 +1371,11 @@ namespace System
             {
                 Debug.Assert(handle != IntPtr.Zero && handle != InvalidHandleValue, "ConsoleStream expects a valid handle!");
                 _handle = handle;
-                _isPipe = Interop.Kernel32.GetFileType(handle) == Interop.Kernel32.FileTypes.FILE_TYPE_PIPE;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    _isPipe = Interop.Kernel32.GetFileType(handle) == Interop.Kernel32.FileTypes.FILE_TYPE_PIPE;
+                }
                 _useFileAPIs = useFileAPIs;
             }
 
@@ -1149,7 +1421,7 @@ namespace System
             // world working set and to avoid requiring a reference to the
             // System.IO.FileSystem contract.
 
-            private static unsafe int ReadFileNative(IntPtr hFile, Span<byte> buffer, bool isPipe, out int bytesRead, bool useFileAPIs)
+            private static int ReadFileNative(IntPtr hFile, Span<byte> buffer, bool isPipe, out int bytesRead, bool useFileAPIs)
             {
                 if (buffer.IsEmpty)
                 {
@@ -1162,13 +1434,21 @@ namespace System
                 {
                     if (useFileAPIs)
                     {
-                        readSuccess = (0 != Interop.Kernel32.ReadFile(hFile, p, buffer.Length, out bytesRead, IntPtr.Zero));
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            readSuccess = (0 != Interop.Kernel32.ReadFile(hFile, p, buffer.Length, out bytesRead, IntPtr.Zero));
+                        }
                     }
                     else
                     {
                         // If the code page could be Unicode, we should use ReadConsole instead, e.g.
                         int charsRead;
-                        readSuccess = Interop.Kernel32.ReadConsole(hFile, p, buffer.Length / BytesPerWChar, out charsRead, IntPtr.Zero);
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            readSuccess = Interop.Kernel32.ReadConsole(hFile, p, buffer.Length / BytesPerWChar, out charsRead, IntPtr.Zero);
+                        }
                         bytesRead = charsRead * BytesPerWChar;
                     }
                 }
@@ -1184,7 +1464,7 @@ namespace System
                 return errorCode;
             }
 
-            private static unsafe int WriteFileNative(IntPtr hFile, ReadOnlySpan<byte> bytes, bool useFileAPIs)
+            internal static int WriteFileNative(IntPtr hFile, ReadOnlySpan<byte> bytes, bool useFileAPIs)
             {
                 if (bytes.IsEmpty)
                     return Interop.Errors.ERROR_SUCCESS;
@@ -1195,7 +1475,11 @@ namespace System
                     if (useFileAPIs)
                     {
                         int numBytesWritten;
-                        writeSuccess = (0 != Interop.Kernel32.WriteFile(hFile, p, bytes.Length, out numBytesWritten, IntPtr.Zero));
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            writeSuccess = (0 != Interop.Kernel32.WriteFile(hFile, p, bytes.Length, out numBytesWritten, IntPtr.Zero));
+                        }
                         // In some cases we have seen numBytesWritten returned that is twice count;
                         // so we aren't asserting the value of it. See https://github.com/dotnet/runtime/issues/23776
                     }
@@ -1204,11 +1488,15 @@ namespace System
 
                         // If the code page could be Unicode, we should use ReadConsole instead, e.g.
                         // Note that WriteConsoleW has a max limit on num of chars to write (64K)
-                        // [https://docs.microsoft.com/en-us/windows/console/writeconsole]
+                        // [https://learn.microsoft.com/windows/console/writeconsole]
                         // However, we do not need to worry about that because the StreamWriter in Console has
                         // a much shorter buffer size anyway.
                         int charsWritten;
-                        writeSuccess = Interop.Kernel32.WriteConsole(hFile, p, bytes.Length / BytesPerWChar, out charsWritten, IntPtr.Zero);
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            writeSuccess = Interop.Kernel32.WriteConsole(hFile, p, bytes.Length / BytesPerWChar, out charsWritten, IntPtr.Zero);
+                        }
                         Debug.Assert(!writeSuccess || bytes.Length / BytesPerWChar == charsWritten);
                     }
                 }
@@ -1219,7 +1507,7 @@ namespace System
                 // (E.g. ERROR_NO_DATA ("pipe is being closed") is returned when we write to a console that is closing;
                 // ERROR_BROKEN_PIPE ("pipe was closed") is returned when stdin was closed, which is not an error, but EOF.)
                 int errorCode = Marshal.GetLastPInvokeError();
-                if (errorCode == Interop.Errors.ERROR_NO_DATA || errorCode == Interop.Errors.ERROR_BROKEN_PIPE)
+                if (errorCode == Interop.Errors.ERROR_NO_DATA || errorCode == Interop.Errors.ERROR_BROKEN_PIPE || errorCode == Interop.Errors.ERROR_PIPE_NOT_CONNECTED)
                     return Interop.Errors.ERROR_SUCCESS;
                 return errorCode;
             }

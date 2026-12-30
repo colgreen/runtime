@@ -70,8 +70,8 @@ exception occurs.
        block, stmt, tree information) to do the optimization later.
             a) This involves checking if the loop is well-formed with respect to
             the optimization being performed.
-            b) In array bounds check case, reconstructing the morphed GT_INDEX
-            nodes back to their array representation.
+            b) In array bounds check case, extracting the array and index locals from the
+            bounds checks in the morphed GT_INDEX_ADDR trees.
                 i) The array index is stored in the "context" variable with
                 additional block, tree, stmt info.
 
@@ -103,24 +103,8 @@ exception occurs.
        "array index var initialization value >= array lower bound (0)".
 
               a) Conditions that need to be in their own blocks to enable short-circuit are called block
-              conditions or deref-conditions.
-                 i) For a doubly nested loop on i, j, we would then have conditions like
-                     (a != null) && (i < a.len) && (a[i] != null) && (j < a[i].len)
-                 all short-circuiting creating blocks.
-
-                 Advantage:
-                    All conditions are checked before we enter the fast path. So fast
-                    path gets as fast as it can be.
-
-                 Disadvantage:
-                    Creation of blocks.
-
-                 Heuristic:
-                    Therefore we will not clone if we exceed creating 4 blocks.
-                    Note: this means we never clone more than 2-dimension a[i][j] expressions
-                    (see optComputeDerefConditions()).
-                    REVIEW: make this heuristic defined by a COMPlus variable, for easier
-                    experimentation, and make it more dynamic and based on potential benefit?
+              conditions or deref-conditions. These are the null checks on the arrays and objects that
+              the other conditions dereference, e.g. (a != null) (see optComputeDerefConditions()).
 
               b) The other conditions called cloning conditions are transformed into LC_Condition
               structs which are then optimized.
@@ -135,50 +119,31 @@ exception occurs.
 
     Preconditions
 
-    1. Loop detection has completed and the loop table is populated.
-
-    2. The loops that will be considered are the ones with the LPFLG_ITER flag:
-       "for (i = icon or lclVar; test_condition(); i++)"
+    Loop detection has completed and the Compiler::m_loops is populated.
 
     Limitations
 
-    1. For array based optimizations the loop choice condition is checked
-       before the loop body. This implies that the loop initializer statement
-       has not executed at the time of the check. So any loop cloning condition
-       involving the initial value of the loop counter cannot be condition checked
-       as it hasn't been assigned yet at the time of condition checking. Therefore
-       the initial value has to be statically known. This can be fixed with further
-       effort.
-
-    2. Loops containing nested exception handling regions are not cloned. (Cloning them
+    1. Loops containing nested exception handling regions are not cloned. (Cloning them
        would require creating new exception handling regions for the cloned loop, which
        is "hard".) There are a few other EH-related edge conditions that also cause us to
        reject cloning.
 
-    3. If the loop contains RETURN blocks, and cloning those would push us over the maximum
-       number of allowed RETURN blocks in the function (either due to GC info encoding limitations
-       or otherwise), we reject cloning.
+    2. Loop increment must be `i += 1`
 
-    4. Loop increment must be `i += 1`
+    4. Loop test must be `i < x` or `i <= x` where `x` is a constant, a variable, or `a.Length` for array `a`
 
-    5. Loop test must be `i < x` where `x` is a constant, a variable, or `a.Length` for array `a`
+    (There is some implementation support for decrementing loops, but it is incomplete.)
 
-    (There is some implementation support for decrementing loops, but it is incomplete.
-    There is some implementation support for `i <= x` conditions, but it is incomplete
-    (Compiler::optDeriveLoopCloningConditions() only handles GT_LT conditions))
+    5. Loop must have been converted to a do-while form.
 
-    6. Loop must have been converted to a do-while form.
+    6. There are a few other loop well-formedness conditions.
 
-    7. There are a few other loop well-formedness conditions.
+    7. Multi-dimensional (non-jagged) loop index checking is only partially implemented.
 
-    8. Multi-dimensional (non-jagged) loop index checking is only partially implemented.
-
-    9. Constant initializations and constant limits must be non-negative (REVIEW: why? The
-       implementation does use `unsigned` to represent them.)
-
-    10. The cloned loop (the slow path) is not added to the loop table, meaning certain
-       downstream optimization passes do not see them. See
-       https://github.com/dotnet/runtime/issues/43713.
+    8. Constant initializations and constant limits must be non-negative. This is because the
+       iterator variable will be used as an array index, and array indices must be non-negative.
+       For non-constant (or not found) iterator variable `i` initialization, we add a dynamic check that
+       `i >= 0`. Constant initializations can be checked statically.
 
     Assumptions
 
@@ -189,7 +154,7 @@ exception occurs.
        collect additional information at the same time as identifying the optimization
        candidates. This later helps us to perform the optimizations during actual cloning.
 
-    2. All loop cloning choice conditions will automatically be "AND"-ed. These are bitwise AND operations.
+    2. All loop cloning choice conditions will automatically be "AND"-ed.
 
     3. Perform short circuit AND for (array != null) side effect check
       before hoisting (limit <= a.length) check.
@@ -203,25 +168,54 @@ class Compiler;
  *
  *  Represents an array access and associated bounds checks.
  *  Array access is required to have the array and indices in local variables.
- *  This struct is constructed using a GT_INDEX node that is broken into
+ *  This struct is constructed using a GT_INDEX_ADDR node that is broken into
  *  its sub trees.
  *
  */
 struct ArrIndex
 {
     unsigned                      arrLcl;   // The array base local num
+    var_types                     arrType;  // The array base type at extraction time
     JitExpandArrayStack<unsigned> indLcls;  // The indices local nums
     JitExpandArrayStack<GenTree*> bndsChks; // The bounds checks nodes along each dimension.
     unsigned                      rank;     // Rank of the array
     BasicBlock*                   useBlock; // Block where the [] occurs
 
-    ArrIndex(CompAllocator alloc) : arrLcl(BAD_VAR_NUM), indLcls(alloc), bndsChks(alloc), rank(0), useBlock(nullptr)
+    ArrIndex(CompAllocator alloc)
+        : arrLcl(BAD_VAR_NUM)
+        , arrType(TYP_UNDEF)
+        , indLcls(alloc)
+        , bndsChks(alloc)
+        , rank(0)
+        , useBlock(nullptr)
     {
     }
 
 #ifdef DEBUG
-    void Print(unsigned dim = -1);
-    void PrintBoundsCheckNodes(unsigned dim = -1);
+    void Print();
+    void PrintBoundsCheckNodes();
+#endif
+};
+
+// SpanIndex represents a span element access and associated bounds check.
+struct SpanIndex
+{
+    unsigned    lenLcl;   // The Span length local num
+    unsigned    indLcl;   // The index local num
+    GenTree*    bndsChk;  // The bounds check node
+    BasicBlock* useBlock; // Block where the [] occurs
+
+    SpanIndex()
+        : lenLcl(BAD_VAR_NUM)
+        , indLcl(BAD_VAR_NUM)
+        , bndsChk(nullptr)
+        , useBlock(nullptr)
+    {
+    }
+
+#ifdef DEBUG
+    void Print();
+    void PrintBoundsCheckNode();
 #endif
 };
 
@@ -255,7 +249,8 @@ struct LcOptInfo
     };
 
     OptType optType;
-    LcOptInfo(OptType optType) : optType(optType)
+    LcOptInfo(OptType optType)
+        : optType(optType)
     {
     }
 
@@ -286,7 +281,10 @@ struct LcMdArrayOptInfo : public LcOptInfo
     ArrIndex* index;         // "index" cached computation in the form of an ArrIndex representation.
 
     LcMdArrayOptInfo(GenTreeArrElem* arrElem, unsigned dim)
-        : LcOptInfo(LcMdArray), arrElem(arrElem), dim(dim), index(nullptr)
+        : LcOptInfo(LcMdArray)
+        , arrElem(arrElem)
+        , dim(dim)
+        , index(nullptr)
     {
     }
 
@@ -300,7 +298,8 @@ struct LcMdArrayOptInfo : public LcOptInfo
             {
                 index->indLcls.Push(arrElem->gtArrInds[i]->AsLclVarCommon()->GetLclNum());
             }
-            index->arrLcl = arrElem->gtArrObj->AsLclVarCommon()->GetLclNum();
+            index->arrLcl  = arrElem->gtArrObj->AsLclVarCommon()->GetLclNum();
+            index->arrType = arrElem->gtArrObj->TypeGet();
         }
         return index;
     }
@@ -308,25 +307,104 @@ struct LcMdArrayOptInfo : public LcOptInfo
 
 /**
  *
- * Optimization info for a jagged array.
+ * Optimization info for a jagged array. Only the bounds check on the outermost
+ * dimension (the one on the array local itself) is a cloning candidate.
  */
 struct LcJaggedArrayOptInfo : public LcOptInfo
 {
-    unsigned dim;        // "dim" represents up to what level of the rank this optimization applies to.
-                         //    For example, a[i][j][k] could be the jagged array but if "dim" is 2,
-                         //    then this node is treated as though it were a[i][j]
     ArrIndex   arrIndex; // ArrIndex representation of the array.
     Statement* stmt;     // "stmt" where the optimization opportunity occurs.
 
-    LcJaggedArrayOptInfo(ArrIndex& arrIndex, unsigned dim, Statement* stmt)
-        : LcOptInfo(LcJaggedArray), dim(dim), arrIndex(arrIndex), stmt(stmt)
+    LcJaggedArrayOptInfo(ArrIndex& arrIndex, Statement* stmt)
+        : LcOptInfo(LcJaggedArray)
+        , arrIndex(arrIndex)
+        , stmt(stmt)
+    {
+    }
+};
+
+// Optimization info for a Span
+//
+struct LcSpanOptInfo : public LcOptInfo
+{
+    SpanIndex  spanIndex; // SpanIndex representation of the Span.
+    Statement* stmt;      // "stmt" where the optimization opportunity occurs.
+
+    LcSpanOptInfo(SpanIndex& spanIndex, Statement* stmt)
+        : LcOptInfo(LcSpan)
+        , spanIndex(spanIndex)
+        , stmt(stmt)
+    {
+    }
+};
+
+// Optimization info for a type test
+//
+struct LcTypeTestOptInfo : public LcOptInfo
+{
+    // block where statement occurs
+    BasicBlock* block;
+    // statement where the opportunity occurs
+    Statement* stmt;
+    // indir for the method table
+    GenTreeIndir* methodTableIndir;
+    // local whose method table is tested
+    unsigned lclNum;
+    // handle being tested for
+    CORINFO_CLASS_HANDLE clsHnd;
+
+    LcTypeTestOptInfo(BasicBlock*          block,
+                      Statement*           stmt,
+                      GenTreeIndir*        methodTableIndir,
+                      unsigned             lclNum,
+                      CORINFO_CLASS_HANDLE clsHnd)
+        : LcOptInfo(LcTypeTest)
+        , block(block)
+        , stmt(stmt)
+        , methodTableIndir(methodTableIndir)
+        , lclNum(lclNum)
+        , clsHnd(clsHnd)
+    {
+    }
+};
+
+struct LcMethodAddrTestOptInfo : public LcOptInfo
+{
+    // block where statement occurs
+    BasicBlock* block;
+    // statement where the opportunity occurs
+    Statement* stmt;
+    // indir on the delegate
+    GenTreeIndir* delegateAddressIndir;
+    // Invariant local whose target field(s) are tested
+    unsigned delegateLclNum;
+    // Invariant tree representing method address on the other side of the test
+    void* methAddr;
+    bool  isSlot;
+#ifdef DEBUG
+    CORINFO_METHOD_HANDLE targetMethHnd;
+#endif
+
+    LcMethodAddrTestOptInfo(BasicBlock*   block,
+                            Statement*    stmt,
+                            GenTreeIndir* delegateAddressIndir,
+                            unsigned      delegateLclNum,
+                            void*         methAddr,
+                            bool isSlot   DEBUG_ARG(CORINFO_METHOD_HANDLE targetMethHnd))
+        : LcOptInfo(LcMethodAddrTest)
+        , block(block)
+        , stmt(stmt)
+        , delegateAddressIndir(delegateAddressIndir)
+        , delegateLclNum(delegateLclNum)
+        , methAddr(methAddr)
+        , isSlot(isSlot) DEBUG_ARG(targetMethHnd(targetMethHnd))
     {
     }
 };
 
 /**
  *
- * Symbolic representation of a.length, or a[i][j].length or a[i,j].length and so on.
+ * Symbolic representation of an array local "a" or its length "a.length".
  * OperType decides whether "arrLength" is invoked on the array or if it is just an array.
  */
 struct LC_Array
@@ -352,7 +430,7 @@ struct LC_Array
 #ifdef DEBUG
     void Print()
     {
-        arrIndex->Print(dim);
+        printf("V%02d", arrIndex->arrLcl);
         if (oper == ArrLen)
         {
             printf(".Length");
@@ -360,18 +438,26 @@ struct LC_Array
     }
 #endif
 
-    int dim; // "dim" = which index to invoke arrLen on, if -1 invoke on the whole array
-             //     Example 1: a[0][1][2] and dim =  2 implies a[0][1].length
-             //     Example 2: a[0][1][2] and dim = -1 implies a[0][1][2].length
-    LC_Array() : type(Invalid), dim(-1)
+    int dim; // For MdArray, the dimension to invoke arrLen on. Unused (-1) for Jagged.
+
+    LC_Array()
+        : type(Invalid)
+        , dim(-1)
     {
     }
     LC_Array(ArrType type, ArrIndex* arrIndex, int dim, OperType oper)
-        : type(type), arrIndex(arrIndex), oper(oper), dim(dim)
+        : type(type)
+        , arrIndex(arrIndex)
+        , oper(oper)
+        , dim(dim)
     {
     }
 
-    LC_Array(ArrType type, ArrIndex* arrIndex, OperType oper) : type(type), arrIndex(arrIndex), oper(oper), dim(-1)
+    LC_Array(ArrType type, ArrIndex* arrIndex, OperType oper)
+        : type(type)
+        , arrIndex(arrIndex)
+        , oper(oper)
+        , dim(-1)
     {
     }
 
@@ -381,45 +467,49 @@ struct LC_Array
         assert(type != Invalid && that.type != Invalid);
 
         // Types match and the array base matches.
-        if (type != that.type || arrIndex->arrLcl != that.arrIndex->arrLcl || oper != that.oper)
-        {
-            return false;
-        }
-
-        // If the dim ranks are not matching, quit.
-        int rank1 = GetDimRank();
-        int rank2 = that.GetDimRank();
-        if (rank1 != rank2)
-        {
-            return false;
-        }
-
-        // Check for the indices.
-        for (int i = 0; i < rank1; ++i)
-        {
-            if (arrIndex->indLcls[i] != that.arrIndex->indLcls[i])
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    // The max dim on which length is invoked.
-    int GetDimRank() const
-    {
-        return (dim < 0) ? (int)arrIndex->rank : dim;
+        return (type == that.type) && (arrIndex->arrLcl == that.arrIndex->arrLcl) &&
+               (arrIndex->arrType == that.arrIndex->arrType) && (oper == that.oper) && (dim == that.dim);
     }
 
     // Get a tree representation for this symbolic a.length
     GenTree* ToGenTree(Compiler* comp, BasicBlock* bb);
 };
 
-/**
- *
- * Symbolic representation of either a constant like 1 or 2, or a variable like V02 or V03, or an "LC_Array",
- * or the null constant.
- */
+// Symbolic representation of Span.Length
+struct LC_Span
+{
+    SpanIndex* spanIndex;
+
+#ifdef DEBUG
+    void Print()
+    {
+        spanIndex->Print();
+    }
+#endif
+
+    LC_Span()
+        : spanIndex(nullptr)
+    {
+    }
+
+    LC_Span(SpanIndex* arrIndex)
+        : spanIndex(arrIndex)
+    {
+    }
+
+    // Equality operator
+    bool operator==(const LC_Span& that) const
+    {
+        return (spanIndex->lenLcl == that.spanIndex->lenLcl) && (spanIndex->indLcl == that.spanIndex->indLcl);
+    }
+
+    // Get a tree representation for this symbolic Span.Length
+    GenTree* ToGenTree(Compiler* comp);
+};
+
+//------------------------------------------------------------------------
+// LC_Ident: symbolic representation of "a value"
+//
 struct LC_Ident
 {
     enum IdentType
@@ -427,30 +517,97 @@ struct LC_Ident
         Invalid,
         Const,
         Var,
-        ArrLen,
+        ArrAccess,
+        SpanAccess,
         Null,
+        ClassHandle,
+        IndirOfLocal,
+        MethodAddr,
+        IndirOfMethodAddrSlot,
     };
 
-    LC_Array  arrLen;   // The LC_Array if the type is "ArrLen"
-    unsigned  constant; // The constant value if this node is of type "Const", or the lcl num if "Var"
-    IdentType type;     // The type of this object
+private:
+    union
+    {
+        unsigned constant;
+        struct
+        {
+            unsigned lclNum;
+            unsigned indirOffs;
+        };
+        LC_Array             arrAccess;
+        LC_Span              spanAccess;
+        CORINFO_CLASS_HANDLE clsHnd;
+        struct
+        {
+            void* methAddr;
+#ifdef DEBUG
+            CORINFO_METHOD_HANDLE targetMethHnd; // for nice disassembly
+#endif
+        };
+    };
+
+    LC_Ident(IdentType type)
+        : type(type)
+        , lclType(TYP_UNDEF)
+        , offset(0)
+    {
+    }
+
+public:
+    // The type of this object
+    IdentType type;
+    var_types lclType;
+
+    // Constant added to the materialized value. Used by Var and ArrAccess
+    // to represent `lcl + k` and `arr.Length + k`.
+    int offset;
+
+    LC_Ident()
+        : type(Invalid)
+        , lclType(TYP_UNDEF)
+        , offset(0)
+    {
+    }
 
     // Equality operator
     bool operator==(const LC_Ident& that) const
     {
+        if (type != that.type)
+        {
+            return false;
+        }
+
         switch (type)
         {
             case Const:
+                return (constant == that.constant);
+            case ClassHandle:
+                return (clsHnd == that.clsHnd);
             case Var:
-                return (type == that.type) && (constant == that.constant);
-            case ArrLen:
-                return (type == that.type) && (arrLen == that.arrLen);
+                return (lclNum == that.lclNum) && (lclType == that.lclType) && (offset == that.offset);
+            case IndirOfLocal:
+                return (lclNum == that.lclNum) && (indirOffs == that.indirOffs) && (lclType == that.lclType);
+            case ArrAccess:
+                return (arrAccess == that.arrAccess) && (offset == that.offset);
+            case SpanAccess:
+                return (spanAccess == that.spanAccess);
             case Null:
-                return (type == that.type);
+                return true;
+            case MethodAddr:
+                return (methAddr == that.methAddr);
+            case IndirOfMethodAddrSlot:
+                return (methAddr == that.methAddr);
             default:
                 assert(!"Unknown LC_Ident type");
                 unreached();
         }
+    }
+
+    unsigned LclNum() const
+    {
+        assert((type == Var) || (type == IndirOfLocal));
+        return lclNum;
     }
 
 #ifdef DEBUG
@@ -462,13 +619,43 @@ struct LC_Ident
                 printf("%u", constant);
                 break;
             case Var:
-                printf("V%02d", constant);
+                printf("V%02u", lclNum);
+                if (offset > 0)
+                    printf("+%d", offset);
+                else if (offset < 0)
+                    printf("%d", offset);
                 break;
-            case ArrLen:
-                arrLen.Print();
+            case IndirOfLocal:
+                if (indirOffs != 0)
+                {
+                    printf("*(V%02u + %u)", lclNum, indirOffs);
+                }
+                else
+                {
+                    printf("*V%02u", lclNum);
+                }
+                break;
+            case ClassHandle:
+                printf("%p", clsHnd);
+                break;
+            case ArrAccess:
+                arrAccess.Print();
+                if (offset > 0)
+                    printf("+%d", offset);
+                else if (offset < 0)
+                    printf("%d", offset);
+                break;
+            case SpanAccess:
+                spanAccess.Print();
                 break;
             case Null:
                 printf("null");
+                break;
+            case MethodAddr:
+                printf("%p", methAddr);
+                break;
+            case IndirOfMethodAddrSlot:
+                printf("[%p]", methAddr);
                 break;
             default:
                 printf("INVALID");
@@ -477,21 +664,78 @@ struct LC_Ident
     }
 #endif
 
-    LC_Ident() : type(Invalid)
-    {
-    }
-    LC_Ident(unsigned constant, IdentType type) : constant(constant), type(type)
-    {
-    }
-    explicit LC_Ident(IdentType type) : type(type)
-    {
-    }
-    explicit LC_Ident(const LC_Array& arrLen) : arrLen(arrLen), type(ArrLen)
-    {
-    }
-
     // Convert this symbolic representation into a tree node.
     GenTree* ToGenTree(Compiler* comp, BasicBlock* bb);
+
+    static LC_Ident CreateVar(unsigned lclNum, var_types lclType, int offset = 0)
+    {
+        LC_Ident id(Var);
+        id.lclNum  = lclNum;
+        id.lclType = lclType;
+        id.offset  = offset;
+        return id;
+    }
+
+    static LC_Ident CreateIndirOfLocal(unsigned lclNum, unsigned offs, var_types lclType)
+    {
+        LC_Ident id(IndirOfLocal);
+        id.lclNum    = lclNum;
+        id.indirOffs = offs;
+        id.lclType   = lclType;
+        return id;
+    }
+
+    static LC_Ident CreateConst(unsigned value)
+    {
+        LC_Ident id(Const);
+        id.constant = value;
+        return id;
+    }
+
+    static LC_Ident CreateArrAccess(const LC_Array& arrLen, int offset = 0)
+    {
+        LC_Ident id(ArrAccess);
+        id.arrAccess = arrLen;
+        id.offset    = offset;
+        return id;
+    }
+
+    static LC_Ident CreateSpanAccess(const LC_Span& spanLen)
+    {
+        LC_Ident id(SpanAccess);
+        id.spanAccess = spanLen;
+        return id;
+    }
+
+    static LC_Ident CreateNull(var_types nullType = TYP_REF)
+    {
+        LC_Ident ident(Null);
+        ident.lclType = nullType;
+        return ident;
+    }
+
+    static LC_Ident CreateClassHandle(CORINFO_CLASS_HANDLE clsHnd)
+    {
+        LC_Ident id(ClassHandle);
+        id.clsHnd = clsHnd;
+        return id;
+    }
+
+    static LC_Ident CreateMethodAddr(void* methAddr DEBUG_ARG(CORINFO_METHOD_HANDLE methHnd))
+    {
+        LC_Ident id(MethodAddr);
+        id.methAddr = methAddr;
+        INDEBUG(id.targetMethHnd = methHnd);
+        return id;
+    }
+
+    static LC_Ident CreateIndirMethodAddrSlot(void* methAddrSlot DEBUG_ARG(CORINFO_METHOD_HANDLE methHnd))
+    {
+        LC_Ident id(IndirOfMethodAddrSlot);
+        id.methAddr = methAddrSlot;
+        INDEBUG(id.targetMethHnd = methHnd);
+        return id;
+    }
 };
 
 /**
@@ -538,10 +782,13 @@ struct LC_Expr
     }
 #endif
 
-    LC_Expr() : type(Invalid)
+    LC_Expr()
+        : type(Invalid)
     {
     }
-    explicit LC_Expr(const LC_Ident& ident) : ident(ident), type(Ident)
+    explicit LC_Expr(const LC_Ident& ident)
+        : ident(ident)
+        , type(Ident)
     {
     }
 
@@ -559,12 +806,13 @@ struct LC_Condition
     LC_Expr    op1;
     LC_Expr    op2;
     genTreeOps oper;
+    bool       compareUnsigned;
 
 #ifdef DEBUG
     void Print()
     {
         op1.Print();
-        printf(" %s ", GenTree::OpName(oper));
+        printf(" %s%s ", GenTree::OpName(oper), compareUnsigned ? "U" : "");
         op2.Print();
     }
 #endif
@@ -580,78 +828,19 @@ struct LC_Condition
     LC_Condition()
     {
     }
-    LC_Condition(genTreeOps oper, const LC_Expr& op1, const LC_Expr& op2) : op1(op1), op2(op2), oper(oper)
+    LC_Condition(genTreeOps oper, const LC_Expr& op1, const LC_Expr& op2, bool asUnsigned = false)
+        : op1(op1)
+        , op2(op2)
+        , oper(oper)
+        , compareUnsigned(asUnsigned)
     {
     }
 
     // Convert this conditional operation into a GenTree.
-    GenTree* ToGenTree(Compiler* comp, BasicBlock* bb);
+    GenTree* ToGenTree(Compiler* comp, BasicBlock* bb, bool invert);
 };
 
-/**
- *  A deref tree of an array expression.
- *  a[i][j][k], b[i] and a[i][y][k] are the occurrences in the loop, then, the tree would be:
- *      a => {
- *          i => {
- *              j => {
- *                  k => {}
- *              },
- *              y => {
- *                  k => {}
- *              },
- *          }
- *      },
- *      b => {
- *          i => {}
- *      }
- */
-struct LC_Deref
-{
-    const LC_Array                  array;
-    JitExpandArrayStack<LC_Deref*>* children;
-
-    unsigned level;
-
-    LC_Deref(const LC_Array& array, unsigned level) : array(array), children(nullptr), level(level)
-    {
-    }
-
-    LC_Deref* Find(unsigned lcl);
-
-    unsigned Lcl();
-
-    bool HasChildren();
-    void EnsureChildren(CompAllocator alloc);
-    static LC_Deref* Find(JitExpandArrayStack<LC_Deref*>* children, unsigned lcl);
-
-    void DeriveLevelConditions(JitExpandArrayStack<JitExpandArrayStack<LC_Condition>*>* len);
-
-#ifdef DEBUG
-    void Print(unsigned indent = 0)
-    {
-        unsigned tab = 4 * indent;
-        printf("%*sV%02d, level %d => {", tab, "", Lcl(), level);
-        if (children != nullptr)
-        {
-            for (unsigned i = 0; i < children->Size(); ++i)
-            {
-                if (i > 0)
-                {
-                    printf(",");
-                }
-                printf("\n");
-#ifdef _MSC_VER
-                (*children)[i]->Print(indent + 1);
-#else  // _MSC_VER
-                (*((JitExpandArray<LC_Deref*>*)children))[i]->Print(indent + 1);
-#endif // _MSC_VER
-            }
-        }
-        printf("\n%*s}", tab, "");
-    }
-#endif
-};
-
+struct NaturalLoopIterInfo;
 /**
  *
  *  The "context" represents data that is used for making loop-cloning decisions.
@@ -669,6 +858,14 @@ struct LC_Deref
  */
 struct LoopCloneContext
 {
+    // We assume that the fast path will run 99% of the time, and thus should get 99% of the block weights.
+    // The slow path will, correspondingly, get only 1% of the block weights. It could be argued that we should
+    // mark the slow path as "run rarely", since it really shouldn't execute (given the currently optimized loop
+    // conditions) except under exceptional circumstances.
+    //
+    static constexpr weight_t fastPathWeightScaleFactor = 0.99;
+    static constexpr weight_t slowPathWeightScaleFactor = 1.0 - fastPathWeightScaleFactor;
+
     CompAllocator alloc; // The allocator
 
     // The array of optimization opportunities found in each loop. (loop x optimization-opportunities)
@@ -677,23 +874,46 @@ struct LoopCloneContext
     // The array of conditions that influence which path to take for each loop. (loop x cloning-conditions)
     jitstd::vector<JitExpandArrayStack<LC_Condition>*> conditions;
 
-    // The array of dereference conditions found in each loop. (loop x deref-conditions)
-    jitstd::vector<JitExpandArrayStack<LC_Array>*> derefs;
+    // The array of array dereference conditions found in each loop. (loop x deref-conditions)
+    jitstd::vector<JitExpandArrayStack<LC_Array>*> arrayDerefs;
 
-    // The array of block levels of conditions for each loop. (loop x level x conditions)
-    jitstd::vector<JitExpandArrayStack<JitExpandArrayStack<LC_Condition>*>*> blockConditions;
+    // The array of object dereference conditions found in each loop.
+    jitstd::vector<JitExpandArrayStack<LC_Ident>*> objDerefs;
+
+    // The array of block conditions for each loop: null checks that must pass, in their own
+    // block, before the cloning conditions can be evaluated. (loop x conditions)
+    jitstd::vector<JitExpandArrayStack<LC_Condition>*> blockConditions;
+
+    jitstd::vector<NaturalLoopIterInfo*> iterInfo;
 
     LoopCloneContext(unsigned loopCount, CompAllocator alloc)
-        : alloc(alloc), optInfo(alloc), conditions(alloc), derefs(alloc), blockConditions(alloc)
+        : alloc(alloc)
+        , optInfo(alloc)
+        , conditions(alloc)
+        , arrayDerefs(alloc)
+        , objDerefs(alloc)
+        , blockConditions(alloc)
+        , iterInfo(alloc)
     {
         optInfo.resize(loopCount, nullptr);
         conditions.resize(loopCount, nullptr);
-        derefs.resize(loopCount, nullptr);
+        arrayDerefs.resize(loopCount, nullptr);
+        objDerefs.resize(loopCount, nullptr);
         blockConditions.resize(loopCount, nullptr);
+        iterInfo.resize(loopCount, nullptr);
     }
 
-    // Evaluate conditions into a JTRUE stmt and put it in the block. Reverse condition if 'reverse' is true.
-    void CondToStmtInBlock(Compiler* comp, JitExpandArrayStack<LC_Condition>& conds, BasicBlock* block, bool reverse);
+    NaturalLoopIterInfo* GetLoopIterInfo(unsigned loopNum);
+    void                 SetLoopIterInfo(unsigned loopNum, NaturalLoopIterInfo* info);
+
+    // Evaluate conditions into a JTRUE stmt and put it in a new block after `insertAfter`.
+    // `totalCondsInChain` is the combined cond block count across all calls for one cloning op,
+    // used to make the chain's cumulative fast-path probability match `fastPathWeightScaleFactor`.
+    BasicBlock* CondToStmtInBlock(Compiler*                          comp,
+                                  JitExpandArrayStack<LC_Condition>& conds,
+                                  BasicBlock*                        slowHead,
+                                  BasicBlock*                        insertAfter,
+                                  unsigned                           totalCondsInChain);
 
     // Get all the optimization information for loop "loopNum"; this information is held in "optInfo" array.
     // If NULL this allocates the optInfo[loopNum] array for "loopNum".
@@ -714,20 +934,21 @@ struct LoopCloneContext
     // Get the conditions for loop. No allocation is performed.
     JitExpandArrayStack<LC_Condition>* GetConditions(unsigned loopNum);
 
-    // Ensure that the "deref" conditions array is allocated.
-    JitExpandArrayStack<LC_Array>* EnsureDerefs(unsigned loopNum);
+    // Ensure that the array "deref" conditions array is allocated.
+    JitExpandArrayStack<LC_Array>* EnsureArrayDerefs(unsigned loopNum);
+
+    // Ensure that the obj "deref" conditions array is allocated.
+    JitExpandArrayStack<LC_Ident>* EnsureObjDerefs(unsigned loopNum);
 
     // Get block conditions for each loop, no allocation is performed.
-    JitExpandArrayStack<JitExpandArrayStack<LC_Condition>*>* GetBlockConditions(unsigned loopNum);
+    JitExpandArrayStack<LC_Condition>* GetBlockConditions(unsigned loopNum);
 
     // Ensure that the block condition is present, if not allocate space.
-    JitExpandArrayStack<JitExpandArrayStack<LC_Condition>*>* EnsureBlockConditions(unsigned loopNum,
-                                                                                   unsigned totalBlocks);
+    JitExpandArrayStack<LC_Condition>* EnsureBlockConditions(unsigned loopNum);
 
 #ifdef DEBUG
     // Print the block conditions for the loop.
     void PrintBlockConditions(unsigned loopNum);
-    void PrintBlockLevelConditions(unsigned level, JitExpandArrayStack<LC_Condition>* levelCond);
 #endif
 
     // Does the loop have block conditions?

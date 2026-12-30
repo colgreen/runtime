@@ -44,7 +44,7 @@ namespace System.Buffers.Text
 
                 case Utf8Constants.Plus:
                     srcIndex++;
-                    if (srcIndex == source.Length)
+                    if (srcIndex >= source.Length)
                     {
                         bytesConsumed = 0;
                         return false;
@@ -61,7 +61,7 @@ namespace System.Buffers.Text
             int maxDigitCount = digits.Length - 1;
 
             // Throw away any leading zeroes
-            while (srcIndex != source.Length)
+            while (srcIndex < source.Length)
             {
                 c = source[srcIndex];
                 if (c != '0')
@@ -79,7 +79,7 @@ namespace System.Buffers.Text
             int startIndexNonLeadingDigitsBeforeDecimal = srcIndex;
 
             int hasNonZeroTail = 0;
-            while (srcIndex != source.Length)
+            while (srcIndex < source.Length)
             {
                 c = source[srcIndex];
                 int value = (byte)(c - (byte)('0'));
@@ -92,7 +92,7 @@ namespace System.Buffers.Text
                 srcIndex++;
                 digitCount++;
 
-                if (digitCount >= maxDigitCount)
+                if (digitCount > maxDigitCount)
                 {
                     // For decimal and binary floating-point numbers, we only
                     // need to store digits up to maxDigCount. However, we still
@@ -134,7 +134,18 @@ namespace System.Buffers.Text
                 srcIndex++;
                 int startIndexDigitsAfterDecimal = srcIndex;
 
-                while (srcIndex != source.Length)
+                if (dstIndex == 0)
+                {
+                    // Not copied any digits to the Number struct yet. This means we must continue discarding leading zeroes even though they appeared after the decimal point.
+                    while (srcIndex < source.Length && source[srcIndex] == '0')
+                    {
+                        number.Scale--;
+                        srcIndex++;
+                    }
+                }
+
+                int startIndexOfDigitsAfterDecimalToCopy = srcIndex;
+                while (srcIndex < source.Length)
                 {
                     c = source[srcIndex];
                     int value = (byte)(c - (byte)('0'));
@@ -147,7 +158,7 @@ namespace System.Buffers.Text
                     srcIndex++;
                     digitCount++;
 
-                    if (digitCount >= maxDigitCount)
+                    if (digitCount > maxDigitCount)
                     {
                         // For decimal and binary floating-point numbers, we only
                         // need to store digits up to maxDigCount. However, we still
@@ -162,17 +173,6 @@ namespace System.Buffers.Text
                 number.HasNonZeroTail = (hasNonZeroTail != 0);
 
                 numDigitsAfterDecimal = srcIndex - startIndexDigitsAfterDecimal;
-
-                int startIndexOfDigitsAfterDecimalToCopy = startIndexDigitsAfterDecimal;
-                if (dstIndex == 0)
-                {
-                    // Not copied any digits to the Number struct yet. This means we must continue discarding leading zeroes even though they appeared after the decimal point.
-                    while (startIndexOfDigitsAfterDecimalToCopy < srcIndex && source[startIndexOfDigitsAfterDecimalToCopy] == '0')
-                    {
-                        number.Scale--;
-                        startIndexOfDigitsAfterDecimalToCopy++;
-                    }
-                }
 
                 int numDigitsAfterDecimalToCopy = Math.Min(srcIndex - startIndexOfDigitsAfterDecimalToCopy, maxDigitCount - dstIndex);
                 source.Slice(startIndexOfDigitsAfterDecimalToCopy, numDigitsAfterDecimalToCopy).CopyTo(digits.Slice(dstIndex));
@@ -268,7 +268,7 @@ namespace System.Buffers.Text
                 // continue eating digits from there
                 srcIndex += 10;
 
-                while (srcIndex != source.Length)
+                while (srcIndex < source.Length)
                 {
                     c = source[srcIndex];
                     int value = (byte)(c - (byte)('0'));

@@ -9,23 +9,32 @@ namespace System.Diagnostics.Tests
 {
     public partial class FileVersionInfoTest
     {
-        [PlatformSpecific(TestPlatforms.AnyUnix)]
+        [PlatformSpecific(TestPlatforms.AnyUnix & ~(TestPlatforms.iOS | TestPlatforms.tvOS))]
+        [SkipOnPlatform(TestPlatforms.LinuxBionic, "SElinux blocks mkfifo")]
         [Fact]
         public void NonRegularFile_Throws()
         {
             string pipePath = GetTestFilePath();
-            Assert.Equal(0, mkfifo(pipePath, 0));
+            // SAFETY: To be audited
+            unsafe
+            {
+                Assert.Equal(0, mkfifo(pipePath, 0));
+            }
             Assert.Throws<FileNotFoundException>(() => FileVersionInfo.GetVersionInfo(pipePath));
         }
 
         [PlatformSpecific(TestPlatforms.AnyUnix)]
-        [Fact]
+        [ConditionalFact(typeof(MountHelper), nameof(MountHelper.CanCreateSymbolicLinks))]
         public void Symlink_ValidFile_Succeeds()
         {
-            string filePath = Path.Combine(Directory.GetCurrentDirectory(), TestAssemblyFileName);
-            string linkPath = GetTestFilePath();
+            string filePath = WriteTestAssemblyToFile();
+            string linkPath = GetRandomLinkPath();
 
-            Assert.Equal(0, symlink(filePath, linkPath));
+            // SAFETY: To be audited
+            unsafe
+            {
+                Assert.Equal(0, symlink(filePath, linkPath));
+            }
 
             // Assembly1.dll
             VerifyVersionInfo(linkPath, new MyFVI()
@@ -62,14 +71,18 @@ namespace System.Diagnostics.Tests
         }
 
         [PlatformSpecific(TestPlatforms.AnyUnix)]
-        [Fact]
+        [ConditionalFact(typeof(MountHelper), nameof(MountHelper.CanCreateSymbolicLinks))]
         public void Symlink_InvalidFile_Throws()
         {
-            string sourcePath = Path.Combine(Directory.GetCurrentDirectory(), TestAssemblyFileName);
+            string sourcePath = WriteTestAssemblyToFile();
             string filePath = GetTestFilePath();
             File.Copy(sourcePath, filePath);
-            string linkPath = GetTestFilePath();
-            Assert.Equal(0, symlink(filePath, linkPath));
+            string linkPath = GetRandomLinkPath();
+            // SAFETY: To be audited
+            unsafe
+            {
+                Assert.Equal(0, symlink(filePath, linkPath));
+            }
             File.Delete(filePath);
             Assert.Throws<FileNotFoundException>(() => FileVersionInfo.GetVersionInfo(linkPath));
         }
@@ -77,9 +90,9 @@ namespace System.Diagnostics.Tests
         private static string GetFileVersionLanguage(uint langid) => "Language Neutral";
 
         [DllImport("libc", SetLastError = true)]
-        private static extern int mkfifo(string path, int mode);
+        private static extern unsafe int mkfifo(string path, int mode);
 
         [DllImport("libc", SetLastError = true)]
-        private static extern int symlink(string target, string linkpath);
+        private static extern unsafe int symlink(string target, string linkpath);
     }
 }

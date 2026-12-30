@@ -1,24 +1,24 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
 namespace System.Xml.Schema
 {
-    using System;
-    using System.Collections;
-    using System.Collections.Generic;
-    using System.Runtime.InteropServices;
-
     [StructLayout(LayoutKind.Explicit)]
     internal struct StateUnion
     {
         [FieldOffset(0)]
-        public int State;  //DFA
+        public unsafe int State;  //DFA
         [FieldOffset(0)]
-        public int AllElementsRequired; //AllContentValidator
+        public unsafe int AllElementsRequired; //AllContentValidator
         [FieldOffset(0)]
-        public int CurPosIndex; //NFAContentValidator
+        public unsafe int CurPosIndex; //NFAContentValidator
         [FieldOffset(0)]
-        public int NumberOfRunningPos; //RangeContentValidator
+        public unsafe int NumberOfRunningPos; //RangeContentValidator
     }
 
     internal sealed class ValidationState
@@ -42,8 +42,7 @@ namespace System.Xml.Schema
         public bool HasMatched;       // whether the element has been verified correctly
 
         //For NFAs
-        private BitSet[]? _curPos;
-        public BitSet[] CurPos => _curPos ??= new BitSet[2];
+        public BitSet[] CurPos => field ??= new BitSet[2];
 
         //For all
         public BitSet? AllElementsSet;

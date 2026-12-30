@@ -2,11 +2,11 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.ComponentModel;
-using System.Runtime.InteropServices;
+using System.ComponentModel.Design.Serialization;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
-using System.ComponentModel.Design.Serialization;
+using System.Runtime.InteropServices;
 using System.Security;
 using Microsoft.Win32;
 
@@ -32,7 +32,7 @@ namespace System.Management
                     {
                         if (s_allowManagementObjectQI == 0)
                         {
-                            s_allowManagementObjectQI = GetSwitchValueFromRegistry() == true ? 1 : -1;
+                            s_allowManagementObjectQI = GetSwitchValueFromRegistry() ? 1 : -1;
                         }
                     }
                 }
@@ -68,10 +68,7 @@ namespace System.Management
             finally
             {
                 // dispose of the key
-                if (s_switchesRegKey != null)
-                {
-                    s_switchesRegKey.Dispose();
-                }
+                s_switchesRegKey?.Dispose();
             }
 
             // if for any reason we cannot retrieve the value of the switch from the Registry,
@@ -293,7 +290,9 @@ namespace System.Management
         static WmiNetUtilsHelper()
         {
             RegistryKey netFrameworkSubKey = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\.NETFramework\");
-            string netFrameworkInstallRoot = (string)netFrameworkSubKey?.GetValue("InstallRoot");
+            string netFrameworkInstallRoot = (string)netFrameworkSubKey?.GetValue(RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ?
+                "InstallRootArm64" :
+                "InstallRoot");
 
             if (netFrameworkInstallRoot == null)
             {
@@ -310,11 +309,16 @@ namespace System.Management
                 CompatSwitches.DotNetVersion, // The same value is hard coded on Environment.Version and quirks for WMI
                 "wminet_utils.dll");
 
-            IntPtr hModule = Interop.Kernel32.LoadLibrary(wminet_utilsPath);
+            IntPtr hModule;
+            // SAFETY: To be audited
+            unsafe
+            {
+                hModule = Interop.Kernel32.LoadLibrary(wminet_utilsPath);
+            }
             if (hModule == IntPtr.Zero)
             {
                 // This is unlikely, so having the TypeInitializationException wrapping it is fine.
-                throw new Win32Exception(Marshal.GetLastWin32Error(), SR.Format(SR.LoadLibraryFailed, wminet_utilsPath));
+                throw new Win32Exception(Marshal.GetLastPInvokeError(), SR.Format(SR.LoadLibraryFailed, wminet_utilsPath));
             }
 
             if (LoadDelegate(ref ResetSecurity_f, hModule, "ResetSecurity") &&
@@ -379,9 +383,13 @@ namespace System.Management
         }
         private static bool LoadDelegate<TDelegate>(ref TDelegate delegate_f, IntPtr hModule, string procName) where TDelegate : class
         {
-            IntPtr procAddr = Interop.Kernel32.GetProcAddress(hModule, procName);
-            return procAddr != IntPtr.Zero &&
-                (delegate_f = Marshal.GetDelegateForFunctionPointer<TDelegate>(procAddr)) != null;
+            // SAFETY: To be audited
+            unsafe
+            {
+                IntPtr procAddr = Interop.Kernel32.GetProcAddress(hModule, procName);
+                return procAddr != IntPtr.Zero &&
+                    (delegate_f = Marshal.GetDelegateForFunctionPointer<TDelegate>(procAddr)) != null;
+            }
         }
 
         private static void LoadPlatformNotSupportedDelegates(string exceptionMessage)
@@ -494,8 +502,7 @@ namespace System.Management
         //Fires IdentifierChanged event
         private void FireIdentifierChanged()
         {
-            if (IdentifierChanged != null)
-                IdentifierChanged(this, null);
+            IdentifierChanged?.Invoke(this, null);
         }
 
         //Called when IdentifierChanged() event fires
@@ -549,10 +556,15 @@ namespace System.Management
                 IntPtr pUnk = Marshal.GetIUnknownForObject(wbemServices);
 
                 // Get an 'IUnknown RCW' for this apartment
-                object unknown = Marshal.GetObjectForIUnknown(pUnk);
+                object unknown;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    unknown = Marshal.GetObjectForIUnknown(pUnk);
 
-                // Release the ref count on the IUnknwon
-                Marshal.Release(pUnk);
+                    // Release the ref count on the IUnknwon
+                    Marshal.Release(pUnk);
+                }
 
                 // See if we are in the same apartment as where the original IWbemServices lived
                 // If we are in a different apartment, give the caller an RCW generated just for their
@@ -618,7 +630,7 @@ namespace System.Management
         }
 
         internal ManagementScope(ManagementPath path, ManagementScope scope)
-            : this(path, (null != scope) ? scope.options : null) { }
+            : this(path, scope?.options) { }
 
         internal static ManagementScope _Clone(ManagementScope scope)
         {
@@ -809,10 +821,7 @@ namespace System.Management
         {
             get
             {
-                if (options == null)
-                    return options = ConnectionOptions._Clone(null, new IdentifierChangedEventHandler(HandleIdentifierChange));
-                else
-                    return options;
+                return options ??= ConnectionOptions._Clone(null, new IdentifierChangedEventHandler(HandleIdentifierChange));
             }
             set
             {
@@ -850,10 +859,7 @@ namespace System.Management
         {
             get
             {
-                if (prvpath == null)
-                    return prvpath = ManagementPath._Clone(null);
-                else
-                    return prvpath;
+                return prvpath ??= ManagementPath._Clone(null);
             }
             set
             {
@@ -1015,7 +1021,11 @@ namespace System.Management
             }
             else if ((status & 0x80000000) != 0)
             {
-                Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                }
             }
         }
 
@@ -1079,7 +1089,11 @@ namespace System.Management
                     scope.Options.Username,
                     password,
                     scope.Options.Authority);
-                System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                }
             }
             return status;
         }
@@ -1127,7 +1141,11 @@ namespace System.Management
                         out pServices,
                         (int)scope.Options.Impersonation,
                         (int)scope.Options.Authentication);
-                    System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                    }
                 }
                 finally
                 {
@@ -1199,7 +1217,11 @@ namespace System.Management
                     scope.Options.Username,
                     password,
                     scope.Options.Authority);
-                System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                }
             }
             return status;
         }
@@ -1237,7 +1259,11 @@ namespace System.Management
                     scope.Options.Username,
                     password,
                     scope.Options.Authority);
-                System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                }
             }
             return status;
         }
@@ -1263,7 +1289,11 @@ namespace System.Management
                     scope.Options.Username,
                     password,
                     scope.Options.Authority);
-                System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                }
             }
             return status;
         }
@@ -1302,7 +1332,11 @@ namespace System.Management
                     scope.Options.Username,
                     password,
                     scope.Options.Authority);
-                System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                }
             }
             return status;
         }
@@ -1329,7 +1363,11 @@ namespace System.Management
                     scope.Options.Username,
                     password,
                     scope.Options.Authority);
-                System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                }
             }
             return status;
         }
@@ -1356,7 +1394,11 @@ namespace System.Management
                     scope.Options.Username,
                     password,
                     scope.Options.Authority);
-                System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                }
             }
             return status;
         }
@@ -1428,10 +1470,18 @@ namespace System.Management
                     (int)scope.Options.Impersonation,
                     (int)scope.Options.Authentication
                     );
-                System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                }
                 if (status < 0)
                 {
-                    Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    }
                 }
             }
         }
@@ -1454,10 +1504,18 @@ namespace System.Management
                     (int)scope.Options.Impersonation,
                     (int)scope.Options.Authentication
                     );
-                System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    System.Runtime.InteropServices.Marshal.ZeroFreeBSTR(password);
+                }
                 if (status < 0)
                 {
-                    Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.ThrowExceptionForHR(status, WmiNetUtilsHelper.GetErrorInfo_f());
+                    }
                 }
             }
         }
@@ -1510,7 +1568,7 @@ namespace System.Management
         ///      Converts the given object to another type.  The most common types to convert
         ///      are to and from a string object.  The default implementation will make a call
         ///      to ToString on the object if the object is valid and if the destination
-        ///      type is string.  If this cannot convert to the desitnation type, this will
+        ///      type is string.  If this cannot convert to the destination type, this will
         ///      throw a NotSupportedException.
         /// </summary>
         /// <param name='context'>An ITypeDescriptorContext that provides a format context.</param>
@@ -1521,10 +1579,7 @@ namespace System.Management
         public override object ConvertTo(ITypeDescriptorContext context, CultureInfo culture, object value, Type destinationType)
         {
 
-            if (destinationType == null)
-            {
-                throw new ArgumentNullException(nameof(destinationType));
-            }
+            ArgumentNullException.ThrowIfNull(destinationType);
 
             if (value is ManagementScope && destinationType == typeof(InstanceDescriptor))
             {

@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.IO;
 
 namespace ILCompiler.DependencyAnalysisFramework
 {
@@ -14,12 +13,12 @@ namespace ILCompiler.DependencyAnalysisFramework
     /// so that if MarkedNodeList is called, it can produce the complete graph. For the case
     /// where nodes have deferred computation the ComputeDependencyRoutine even will be triggered
     /// to fill in data.
-    /// 
-    /// The Log visitor logic can be called at any time, and should log the current set of marked 
+    ///
+    /// The Log visitor logic can be called at any time, and should log the current set of marked
     /// nodes and edges in the analysis. (Notably, if its called before MarkedNodeList is evaluated
     /// it will contain only roots, if its called during, the edges/nodes may be incomplete, and
     /// if called after MarkedNodeList is computed it will be a complete graph.
-    /// 
+    ///
     /// </summary>
     /// <typeparam name="DependencyContextType"></typeparam>
     public abstract class DependencyAnalyzerBase<DependencyContextType>
@@ -69,6 +68,25 @@ namespace ILCompiler.DependencyAnalysisFramework
         /// dependency processing is moving to the next phase.
         /// </summary>
         public abstract event Action<int> ComputingDependencyPhaseChange;
+
+        /// <summary>
+        /// Occurs before marking completes, when all currently available dependencies have been processed.
+        /// </summary>
+        /// <remarks>
+        /// Subscribers may publish additional dependencies and resume marking in the current dependency phase.
+        /// The event can occur repeatedly; subscribers must tolerate subsequent callbacks after marking resumes.
+        /// </remarks>
+        public abstract event Action DependencyAnalysisQuiesced;
+
+        /// <summary>
+        /// Publishes additional static dependencies of an already marked node.
+        /// </summary>
+        /// <remarks>
+        /// Call before marking completes, after the node's static dependencies have been computed.
+        /// This adds to the marked graph; previously published dependencies are not retracted.
+        /// </remarks>
+        /// <param name="node">An already marked node whose static dependencies have been updated.</param>
+        public abstract void RevisitStaticDependencies(DependencyNodeCore<DependencyContextType> node);
 
         /// <summary>
         /// Used to walk all nodes that should be emitted to a log. Not intended for other purposes.

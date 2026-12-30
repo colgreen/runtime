@@ -2,9 +2,9 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections;
-using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace System.DirectoryServices.ActiveDirectory
 {
@@ -78,10 +78,7 @@ namespace System.DirectoryServices.ActiveDirectory
             CheckIfDisposed();
 
             // validate siteName
-            if (siteName == null)
-            {
-                throw new ArgumentNullException(nameof(siteName));
-            }
+            ArgumentNullException.ThrowIfNull(siteName);
 
             if (siteName.Length == 0)
             {
@@ -115,10 +112,7 @@ namespace System.DirectoryServices.ActiveDirectory
                 }
                 finally
                 {
-                    if (newParentEntry != null)
-                    {
-                        newParentEntry.Dispose();
-                    }
+                    newParentEntry?.Dispose();
                 }
 
                 // remove stale cached directory entries
@@ -195,11 +189,7 @@ namespace System.DirectoryServices.ActiveDirectory
             get
             {
                 CheckIfDisposed();
-                if (cachedPartitions == null)
-                {
-                    cachedPartitions = new ReadOnlyStringCollection(GetPartitions());
-                }
-                return cachedPartitions;
+                return cachedPartitions ??= new ReadOnlyStringCollection(GetPartitions());
             }
         }
 
@@ -269,15 +259,8 @@ namespace System.DirectoryServices.ActiveDirectory
             }
             finally
             {
-                if (rootDSE != null)
-                {
-                    rootDSE.Dispose();
-                }
-
-                if (serverNtdsaEntry != null)
-                {
-                    serverNtdsaEntry.Dispose();
-                }
+                rootDSE?.Dispose();
+                serverNtdsaEntry?.Dispose();
             }
             return partitionList;
         }
@@ -292,63 +275,103 @@ namespace System.DirectoryServices.ActiveDirectory
 
         internal DirectoryContext Context => context;
 
-        internal void CheckConsistencyHelper(IntPtr dsHandle, LoadLibrarySafeHandle libHandle)
+        private static readonly string[] s_name = new string[] { "name" };
+        private static readonly string[] s_cn = new string[] { "cn" };
+        private static readonly string[] s_objectClassCn = new string[] { "objectClass", "cn" };
+
+        internal void CheckConsistencyHelper(IntPtr dsHandle, SafeLibraryHandle libHandle)
         {
             // call DsReplicaConsistencyCheck
-            IntPtr functionPtr = UnsafeNativeMethods.GetProcAddress(libHandle, "DsReplicaConsistencyCheck");
-            if (functionPtr == (IntPtr)0)
-            {
-                throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastWin32Error());
-            }
-            UnsafeNativeMethods.DsReplicaConsistencyCheck replicaConsistencyCheck = (UnsafeNativeMethods.DsReplicaConsistencyCheck)Marshal.GetDelegateForFunctionPointer(functionPtr, typeof(UnsafeNativeMethods.DsReplicaConsistencyCheck));
 
-            int result = replicaConsistencyCheck(dsHandle, 0, 0);
+            int result;
+            // SAFETY: To be audited
+            unsafe
+            {
+                var replicaConsistencyCheck = (delegate* unmanaged<IntPtr, int, int, int>)global::Interop.Kernel32.GetProcAddress(libHandle, "DsReplicaConsistencyCheck");
+                if (replicaConsistencyCheck == null)
+                {
+                    throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastPInvokeError());
+                }
+                result = replicaConsistencyCheck(dsHandle, 0, 0);
+            }
 
             if (result != 0)
                 throw ExceptionHelper.GetExceptionFromErrorCode(result, Name);
         }
 
-        internal IntPtr GetReplicationInfoHelper(IntPtr dsHandle, int type, int secondaryType, string? partition, ref bool advanced, int context, LoadLibrarySafeHandle libHandle)
+        internal IntPtr GetReplicationInfoHelper(IntPtr dsHandle, int type, int secondaryType, string? partition, ref bool advanced, int context, SafeLibraryHandle libHandle)
         {
             IntPtr info = (IntPtr)0;
             int result = 0;
             bool needToTryAgain = true;
-            IntPtr functionPtr;
 
             // first try to use the DsReplicaGetInfo2W API which does not exist on win2k machine
             // call DsReplicaGetInfo2W
-            functionPtr = UnsafeNativeMethods.GetProcAddress(libHandle, "DsReplicaGetInfo2W");
-            if (functionPtr == (IntPtr)0)
+            delegate* unmanaged<nint, int, char*, nint, char*, char*, int, int, nint*, int> dsReplicaGetInfo2W;
+            // SAFETY: To be audited
+            unsafe
+            {
+                dsReplicaGetInfo2W = (delegate* unmanaged<IntPtr, int, char*, IntPtr, char*, char*, int, int, IntPtr*, int>)global::Interop.Kernel32.GetProcAddress(libHandle, "DsReplicaGetInfo2W");
+            }
+            if (dsReplicaGetInfo2W == null)
             {
                 // a win2k machine which does not have it.
-                functionPtr = UnsafeNativeMethods.GetProcAddress(libHandle, "DsReplicaGetInfoW");
-                if (functionPtr == (IntPtr)0)
+                delegate* unmanaged<nint, int, char*, nint, nint*, int> dsReplicaGetInfoW;
+                // SAFETY: To be audited
+                unsafe
                 {
-                    throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastWin32Error());
+                    dsReplicaGetInfoW = (delegate* unmanaged<IntPtr, int, char*, IntPtr, IntPtr*, int>)global::Interop.Kernel32.GetProcAddress(libHandle, "DsReplicaGetInfoW");
                 }
-                UnsafeNativeMethods.DsReplicaGetInfoW dsReplicaGetInfoW = (UnsafeNativeMethods.DsReplicaGetInfoW)Marshal.GetDelegateForFunctionPointer(functionPtr, typeof(UnsafeNativeMethods.DsReplicaGetInfoW));
-                result = dsReplicaGetInfoW(dsHandle, secondaryType, partition, (IntPtr)0, ref info);
+                if (dsReplicaGetInfoW == null)
+                {
+                    throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastPInvokeError());
+                }
+                fixed (char* partitionPtr = partition)
+                {
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        result = dsReplicaGetInfoW(dsHandle, secondaryType, partitionPtr, (IntPtr)0, &info);
+                    }
+                }
                 advanced = false;
                 needToTryAgain = false;
             }
             else
             {
-                UnsafeNativeMethods.DsReplicaGetInfo2W dsReplicaGetInfo2W = (UnsafeNativeMethods.DsReplicaGetInfo2W)Marshal.GetDelegateForFunctionPointer(functionPtr, typeof(UnsafeNativeMethods.DsReplicaGetInfo2W));
-                result = dsReplicaGetInfo2W(dsHandle, type, partition, (IntPtr)0, null, null, 0, context, ref info);
+                fixed (char* partitionPtr = partition)
+                {
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        result = dsReplicaGetInfo2W(dsHandle, type, partitionPtr, (IntPtr)0, null, null, 0, context, &info);
+                    }
+                }
             }
 
             // check the result
             if (needToTryAgain && result == DS_REPL_NOTSUPPORTED)
             {
                 // this is the case that client is xp/win2k3, dc is win2k
-                functionPtr = UnsafeNativeMethods.GetProcAddress(libHandle, "DsReplicaGetInfoW");
-                if (functionPtr == (IntPtr)0)
+                delegate* unmanaged<nint, int, char*, nint, nint*, int> dsReplicaGetInfoW;
+                // SAFETY: To be audited
+                unsafe
                 {
-                    throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastWin32Error());
+                    dsReplicaGetInfoW = (delegate* unmanaged<IntPtr, int, char*, IntPtr, IntPtr*, int>)global::Interop.Kernel32.GetProcAddress(libHandle, "DsReplicaGetInfoW");
                 }
-                UnsafeNativeMethods.DsReplicaGetInfoW dsReplicaGetInfoW = (UnsafeNativeMethods.DsReplicaGetInfoW)Marshal.GetDelegateForFunctionPointer(functionPtr, typeof(UnsafeNativeMethods.DsReplicaGetInfoW));
+                if (dsReplicaGetInfoW == null)
+                {
+                    throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastPInvokeError());
+                }
 
-                result = dsReplicaGetInfoW(dsHandle, secondaryType, partition, (IntPtr)0, ref info);
+                fixed (char* partitionPtr = partition)
+                {
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        result = dsReplicaGetInfoW(dsHandle, secondaryType, partitionPtr, (IntPtr)0, &info);
+                    }
+                }
                 advanced = false;
             }
 
@@ -359,20 +382,20 @@ namespace System.DirectoryServices.ActiveDirectory
                     // this is the case of meta data
                     if (type == (int)DS_REPL_INFO_TYPE.DS_REPL_INFO_METADATA_2_FOR_OBJ)
                     {
-                        if (result == ExceptionHelper.ERROR_DS_DRA_BAD_DN || result == ExceptionHelper.ERROR_DS_NAME_UNPARSEABLE)
+                        if (result == Interop.Errors.ERROR_DS_DRA_BAD_DN || result == Interop.Errors.ERROR_DS_NAME_UNPARSEABLE)
                             throw new ArgumentException(ExceptionHelper.GetErrorMessage(result, false), "objectPath");
 
                         DirectoryEntry verifyEntry = DirectoryEntryManager.GetDirectoryEntry(this.context, partition);
                         try
                         {
-                            verifyEntry.RefreshCache(new string[] { "name" });
+                            verifyEntry.RefreshCache(s_name);
                         }
                         catch (COMException e)
                         {
-                            if (e.ErrorCode == unchecked((int)0x80072020) |          // dir_error on server side
+                            if (e.ErrorCode == unchecked((int)0x80072020) ||          // dir_error on server side
                                    e.ErrorCode == unchecked((int)0x80072030))           // object not exists
                                 throw new ArgumentException(SR.DSNoObject, "objectPath");
-                            else if (e.ErrorCode == unchecked((int)0x80005000) |          // bad path name
+                            else if (e.ErrorCode == unchecked((int)0x80005000) ||          // bad path name
                                    e.ErrorCode == unchecked((int)0x80072032)) // ERROR_DS_INVALID_DN_SYNTAX
                                 throw new ArgumentException(SR.DSInvalidPath, "objectPath");
                         }
@@ -390,7 +413,7 @@ namespace System.DirectoryServices.ActiveDirectory
             return info;
         }
 
-        internal ReplicationCursorCollection ConstructReplicationCursors(IntPtr dsHandle, bool advanced, IntPtr info, string partition, DirectoryServer server, LoadLibrarySafeHandle libHandle)
+        internal ReplicationCursorCollection ConstructReplicationCursors(IntPtr dsHandle, bool advanced, IntPtr info, string partition, DirectoryServer server, SafeLibraryHandle libHandle)
         {
             int context = 0;
             int count = 0;
@@ -407,7 +430,11 @@ namespace System.DirectoryServices.ActiveDirectory
                         if (info != (IntPtr)0)
                         {
                             DS_REPL_CURSORS_3 cursors = new DS_REPL_CURSORS_3();
-                            Marshal.PtrToStructure(info, cursors);
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                Marshal.PtrToStructure(info, cursors);
+                            }
                             count = cursors.cNumCursors;
                             if (count > 0)
                                 collection.AddHelper(partition, cursors, advanced, info);
@@ -441,7 +468,11 @@ namespace System.DirectoryServices.ActiveDirectory
                     {
                         // structure of DS_REPL_CURSORS_3 and DS_REPL_CURSORS actually are the same
                         DS_REPL_CURSORS cursors = new DS_REPL_CURSORS();
-                        Marshal.PtrToStructure(info, cursors);
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.PtrToStructure(info, cursors);
+                        }
 
                         collection.AddHelper(partition, cursors, advanced, info);
                     }
@@ -455,7 +486,7 @@ namespace System.DirectoryServices.ActiveDirectory
             return collection;
         }
 
-        internal ReplicationOperationInformation ConstructPendingOperations(IntPtr info, DirectoryServer server, LoadLibrarySafeHandle libHandle)
+        internal ReplicationOperationInformation ConstructPendingOperations(IntPtr info, DirectoryServer server, SafeLibraryHandle libHandle)
         {
             ReplicationOperationInformation replicationInfo = new ReplicationOperationInformation();
             ReplicationOperationCollection collection = new ReplicationOperationCollection(server);
@@ -467,7 +498,11 @@ namespace System.DirectoryServices.ActiveDirectory
                 if (info != (IntPtr)0)
                 {
                     DS_REPL_PENDING_OPS operations = new DS_REPL_PENDING_OPS();
-                    Marshal.PtrToStructure(info, operations);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.PtrToStructure(info, operations);
+                    }
                     count = operations.cNumPendingOps;
                     if (count > 0)
                     {
@@ -484,7 +519,7 @@ namespace System.DirectoryServices.ActiveDirectory
             return replicationInfo;
         }
 
-        internal ReplicationNeighborCollection ConstructNeighbors(IntPtr info, DirectoryServer server, LoadLibrarySafeHandle libHandle)
+        internal ReplicationNeighborCollection ConstructNeighbors(IntPtr info, DirectoryServer server, SafeLibraryHandle libHandle)
         {
             ReplicationNeighborCollection collection = new ReplicationNeighborCollection(server);
             int count = 0;
@@ -494,7 +529,11 @@ namespace System.DirectoryServices.ActiveDirectory
                 if (info != (IntPtr)0)
                 {
                     DS_REPL_NEIGHBORS neighbors = new DS_REPL_NEIGHBORS();
-                    Marshal.PtrToStructure(info, neighbors);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.PtrToStructure(info, neighbors);
+                    }
                     Debug.Assert(neighbors != null);
                     count = neighbors.cNumNeighbors;
                     if (count > 0)
@@ -508,7 +547,7 @@ namespace System.DirectoryServices.ActiveDirectory
             return collection;
         }
 
-        internal ReplicationFailureCollection ConstructFailures(IntPtr info, DirectoryServer server, LoadLibrarySafeHandle libHandle)
+        internal ReplicationFailureCollection ConstructFailures(IntPtr info, DirectoryServer server, SafeLibraryHandle libHandle)
         {
             ReplicationFailureCollection collection = new ReplicationFailureCollection(server);
             int count = 0;
@@ -518,7 +557,11 @@ namespace System.DirectoryServices.ActiveDirectory
                 if (info != (IntPtr)0)
                 {
                     DS_REPL_KCC_DSA_FAILURES failures = new DS_REPL_KCC_DSA_FAILURES();
-                    Marshal.PtrToStructure(info, failures);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.PtrToStructure(info, failures);
+                    }
                     count = failures.cNumEntries;
                     if (count > 0)
                         collection.AddHelper(failures, info);
@@ -531,7 +574,7 @@ namespace System.DirectoryServices.ActiveDirectory
             return collection;
         }
 
-        internal ActiveDirectoryReplicationMetadata ConstructMetaData(bool advanced, IntPtr info, DirectoryServer server, LoadLibrarySafeHandle libHandle)
+        internal ActiveDirectoryReplicationMetadata ConstructMetaData(bool advanced, IntPtr info, DirectoryServer server, SafeLibraryHandle libHandle)
         {
             ActiveDirectoryReplicationMetadata collection = new ActiveDirectoryReplicationMetadata(server);
             int count = 0;
@@ -543,7 +586,11 @@ namespace System.DirectoryServices.ActiveDirectory
                     if (info != (IntPtr)0)
                     {
                         DS_REPL_OBJ_META_DATA_2 objMetaData = new DS_REPL_OBJ_META_DATA_2();
-                        Marshal.PtrToStructure(info, objMetaData);
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            Marshal.PtrToStructure(info, objMetaData);
+                        }
 
                         count = objMetaData.cNumEntries;
                         if (count > 0)
@@ -562,7 +609,11 @@ namespace System.DirectoryServices.ActiveDirectory
                 try
                 {
                     DS_REPL_OBJ_META_DATA objMetadata = new DS_REPL_OBJ_META_DATA();
-                    Marshal.PtrToStructure(info, objMetadata);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.PtrToStructure(info, objMetadata);
+                    }
 
                     count = objMetadata.cNumEntries;
                     if (count > 0)
@@ -593,7 +644,11 @@ namespace System.DirectoryServices.ActiveDirectory
                 Debug.Assert(update != (IntPtr)0);
 
                 DS_REPSYNCALL_UPDATE syncAllUpdate = new DS_REPSYNCALL_UPDATE();
-                Marshal.PtrToStructure(update, syncAllUpdate);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.PtrToStructure(update, syncAllUpdate);
+                }
 
                 // get the event type
                 SyncFromAllServersEvent eventType = syncAllUpdate.eventType;
@@ -608,7 +663,7 @@ namespace System.DirectoryServices.ActiveDirectory
                     exception = ExceptionHelper.CreateSyncAllException(temp, true);
                     if (exception == null)
                     {
-                        // this is the special case that we ingore the failure when SyncAllOptions.CheckServerAlivenessOnly is specified
+                        // this is the special case that we ignore the failure when SyncAllOptions.CheckServerAlivenessOnly is specified
                         return true;
                     }
                 }
@@ -620,10 +675,14 @@ namespace System.DirectoryServices.ActiveDirectory
                 if (temp != (IntPtr)0)
                 {
                     DS_REPSYNCALL_SYNC sync = new DS_REPSYNCALL_SYNC();
-                    Marshal.PtrToStructure(temp, sync);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.PtrToStructure(temp, sync);
 
-                    targetName = Marshal.PtrToStringUni(sync.pszDstId);
-                    sourceName = Marshal.PtrToStringUni(sync.pszSrcId);
+                        targetName = Marshal.PtrToStringUni(sync.pszDstId);
+                        sourceName = Marshal.PtrToStringUni(sync.pszSrcId);
+                    }
                 }
 
                 // invoke the client callback
@@ -633,30 +692,44 @@ namespace System.DirectoryServices.ActiveDirectory
             }
         }
 
-        internal void SyncReplicaAllHelper(IntPtr handle, SyncReplicaFromAllServersCallback syncAllFunctionPointer, string partition, SyncFromAllServersOptions option, SyncUpdateCallback? callback, LoadLibrarySafeHandle libHandle)
+        internal void SyncReplicaAllHelper(IntPtr handle, SyncReplicaFromAllServersCallback syncAllCallback, string partition, SyncFromAllServersOptions option, SyncUpdateCallback? callback, SafeLibraryHandle libHandle)
         {
-            IntPtr errorInfo = (IntPtr)0;
+            void* pErrors = null;
 
             if (!Partitions.Contains(partition))
                 throw new ArgumentException(SR.ServerNotAReplica, nameof(partition));
 
             // we want to return the dn instead of DNS guid
             // call DsReplicaSyncAllW
-            IntPtr functionPtr = UnsafeNativeMethods.GetProcAddress(libHandle, "DsReplicaSyncAllW");
-            if (functionPtr == (IntPtr)0)
+            delegate* unmanaged<nint, char*, int, nint, nint, void**, int> dsReplicaSyncAllW;
+            // SAFETY: To be audited
+            unsafe
             {
-                throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastWin32Error());
+                dsReplicaSyncAllW = (delegate* unmanaged<IntPtr, char*, int, IntPtr, IntPtr, void**, int>)global::Interop.Kernel32.GetProcAddress(libHandle, "DsReplicaSyncAllW");
             }
-            UnsafeNativeMethods.DsReplicaSyncAllW dsReplicaSyncAllW = (UnsafeNativeMethods.DsReplicaSyncAllW)Marshal.GetDelegateForFunctionPointer(functionPtr, typeof(UnsafeNativeMethods.DsReplicaSyncAllW));
+            if (dsReplicaSyncAllW == null)
+            {
+                throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastPInvokeError());
+            }
 
-            int result = dsReplicaSyncAllW(handle, partition, (int)option | DS_REPSYNCALL_ID_SERVERS_BY_DN, syncAllFunctionPointer, (IntPtr)0, ref errorInfo);
+            int result;
+            fixed (char* partitionPtr = partition)
+            {
+                IntPtr syncAllFunctionPointer = Marshal.GetFunctionPointerForDelegate(syncAllCallback);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    result = dsReplicaSyncAllW(handle, partitionPtr, (int)option | DS_REPSYNCALL_ID_SERVERS_BY_DN, syncAllFunctionPointer, (IntPtr)0, &pErrors);
+                }
+                GC.KeepAlive(syncAllCallback);
+            }
 
             try
             {
                 // error happens during the synchronization
-                if (errorInfo != (IntPtr)0)
+                if (pErrors is not null)
                 {
-                    SyncFromAllServersOperationException? e = ExceptionHelper.CreateSyncAllException(errorInfo, false);
+                    SyncFromAllServersOperationException? e = ExceptionHelper.CreateSyncAllException((IntPtr)pErrors, false);
                     if (e == null)
                         return;
                     else
@@ -672,31 +745,39 @@ namespace System.DirectoryServices.ActiveDirectory
             finally
             {
                 // release the memory
-                if (errorInfo != (IntPtr)0)
-                    UnsafeNativeMethods.LocalFree(errorInfo);
+                if (pErrors is not null)
+                {
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        global::Interop.Kernel32.LocalFree(pErrors);
+                    }
+                }
             }
         }
 
-        private void FreeReplicaInfo(DS_REPL_INFO_TYPE type, IntPtr value, LoadLibrarySafeHandle libHandle)
+        private void FreeReplicaInfo(DS_REPL_INFO_TYPE type, IntPtr value, SafeLibraryHandle libHandle)
         {
             if (value != (IntPtr)0)
             {
                 // call DsReplicaFreeInfo
-                IntPtr functionPtr = UnsafeNativeMethods.GetProcAddress(libHandle, "DsReplicaFreeInfo");
-                if (functionPtr == (IntPtr)0)
+                // SAFETY: To be audited
+                unsafe
                 {
-                    throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastWin32Error());
+                    var dsReplicaFreeInfo = (delegate* unmanaged<int, IntPtr, int>)global::Interop.Kernel32.GetProcAddress(libHandle, "DsReplicaFreeInfo");
+                    if (dsReplicaFreeInfo == null)
+                    {
+                        throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastPInvokeError());
+                    }
+                    dsReplicaFreeInfo((int)type, value);
                 }
-                UnsafeNativeMethods.DsReplicaFreeInfo dsReplicaFreeInfo = (UnsafeNativeMethods.DsReplicaFreeInfo)Marshal.GetDelegateForFunctionPointer(functionPtr, typeof(UnsafeNativeMethods.DsReplicaFreeInfo));
-
-                dsReplicaFreeInfo((int)type, value);
             }
         }
 
-        internal void SyncReplicaHelper(IntPtr dsHandle, bool isADAM, string partition, string? sourceServer, int option, LoadLibrarySafeHandle libHandle)
+        internal void SyncReplicaHelper(IntPtr dsHandle, bool isADAM, string partition, string? sourceServer, int option, SafeLibraryHandle libHandle)
         {
-            int structSize = Marshal.SizeOf(typeof(Guid));
-            IntPtr unmanagedGuid = (IntPtr)0;
+            int structSize = sizeof(Guid);
+            IntPtr unmanagedGuid = 0;
             Guid guid = Guid.Empty;
             AdamInstance? adamServer = null;
             DomainController? dcServer = null;
@@ -718,46 +799,65 @@ namespace System.DirectoryServices.ActiveDirectory
                         guid = dcServer.NtdsaObjectGuid;
                     }
 
-                    Marshal.StructureToPtr(guid, unmanagedGuid, false);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.StructureToPtr(guid, unmanagedGuid, false);
+                    }
                 }
 
                 // call DsReplicaSyncW
-                IntPtr functionPtr = UnsafeNativeMethods.GetProcAddress(libHandle, "DsReplicaSyncW");
-                if (functionPtr == (IntPtr)0)
+                delegate* unmanaged<nint, char*, nint, int, int> dsReplicaSyncW;
+                // SAFETY: To be audited
+                unsafe
                 {
-                    throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastWin32Error());
+                    dsReplicaSyncW = (delegate* unmanaged<IntPtr, char*, IntPtr, int, int>)global::Interop.Kernel32.GetProcAddress(libHandle, "DsReplicaSyncW");
                 }
-                UnsafeNativeMethods.DsReplicaSyncW dsReplicaSyncW = (UnsafeNativeMethods.DsReplicaSyncW)Marshal.GetDelegateForFunctionPointer(functionPtr, typeof(UnsafeNativeMethods.DsReplicaSyncW));
-
-                int result = dsReplicaSyncW(dsHandle, partition, unmanagedGuid, (int)option);
-
-                // check the result
-                if (result != 0)
+                if (dsReplicaSyncW == null)
                 {
-                    if (!Partitions.Contains(partition))
-                        throw new ArgumentException(SR.ServerNotAReplica, nameof(partition));
+                    throw ExceptionHelper.GetExceptionFromErrorCode(Marshal.GetLastPInvokeError());
+                }
 
-                    string? serverDownName = null;
-                    // this is the error returned when the server that we want to sync from is down
-                    if (result == ExceptionHelper.RPC_S_SERVER_UNAVAILABLE)
-                        serverDownName = sourceServer;
-                    // this is the error returned when the server that we want to get synced is down
-                    else if (result == ExceptionHelper.RPC_S_CALL_FAILED)
-                        serverDownName = Name;
+                fixed (char* partitionPtr = partition)
+                {
+                    int result;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        result = dsReplicaSyncW(dsHandle, partitionPtr, unmanagedGuid, (int)option);
+                    }
 
-                    throw ExceptionHelper.GetExceptionFromErrorCode(result, serverDownName);
+                    // check the result
+                    if (result != 0)
+                    {
+                        if (!Partitions.Contains(partition))
+                            throw new ArgumentException(SR.ServerNotAReplica, nameof(partition));
+
+                        string? serverDownName = null;
+                        // this is the error returned when the server that we want to sync from is down
+                        if (result == Interop.Errors.RPC_S_SERVER_UNAVAILABLE)
+                            serverDownName = sourceServer;
+                        // this is the error returned when the server that we want to get synced is down
+                        else if (result == Interop.Errors.RPC_S_CALL_FAILED)
+                            serverDownName = Name;
+
+                        throw ExceptionHelper.GetExceptionFromErrorCode(result, serverDownName);
+                    }
                 }
             }
             finally
             {
                 if (unmanagedGuid != (IntPtr)0)
-                    Marshal.FreeHGlobal(unmanagedGuid);
+                {
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        Marshal.FreeHGlobal(unmanagedGuid);
+                    }
+                }
 
-                if (adamServer != null)
-                    adamServer.Dispose();
-
-                if (dcServer != null)
-                    dcServer.Dispose();
+                adamServer?.Dispose();
+                dcServer?.Dispose();
             }
         }
 
@@ -776,7 +876,7 @@ namespace System.DirectoryServices.ActiveDirectory
 
                 ADSearcher adSearcher = new ADSearcher(de,
                                                       "(&(objectClass=nTDSConnection)(objectCategory=nTDSConnection))",
-                                                      new string[] { "cn" },
+                                                      s_cn,
                                                       SearchScope.OneLevel);
                 SearchResultCollection? srchResults = null;
 
@@ -795,9 +895,7 @@ namespace System.DirectoryServices.ActiveDirectory
                 }
                 finally
                 {
-                    if (srchResults != null)
-                        srchResults.Dispose();
-
+                    srchResults?.Dispose();
                     de.Dispose();
                 }
             }
@@ -817,7 +915,7 @@ namespace System.DirectoryServices.ActiveDirectory
                 string serverName = (this is DomainController) ? ((DomainController)this).ServerObjectName : ((AdamInstance)this).ServerObjectName;
                 ADSearcher adSearcher = new ADSearcher(de,
                                                                "(&(objectClass=nTDSConnection)(objectCategory=nTDSConnection)(fromServer=CN=NTDS Settings," + serverName + "))",
-                                                               new string[] { "objectClass", "cn" },
+                                                               s_objectClassCn,
                                                                SearchScope.Subtree);
 
                 SearchResultCollection? results = null;
@@ -840,9 +938,7 @@ namespace System.DirectoryServices.ActiveDirectory
                 }
                 finally
                 {
-                    if (results != null)
-                        results.Dispose();
-
+                    results?.Dispose();
                     de.Dispose();
                 }
             }

@@ -5,7 +5,7 @@ using System.Diagnostics;
 
 namespace System.Data
 {
-    internal readonly struct DataKey
+    internal readonly struct DataKey : IEquatable<DataKey>
     {
         private const int maxColumns = 32;
 
@@ -50,11 +50,7 @@ namespace System.Data
             if (copyColumns)
             {
                 // Need to make a copy of all columns
-                _columns = new DataColumn[columns.Length];
-                for (int i = 0; i < columns.Length; i++)
-                {
-                    _columns[i] = columns[i];
-                }
+                _columns = new ReadOnlySpan<DataColumn>(columns).ToArray();
             }
             else
             {
@@ -154,7 +150,7 @@ namespace System.Data
             return Equals((DataKey)value);
         }
 
-        internal bool Equals(DataKey value)
+        public bool Equals(DataKey value)
         {
             //check to see if this.columns && key2's columns are equal...
             DataColumn[] column1 = _columns;

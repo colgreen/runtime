@@ -10,8 +10,8 @@ namespace Microsoft.Extensions.Http.Test
 {
     public class HttpMessageHandlerBuilderTest
     {
-        [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/50873", TestPlatforms.Android)]
+        // Moq heavily utilizes RefEmit, which does not work on most aot workloads
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsReflectionEmitSupported))]
         public void Build_AdditionalHandlerIsNull_ThrowsException()
         {
             // Arrange
@@ -29,8 +29,8 @@ namespace Microsoft.Extensions.Http.Test
             Assert.Equal("The 'additionalHandlers' must not contain a null entry.", exception.Message);
         }
 
-        [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/50873", TestPlatforms.Android)]
+        // Moq heavily utilizes RefEmit, which does not work on most aot workloads
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsReflectionEmitSupported))]
         public void Build_AdditionalHandlerHasNonNullInnerHandler_ThrowsException()
         {
             // Arrange

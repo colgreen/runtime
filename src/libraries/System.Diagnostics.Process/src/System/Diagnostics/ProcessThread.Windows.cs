@@ -1,9 +1,9 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Microsoft.Win32.SafeHandles;
 using System.ComponentModel;
 using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
 
 namespace System.Diagnostics
 {
@@ -16,9 +16,13 @@ namespace System.Diagnostics
             {
                 using (SafeThreadHandle threadHandle = OpenThreadHandle(Interop.Kernel32.ThreadOptions.THREAD_SET_INFORMATION))
                 {
-                    if (Interop.Kernel32.SetThreadIdealProcessor(threadHandle, value) < 0)
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        throw new Win32Exception();
+                        if (Interop.Kernel32.SetThreadIdealProcessor(threadHandle, value) < 0)
+                        {
+                            throw new Win32Exception();
+                        }
                     }
                 }
             }
@@ -46,9 +50,13 @@ namespace System.Diagnostics
                 using (SafeThreadHandle threadHandle = OpenThreadHandle(Interop.Kernel32.ThreadOptions.THREAD_QUERY_INFORMATION))
                 {
                     bool disabled;
-                    if (!Interop.Kernel32.GetThreadPriorityBoost(threadHandle, out disabled))
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        throw new Win32Exception();
+                        if (!Interop.Kernel32.GetThreadPriorityBoost(threadHandle, out disabled))
+                        {
+                            throw new Win32Exception();
+                        }
                     }
                     return !disabled;
                 }
@@ -57,8 +65,12 @@ namespace System.Diagnostics
             {
                 using (SafeThreadHandle threadHandle = OpenThreadHandle(Interop.Kernel32.ThreadOptions.THREAD_SET_INFORMATION))
                 {
-                    if (!Interop.Kernel32.SetThreadPriorityBoost(threadHandle, !value))
-                        throw new Win32Exception();
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        if (!Interop.Kernel32.SetThreadPriorityBoost(threadHandle, !value))
+                            throw new Win32Exception();
+                    }
                 }
             }
         }
@@ -74,7 +86,12 @@ namespace System.Diagnostics
             {
                 using (SafeThreadHandle threadHandle = OpenThreadHandle(Interop.Kernel32.ThreadOptions.THREAD_QUERY_INFORMATION))
                 {
-                    int value = Interop.Kernel32.GetThreadPriority(threadHandle);
+                    int value;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        value = Interop.Kernel32.GetThreadPriority(threadHandle);
+                    }
                     if (value == 0x7fffffff)
                     {
                         throw new Win32Exception();
@@ -86,9 +103,13 @@ namespace System.Diagnostics
             {
                 using (SafeThreadHandle threadHandle = OpenThreadHandle(Interop.Kernel32.ThreadOptions.THREAD_SET_INFORMATION))
                 {
-                    if (!Interop.Kernel32.SetThreadPriority(threadHandle, (int)value))
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        throw new Win32Exception();
+                        if (!Interop.Kernel32.SetThreadPriority(threadHandle, (int)value))
+                        {
+                            throw new Win32Exception();
+                        }
                     }
                 }
             }
@@ -107,9 +128,13 @@ namespace System.Diagnostics
             {
                 using (SafeThreadHandle threadHandle = OpenThreadHandle(Interop.Kernel32.ThreadOptions.THREAD_SET_INFORMATION | Interop.Kernel32.ThreadOptions.THREAD_QUERY_INFORMATION))
                 {
-                    if (Interop.Kernel32.SetThreadAffinityMask(threadHandle, value) == IntPtr.Zero)
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        throw new Win32Exception();
+                        if (Interop.Kernel32.SetThreadAffinityMask(threadHandle, value) == IntPtr.Zero)
+                        {
+                            throw new Win32Exception();
+                        }
                     }
                 }
             }
@@ -119,6 +144,9 @@ namespace System.Diagnostics
         /// Returns the amount of time the thread has spent running code inside the operating
         /// system core.
         /// </summary>
+        [UnsupportedOSPlatform("ios")]
+        [UnsupportedOSPlatform("tvos")]
+        [SupportedOSPlatform("maccatalyst")]
         public TimeSpan PrivilegedProcessorTime
         {
             get { return GetThreadTimes().PrivilegedProcessorTime; }
@@ -131,6 +159,9 @@ namespace System.Diagnostics
         /// It is the sum of the System.Diagnostics.ProcessThread.UserProcessorTime and
         /// System.Diagnostics.ProcessThread.PrivilegedProcessorTime.
         /// </summary>
+        [UnsupportedOSPlatform("ios")]
+        [UnsupportedOSPlatform("tvos")]
+        [SupportedOSPlatform("maccatalyst")]
         public TimeSpan TotalProcessorTime
         {
             get { return GetThreadTimes().TotalProcessorTime; }
@@ -140,6 +171,9 @@ namespace System.Diagnostics
         /// Returns the amount of time the associated thread has spent running code
         /// inside the application (not the operating system core).
         /// </summary>
+        [UnsupportedOSPlatform("ios")]
+        [UnsupportedOSPlatform("tvos")]
+        [SupportedOSPlatform("maccatalyst")]
         public TimeSpan UserProcessorTime
         {
             get { return GetThreadTimes().UserProcessorTime; }
@@ -151,11 +185,15 @@ namespace System.Diagnostics
             using (SafeThreadHandle threadHandle = OpenThreadHandle(Interop.Kernel32.ThreadOptions.THREAD_QUERY_INFORMATION))
             {
                 var threadTimes = new ProcessThreadTimes();
-                if (!Interop.Kernel32.GetThreadTimes(threadHandle,
-                    out threadTimes._create, out threadTimes._exit,
-                    out threadTimes._kernel, out threadTimes._user))
+                // SAFETY: To be audited
+                unsafe
                 {
-                    throw new Win32Exception();
+                    if (!Interop.Kernel32.GetThreadTimes(threadHandle,
+                        out threadTimes._create, out threadTimes._exit,
+                        out threadTimes._kernel, out threadTimes._user))
+                    {
+                        throw new Win32Exception();
+                    }
                 }
                 return threadTimes;
             }
@@ -165,7 +203,7 @@ namespace System.Diagnostics
         private SafeThreadHandle OpenThreadHandle(int access)
         {
             EnsureState(State.IsLocal);
-            return ProcessManager.OpenThread((int)_threadInfo._threadId, access);
+            return ProcessManager.OpenThread((uint)_threadInfo._threadId, access);
         }
     }
 }

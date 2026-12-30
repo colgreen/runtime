@@ -3,29 +3,36 @@
 
 using System;
 using System.Runtime.InteropServices;
-using TestLibrary;
+using Xunit;
 using static VariantNative;
 
 #pragma warning disable CS0612, CS0618
-partial class Test
+public partial class Test_VariantTest
 {
-    public static int Main()
+    [Fact]
+    [PlatformSpecific(TestPlatforms.Windows)]
+    [Xunit.SkipOnCoreClrAttribute("Depends on marshalled calli", RuntimeTestModes.InterpreterActive)]
+    public static int TestEntryPoint()
     {
-        bool builtInComDisabled=false;
-        var comConfig = AppContext.GetData("System.Runtime.InteropServices.BuiltInComInterop.IsSupported");
-        if(comConfig != null && !bool.Parse(comConfig.ToString()))
-        {
-            builtInComDisabled=true;
-        }
+        bool builtInComDisabled = !TestLibrary.PlatformDetection.IsBuiltInComEnabled;
 
         Console.WriteLine($"Built-in COM Disabled?: {builtInComDisabled}");
         try
         {
-            TestByValue(!builtInComDisabled);
-            TestByRef(!builtInComDisabled);
-            TestOut();
-            TestFieldByValue(!builtInComDisabled);
-            TestFieldByRef(!builtInComDisabled);
+            if (builtInComDisabled)
+            {
+                TestBuiltInComDisabled();
+            }
+            else
+            {
+                TestByValue();
+                TestByRef();
+                TestOut();
+                TestFieldByValue();
+                TestFieldByRef();
+                TestArray();
+                TestBSTRWithTrailingByte();
+            }
         }
         catch (Exception e)
         {

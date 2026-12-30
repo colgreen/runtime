@@ -9,81 +9,19 @@ namespace System.Diagnostics
 {
     internal static partial class ProcessManager
     {
-        /// <summary>Gets the IDs of all processes on the current machine.</summary>
-        public static int[] GetProcessIds() => new List<int>(EnumerateProcessIds()).ToArray();
-
-        /// <summary>Gets process infos for each process on the specified machine.</summary>
-        /// <param name="machineName">The target machine.</param>
-        /// <returns>An array of process infos, one per found process.</returns>
-        public static ProcessInfo[] GetProcessInfos(string machineName)
-        {
-            ThrowIfRemoteMachine(machineName);
-
-            // Iterate through all process IDs to load information about each process
-            var processes = new List<ProcessInfo>();
-            foreach (int pid in EnumerateProcessIds())
-            {
-                ProcessInfo? pi = CreateProcessInfo(pid);
-                if (pi != null)
-                {
-                    processes.Add(pi);
-                }
-            }
-
-            return processes.ToArray();
-        }
-
-        /// <summary>Gets an array of module infos for the specified process.</summary>
-        /// <param name="processId">The ID of the process whose modules should be enumerated.</param>
-        /// <returns>The array of modules.</returns>
-        internal static ProcessModuleCollection GetModules(int processId)
-        {
-            ProcessModuleCollection modules = Interop.procfs.ParseMapsModules(processId) ?? new(capacity: 0);
-
-            // Move the main executable module to be the first in the list if it's not already
-            string? exePath = Process.GetExePath(processId);
-            for (int i = 0; i < modules.Count; i++)
-            {
-                ProcessModule module = modules[i];
-                if (module.FileName == exePath)
-                {
-                    if (i > 0)
-                    {
-                        modules.RemoveAt(i);
-                        modules.Insert(0, module);
-                    }
-                    break;
-                }
-            }
-
-            // Return the set of modules found
-            return modules;
-        }
+        private static NullableBool _procMatchesPidNamespace;
 
         /// <summary>
-        /// Creates a ProcessInfo from the specified process ID.
+        /// Creates a ProcessInfo from the data parsed from the /proc/pid/stat and /proc/pid/status files.
         /// </summary>
-        internal static ProcessInfo? CreateProcessInfo(int pid)
-        {
-            if (Interop.procfs.TryReadStatFile(pid, out Interop.procfs.ParsedStat stat))
-            {
-                Interop.procfs.TryReadStatusFile(pid, out Interop.procfs.ParsedStatus status);
-                return CreateProcessInfo(ref stat, ref status);
-            }
-            return null;
-        }
-
-        /// <summary>
-        /// Creates a ProcessInfo from the data parsed from a /proc/pid/stat file and the associated tasks directory.
-        /// </summary>
-        internal static ProcessInfo CreateProcessInfo(ref Interop.procfs.ParsedStat procFsStat, ref Interop.procfs.ParsedStatus procFsStatus, string? processName = null)
+        internal static ProcessInfo CreateProcessInfo(Interop.procfs.ProcPid procPid, ref Interop.procfs.ParsedStat procFsStat, ref Interop.procfs.ParsedStatus procFsStatus, string? processName = null)
         {
             int pid = procFsStat.pid;
 
             var pi = new ProcessInfo()
             {
                 ProcessId = pid,
-                ProcessName = processName ?? Process.GetUntruncatedProcessName(ref procFsStat) ?? string.Empty,
+                ProcessName = processName ?? Process.GetUntruncatedProcessName(procPid, ref procFsStat) ?? string.Empty,
                 BasePriority = (int)procFsStat.nice,
                 SessionId = procFsStat.session,
                 PoolPagedBytes = (long)procFsStatus.VmSwap,
@@ -97,10 +35,33 @@ namespace System.Diagnostics
                 // A few of these could probably be filled in from getrusage,
                 // but only for the current process or its children, not for
                 // arbitrary other processes.
+
+                // Reading /proc/pid/task/*/stat for every thread dominates the cost of
+                // creating a ProcessInfo, so it is deferred until Process.Threads is used.
+                ThreadsPopulated = false,
+                ProcPid = procPid,
+                ProcStartTime = procFsStat.starttime,
             };
 
-            // Then read through /proc/pid/task/ to find each thread in the process...
-            string tasksDir = Interop.procfs.GetTaskDirectoryPathForProcess(pid);
+            return pi;
+        }
+
+        /// <summary>
+        /// Fills in the thread information of a ProcessInfo from the /proc/pid/task directory.
+        /// </summary>
+        internal static void PopulateThreads(Interop.procfs.ProcPid procPid, ProcessInfo pi)
+        {
+            int pid = pi.ProcessId;
+
+            // The process may have exited, and its ID been reused by another process, since the ProcessInfo was created.
+            // Don't report the threads of a different process.
+            if (!IsSameProcess(procPid, pi))
+            {
+                return;
+            }
+
+            // Read through /proc/pid/task/ to find each thread in the process...
+            string tasksDir = Interop.procfs.GetTaskDirectoryPathForProcess(procPid);
             try
             {
                 foreach (string taskDir in Directory.EnumerateDirectories(tasksDir))
@@ -110,18 +71,22 @@ namespace System.Diagnostics
                     int tid;
                     Interop.procfs.ParsedStat stat;
                     if (int.TryParse(dirName, NumberStyles.Integer, CultureInfo.InvariantCulture, out tid) &&
-                        Interop.procfs.TryReadStatFile(pid, tid, out stat))
+                        Interop.procfs.TryReadStatFile(procPid, tid, out stat))
                     {
-                        pi._threadInfoList.Add(new ThreadInfo()
+                        // SAFETY: To be audited
+                        unsafe
                         {
-                            _processId = pid,
-                            _threadId = (ulong)tid,
-                            _basePriority = pi.BasePriority,
-                            _currentPriority = (int)stat.nice,
-                            _startAddress = IntPtr.Zero,
-                            _threadState = ProcFsStateToThreadState(stat.state),
-                            _threadWaitReason = ThreadWaitReason.Unknown
-                        });
+                            pi._threadInfoList.Add(new ThreadInfo()
+                            {
+                                _processId = pid,
+                                _threadId = (ulong)tid,
+                                _basePriority = pi.BasePriority,
+                                _currentPriority = (int)stat.nice,
+                                _startAddress = null,
+                                _threadState = ProcFsStateToThreadState(stat.state),
+                                _threadWaitReason = ThreadWaitReason.Unknown
+                            });
+                        }
                     }
                 }
             }
@@ -131,30 +96,16 @@ namespace System.Diagnostics
                 // directories and files in procfs, the process could be gone.
             }
 
-            // Finally return what we've built up
-            return pi;
-        }
-
-        // ----------------------------------
-        // ---- Unix PAL layer ends here ----
-        // ----------------------------------
-
-        /// <summary>Enumerates the IDs of all processes on the current machine.</summary>
-        internal static IEnumerable<int> EnumerateProcessIds()
-        {
-            // Parse /proc for any directory that's named with a number.  Each such
-            // directory represents a process.
-            foreach (string procDir in Directory.EnumerateDirectories(Interop.procfs.RootPath))
+            // The process could also have exited, and its ID been reused, while its threads were being read.
+            if (!IsSameProcess(procPid, pi))
             {
-                string dirName = Path.GetFileName(procDir);
-                int pid;
-                if (int.TryParse(dirName, NumberStyles.Integer, CultureInfo.InvariantCulture, out pid))
-                {
-                    Debug.Assert(pid >= 0);
-                    yield return pid;
-                }
+                pi._threadInfoList.Clear();
             }
         }
+
+        /// <summary>Gets whether the process with the specified ID is still the one the ProcessInfo was created for.</summary>
+        private static bool IsSameProcess(Interop.procfs.ProcPid procPid, ProcessInfo pi) =>
+            Interop.procfs.TryReadStatFile(procPid, out Interop.procfs.ParsedStat stat) && stat.starttime == pi.ProcStartTime;
 
         /// <summary>Gets a ThreadState to represent the value returned from the status field of /proc/pid/stat.</summary>
         /// <param name="c">The status field value.</param>
@@ -193,5 +144,76 @@ namespace System.Diagnostics
             }
         }
 
+        internal static bool TryReadStatFile(int pid, out Interop.procfs.ParsedStat stat)
+        {
+            if (!TryGetProcPid(pid, out Interop.procfs.ProcPid procPid))
+            {
+                stat = default;
+                return false;
+            }
+            return Interop.procfs.TryReadStatFile(procPid, out stat);
+        }
+
+        internal static bool TryReadStatusFile(int pid, out Interop.procfs.ParsedStatus status)
+        {
+            if (!TryGetProcPid(pid, out Interop.procfs.ProcPid procPid))
+            {
+                status = default;
+                return false;
+            }
+            return Interop.procfs.TryReadStatusFile(procPid, out status);
+        }
+
+        internal static bool TryReadStatFile(int pid, int tid, out Interop.procfs.ParsedStat stat)
+        {
+            if (!TryGetProcPid(pid, out Interop.procfs.ProcPid procPid))
+            {
+                stat = default;
+                return false;
+            }
+            return Interop.procfs.TryReadStatFile(procPid, tid, out stat);
+        }
+
+        internal static bool TryGetProcPid(int pid, out Interop.procfs.ProcPid procPid)
+        {
+            // Use '/proc/self' for the current process.
+            if (pid == Environment.ProcessId)
+            {
+                procPid = Interop.procfs.ProcPid.Self;
+                return true;
+            }
+
+            if (ProcMatchesPidNamespace)
+            {
+                procPid = (Interop.procfs.ProcPid)pid;
+                return true;
+            }
+
+            // We can't map a process namespace pid to a procfs pid.
+            procPid = Interop.procfs.ProcPid.Invalid;
+            return false;
+        }
+
+        internal static bool ProcMatchesPidNamespace
+        {
+            get
+            {
+                if (_procMatchesPidNamespace == NullableBool.Undefined)
+                {
+                    // '/proc/self' is a symlink to the pid used by '/proc' for the current process.
+                    // We compare it with the pid of the current process to see if the '/proc' and pid namespace match up.
+                    int? procSelfPid = null;
+                    if (Interop.Sys.ReadLink($"{Interop.procfs.RootPath}{Interop.procfs.Self}") is string target &&
+                        int.TryParse(target, out int pid))
+                    {
+                        procSelfPid = pid;
+                    }
+                    Debug.Assert(procSelfPid.HasValue);
+
+                    _procMatchesPidNamespace = !procSelfPid.HasValue || procSelfPid == Environment.ProcessId ? NullableBool.True : NullableBool.False;
+                }
+                return _procMatchesPidNamespace == NullableBool.True;
+            }
+        }
     }
 }

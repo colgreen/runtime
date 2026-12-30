@@ -33,9 +33,13 @@ namespace System.Net.NetworkInformation
         public BsdIcmpV4Statistics()
         {
             Interop.Sys.Icmpv4GlobalStatistics statistics;
-            if (Interop.Sys.GetIcmpv4GlobalStatistics(out statistics) != 0)
+            // SAFETY: To be audited
+            unsafe
             {
-                throw new NetworkInformationException(SR.net_PInvokeError);
+                if (Interop.Sys.GetIcmpv4GlobalStatistics(&statistics) != 0)
+                {
+                    throw new NetworkInformationException(SR.net_PInvokeError);
+                }
             }
 
             _addressMaskRepliesReceived = (long)statistics.AddressMaskRepliesReceived;

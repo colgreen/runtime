@@ -163,31 +163,37 @@ namespace System.Reflection.Metadata.Ecma335
         {
             Debug.Assert(handle.StringKind != StringKind.Virtual);
 
-            int bytesRead;
             char otherTerminator = handle.StringKind == StringKind.DotTerminated ? '.' : '\0';
-            return Block.PeekUtf8NullTerminated(handle.GetHeapOffset(), prefixOpt, utf8Decoder, out bytesRead, otherTerminator);
+            return Block.PeekUtf8NullTerminated(handle.GetHeapOffset(), prefixOpt, utf8Decoder, out _, otherTerminator);
         }
 
-        private unsafe MemoryBlock GetNonVirtualStringMemoryBlock(StringHandle handle)
+        private MemoryBlock GetNonVirtualStringMemoryBlock(StringHandle handle)
         {
             Debug.Assert(handle.StringKind != StringKind.Virtual);
 
-            int bytesRead;
             char otherTerminator = handle.StringKind == StringKind.DotTerminated ? '.' : '\0';
             int offset = handle.GetHeapOffset();
-            int length = Block.GetUtf8NullTerminatedLength(offset, out bytesRead, otherTerminator);
+            int length = Block.GetUtf8NullTerminatedLength(offset, out _, otherTerminator);
 
-            return new MemoryBlock(Block.Pointer + offset, length);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return new MemoryBlock(Block.Pointer + offset, length);
+            }
         }
 
-        private unsafe byte[] GetNonVirtualStringBytes(StringHandle handle, byte[] prefix)
+        private byte[] GetNonVirtualStringBytes(StringHandle handle, byte[] prefix)
         {
             Debug.Assert(handle.StringKind != StringKind.Virtual);
 
             var block = GetNonVirtualStringMemoryBlock(handle);
             var bytes = new byte[prefix.Length + block.Length];
             Buffer.BlockCopy(prefix, 0, bytes, 0, prefix.Length);
-            Marshal.Copy((IntPtr)block.Pointer, bytes, prefix.Length, block.Length);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Marshal.Copy((IntPtr)block.Pointer, bytes, prefix.Length, block.Length);
+            }
             return bytes;
         }
 

@@ -28,13 +28,13 @@ namespace ILCompiler.Reflection.ReadyToRun
         // The empty singleton cannot be used for anything except reference equality comparison
         public static PgoInfo EmptySingleton => new PgoInfo(null, null, 0, null, 0);
 
-        PgoSchemaElem[] _pgoData;
-        int _size;
+        private PgoSchemaElem[] _pgoData;
+        private int _size;
 
-        class PgoDataLoader : IPgoSchemaDataLoader<string>
+        private sealed class PgoDataLoader : IPgoSchemaDataLoader<string, string>
         {
-            ReadyToRunReader _r2rReader;
-            SignatureFormattingOptions _formatOptions;
+            private ReadyToRunReader _r2rReader;
+            private SignatureFormattingOptions _formatOptions;
 
             public PgoDataLoader(ReadyToRunReader r2rReader, SignatureFormattingOptions formatOptions)
             {
@@ -42,7 +42,7 @@ namespace ILCompiler.Reflection.ReadyToRun
                 _r2rReader = r2rReader;
             }
 
-            string IPgoSchemaDataLoader<string>.TypeFromLong(long input)
+            string IPgoSchemaDataLoader<string, string>.TypeFromLong(long input)
             {
                 int tableIndex = checked((int)(input & 0xF));
                 int fixupIndex = checked((int)(input >> 4));
@@ -55,9 +55,23 @@ namespace ILCompiler.Reflection.ReadyToRun
                     return _r2rReader.ImportSections[tableIndex].Entries[fixupIndex].Signature.ToString(_formatOptions);
                 }
             }
+
+            string IPgoSchemaDataLoader<string, string>.MethodFromLong(long input)
+            {
+                int tableIndex = checked((int)(input & 0xF));
+                int fixupIndex = checked((int)(input >> 4));
+                if (tableIndex == 0xF)
+                {
+                    return $"Unknown method {fixupIndex}";
+                }
+                else
+                {
+                    return _r2rReader.ImportSections[tableIndex].Entries[fixupIndex].Signature.ToString(_formatOptions);
+                }
+            }
         }
 
-        void EnsurePgoData()
+        private void EnsurePgoData()
         {
             if (_pgoData == null)
             {
@@ -72,7 +86,7 @@ namespace ILCompiler.Reflection.ReadyToRun
 
                     SignatureFormattingOptions formattingOptions = new SignatureFormattingOptions();
 
-                    _pgoData = PgoProcessor.ParsePgoData<string>(new PgoDataLoader(_r2rReader, formattingOptions), compressedIntParser, true).ToArray();
+                    _pgoData = PgoProcessor.ParsePgoData<string, string>(new PgoDataLoader(_r2rReader, formattingOptions), compressedIntParser, true).ToArray();
                     _size = compressedIntParser.Offset - Offset;
                 }
             }

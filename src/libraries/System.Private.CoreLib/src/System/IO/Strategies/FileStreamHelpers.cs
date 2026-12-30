@@ -8,28 +8,29 @@ namespace System.IO.Strategies
 {
     internal static partial class FileStreamHelpers
     {
+        internal const FileOptions NoBuffering = (FileOptions)0x20000000;
+        internal const FileOptions BackupOrRestore = (FileOptions)0x02000000;
+
+        // NOTE: any change to FileOptions enum needs to be matched here as it's used in the error validation
+        private const FileOptions ValidFileOptions = FileOptions.WriteThrough | FileOptions.Asynchronous | FileOptions.RandomAccess
+            | FileOptions.DeleteOnClose | FileOptions.SequentialScan | FileOptions.Encrypted
+            | NoBuffering | BackupOrRestore;
+
         /// <summary>Caches whether Serialization Guard has been disabled for file writes</summary>
         private static int s_cachedSerializationSwitch;
 
-        internal static bool UseNet5CompatStrategy { get; } = AppContextConfigHelper.GetBooleanConfig("System.IO.UseNet5CompatFileStream", "DOTNET_SYSTEM_IO_USENET5COMPATFILESTREAM");
-
         internal static FileStreamStrategy ChooseStrategy(FileStream fileStream, SafeFileHandle handle, FileAccess access, int bufferSize, bool isAsync)
         {
-            // The .NET 5 Compat strategy does not support bufferSize == 0.
-            // To minimize the risk of introducing bugs to it, we just pass 1 to disable the buffering.
-
-            FileStreamStrategy strategy = UseNet5CompatStrategy ?
-                new Net5CompatFileStreamStrategy(handle, access, bufferSize == 0 ? 1 : bufferSize, isAsync) :
+            FileStreamStrategy strategy =
                 EnableBufferingIfNeeded(ChooseStrategyCore(handle, access, isAsync), bufferSize);
 
             return WrapIfDerivedType(fileStream, strategy);
         }
 
-        internal static FileStreamStrategy ChooseStrategy(FileStream fileStream, string path, FileMode mode, FileAccess access, FileShare share, int bufferSize, FileOptions options, long preallocationSize)
+        internal static FileStreamStrategy ChooseStrategy(FileStream fileStream, string path, FileMode mode, FileAccess access, FileShare share, int bufferSize, FileOptions options, long preallocationSize, UnixFileMode? unixCreateMode)
         {
-            FileStreamStrategy strategy = UseNet5CompatStrategy ?
-                new Net5CompatFileStreamStrategy(path, mode, access, share, bufferSize == 0 ? 1 : bufferSize, options, preallocationSize) :
-                EnableBufferingIfNeeded(ChooseStrategyCore(path, mode, access, share, options, preallocationSize), bufferSize);
+            FileStreamStrategy strategy =
+                EnableBufferingIfNeeded(ChooseStrategyCore(path, mode, access, share, options, preallocationSize, unixCreateMode), bufferSize);
 
             return WrapIfDerivedType(fileStream, strategy);
         }
@@ -56,23 +57,11 @@ namespace System.IO.Strategies
             // e is SecurityException ||
             e is UnauthorizedAccessException ||
             e is NotSupportedException ||
-            (e is ArgumentException && !(e is ArgumentNullException));
-
-        internal static bool ShouldPreallocate(long preallocationSize, FileAccess access, FileMode mode)
-            => preallocationSize > 0
-               && (access & FileAccess.Write) != 0
-               && mode != FileMode.Open && mode != FileMode.Append;
+            (e is ArgumentException && e is not ArgumentNullException);
 
         internal static void ValidateArguments(string path, FileMode mode, FileAccess access, FileShare share, int bufferSize, FileOptions options, long preallocationSize)
         {
-            if (path == null)
-            {
-                throw new ArgumentNullException(nameof(path), SR.ArgumentNull_Path);
-            }
-            else if (path.Length == 0)
-            {
-                throw new ArgumentException(SR.Argument_EmptyPath, nameof(path));
-            }
+            ArgumentException.ThrowIfNullOrEmpty(path);
 
             // don't include inheritable in our bounds check for share
             FileShare tempshare = share & ~FileShare.Inheritable;
@@ -97,7 +86,7 @@ namespace System.IO.Strategies
             }
 
             // NOTE: any change to FileOptions enum needs to be matched here in the error validation
-            if (options != FileOptions.None && (options & ~(FileOptions.WriteThrough | FileOptions.Asynchronous | FileOptions.RandomAccess | FileOptions.DeleteOnClose | FileOptions.SequentialScan | FileOptions.Encrypted | (FileOptions)0x20000000 /* NoBuffering */)) != 0)
+            if (AreInvalid(options))
             {
                 throw new ArgumentOutOfRangeException(nameof(options), SR.ArgumentOutOfRange_Enum);
             }
@@ -125,7 +114,29 @@ namespace System.IO.Strategies
                 throw new ArgumentException(SR.Argument_InvalidAppendMode, nameof(access));
             }
 
+            if (preallocationSize > 0)
+            {
+                ValidateArgumentsForPreallocation(mode, access);
+            }
+
             SerializationGuard(access);
+        }
+
+        internal static void ValidateArgumentsForPreallocation(FileMode mode, FileAccess access)
+        {
+            // The user will be writing into the preallocated space.
+            if ((access & FileAccess.Write) == 0)
+            {
+                throw new ArgumentException(SR.Argument_InvalidPreallocateAccess, nameof(access));
+            }
+
+            // Only allow preallocation for newly created/overwritten files.
+            // When we fail to preallocate, we'll remove the file.
+            if (mode != FileMode.Create &&
+                mode != FileMode.CreateNew)
+            {
+                throw new ArgumentException(SR.Argument_InvalidPreallocateMode, nameof(mode));
+            }
         }
 
         internal static void SerializationGuard(FileAccess access)
@@ -135,5 +146,7 @@ namespace System.IO.Strategies
                 SerializationInfo.ThrowIfDeserializationInProgress("AllowFileWrites", ref s_cachedSerializationSwitch);
             }
         }
+
+        internal static bool AreInvalid(FileOptions options) => options != FileOptions.None && (options & ~ValidFileOptions) != 0;
     }
 }

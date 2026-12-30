@@ -1,30 +1,21 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
-// EEConfig.CPP
-//
 
+// EEConfig.CPP
 //
 // Fetched configuration data from the registry (should we Jit, run GC checks ...)
 //
-//
-
 
 #include "common.h"
 #include "eeconfig.h"
 #include "method.hpp"
 #include "eventtrace.h"
 #include "eehash.h"
-#include "eemessagebox.h"
 #include "corhost.h"
-#include "regex_util.h"
 #include "clr/fs/path.h"
 #include "configuration.h"
 
 using namespace clr;
-
-#define DEFAULT_ZAP_SET W("")
-
-#define DEFAULT_APP_DOMAIN_LEAKS 0
 
 
 #ifdef STRESS_HEAP
@@ -33,21 +24,20 @@ using namespace clr;
 // is relied on by the EH code and the JIT code (for handling patched
 // managed code, and GC stress exception) after GC stress is dynamically
 // turned off.
-Volatile<DWORD> GCStressPolicy::InhibitHolder::s_nGcStressDisabled = 0;
+int GCStressPolicy::InhibitHolder::s_nGcStressDisabled = 0;
 #endif // STRESS_HEAP
 
 /**************************************************************/
 // Poor mans narrow
 LPUTF8 NarrowWideChar(__inout_z LPCWSTR str)
 {
-    CONTRACT (LPUTF8)
+    CONTRACTL
     {
         NOTHROW;
         GC_NOTRIGGER;
         MODE_ANY;
         PRECONDITION(CheckPointer(str, NULL_OK));
-        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
-    } CONTRACT_END;
+    } CONTRACTL_END;
 
     if (str != 0) {
         LPCWSTR fromPtr = str;
@@ -56,9 +46,9 @@ LPUTF8 NarrowWideChar(__inout_z LPCWSTR str)
         while(*fromPtr != 0)
             *toPtr++ = (char) *fromPtr++;
         *toPtr = 0;
-        RETURN result;
+        return result;
     }
-    RETURN NULL;
+    return NULL;
 }
 
 /**************************************************************/
@@ -102,9 +92,6 @@ HRESULT EEConfig::Init()
     fGCBreakOnOOM = false;
     iGCconcurrent = 0;
     iGCHoardVM = 0;
-    iGCLOHThreshold = 0;
-
-    m_fFreepZapSet = false;
 
     dwSpinInitialDuration = 0x32;
     dwSpinBackoffFactor = 0x3;
@@ -112,25 +99,26 @@ HRESULT EEConfig::Init()
     dwSpinLimitProcFactor = 0x4E20;
     dwSpinLimitConstant = 0x0;
     dwSpinRetryCount = 0xA;
-    dwMonitorSpinCount = 0;
 
     dwJitHostMaxSlabCache = 0;
 
     iJitOptimizeType = OPT_DEFAULT;
     fJitFramed = false;
     fJitMinOpts = false;
+    fJitEnableOptionalRelocs = false;
+    fDisableOptimizedThreadStaticAccess = false;
+    fIsWriteBarrierCopyEnabled = false;
     fPInvokeRestoreEsp = (DWORD)-1;
 
-    fNgenBindOptimizeNonGac = false;
     fStressLog = false;
-    fForceEnc = false;
-    fProbeForStackOverflow = true;
 
     INDEBUG(fStressLog = true;)
 
+    fDebuggable = false;
+    modifiableAssemblies = MODIFIABLE_ASSM_UNSET;
+
 #ifdef _DEBUG
     fExpandAllOnLoad = false;
-    fDebuggable = false;
     pPrestubHalt = 0;
     pPrestubGC = 0;
     pszBreakOnClassLoad = 0;
@@ -141,7 +129,6 @@ HRESULT EEConfig::Init()
     pszBreakOnComToClrNativeInfoInit = 0;
     pszBreakOnStructMarshalSetup = 0;
     fJitVerificationDisable= false;
-    fVerifierOff           = false;
 
 #ifdef ENABLE_STARTUP_DELAY
     iStartupDelayMS = 0;
@@ -151,12 +138,6 @@ HRESULT EEConfig::Init()
     pPerfTypesToLog = NULL;
     iFastGCStress = 0;
     iInjectFatalError = 0;
-#ifdef TEST_DATA_CONSISTENCY
-    // indicates whether to run the self test to determine that we are detecting when a lock is held by the
-    // LS in DAC builds. Initialized via the environment variable TestDataConsistency
-    fTestDataConsistency = false;
-#endif
-
     // In Thread::SuspendThread(), default the timeout to 2 seconds.  If the suspension
     // takes longer, assert (but keep trying).
     m_SuspendThreadDeadlockTimeoutMs = 2000;
@@ -179,26 +160,7 @@ HRESULT EEConfig::Init()
 
     fSuppressChecks = false;
     fConditionalContracts = false;
-    fEnableFullDebug = false;
-    iExposeExceptionsInCOM = 0;
 #endif
-
-#ifdef FEATURE_DOUBLE_ALIGNMENT_HINT
-    DoubleArrayToLargeObjectHeapThreshold = 1000;
-#endif
-
-    iRequireZaps = REQUIRE_ZAPS_NONE;
-
-    pZapSet = DEFAULT_ZAP_SET;
-
-#if defined(TARGET_X86) || defined(TARGET_AMD64)
-    dwDisableStackwalkCache = 0;
-#else // TARGET_X86
-    dwDisableStackwalkCache = 1;
-#endif // TARGET_X86
-
-    szZapBBInstr     = NULL;
-    szZapBBInstrDir  = NULL;
 
 #ifdef _DEBUG
     // interop logging
@@ -206,24 +168,13 @@ HRESULT EEConfig::Init()
 #endif
 
 #ifdef _DEBUG
-    dwNgenForceFailureMask  = 0;
-    dwNgenForceFailureCount = 0;
-    dwNgenForceFailureKind  = 0;
-#endif
-
-#ifdef _DEBUG
-    fShouldInjectFault = 0;
     testThreadAbort = 0;
 #endif
 
     m_fInteropValidatePinnedObjects = false;
     m_fInteropLogArguments = false;
 
-#if defined(_DEBUG) && defined(STUBLINKER_GENERATES_UNWIND_INFO)
-    fStubLinkerUnwindInfoVerificationOn = FALSE;
-#endif
-
-#if defined(_DEBUG) && defined(FEATURE_EH_FUNCLETS)
+#if defined(_DEBUG)
     fSuppressLockViolationsOnReentryFromOS = false;
 #endif
 
@@ -246,7 +197,18 @@ HRESULT EEConfig::Init()
     tieredCompilation_CallCountThreshold = 1;
     tieredCompilation_BackgroundWorkerTimeoutMs = 0;
     tieredCompilation_CallCountingDelayMs = 0;
+    fTieredCompilation_R2RFirstCallDelays = true;
     tieredCompilation_DeleteCallCountingStubsAfter = 0;
+#endif
+
+#if defined(FEATURE_PGO)
+    fTieredPGO = false;
+    tieredPGO_InstrumentOnlyHotCode = false;
+    tieredPGO_ScalableCountThreshold = 13;
+#endif
+
+#if defined(FEATURE_READYTORUN)
+    fReadyToRun = false;
 #endif
 
 #if defined(FEATURE_ON_STACK_REPLACEMENT)
@@ -271,32 +233,13 @@ HRESULT EEConfig::Init()
 HRESULT EEConfig::Cleanup()
 {
     CONTRACTL {
-        FORBID_FAULT;
         NOTHROW;
         GC_NOTRIGGER;
         MODE_ANY;
     } CONTRACTL_END;
 
-    if (m_fFreepZapSet)
-        delete[] pZapSet;
-    delete[] szZapBBInstr;
-
-    if (pRequireZapsList)
-        delete pRequireZapsList;
-
-    if (pRequireZapsExcludeList)
-        delete pRequireZapsExcludeList;
-
     if (pReadyToRunExcludeList)
         delete pReadyToRunExcludeList;
-
-#ifdef _DEBUG
-    if (pForbidZapsList)
-        delete pForbidZapsList;
-
-    if (pForbidZapsExcludeList)
-        delete pForbidZapsExcludeList;
-#endif
 
 #ifdef FEATURE_COMINTEROP
     if (pszLogCCWRefCountChange)
@@ -349,7 +292,6 @@ HRESULT EEConfig::sync()
         THROWS;
         GC_NOTRIGGER;
         MODE_ANY;
-        INJECT_FAULT (return E_OUTOFMEMORY);
     } CONTRACTL_END;
 
     ETWOnStartup (EEConfigSync_V1, EEConfigSyncEnd_V1);
@@ -386,10 +328,6 @@ HRESULT EEConfig::sync()
     if (gcConcurrentWasForced || (gcConcurrentConfigVal == -1 && g_IGCconcurrent))
         iGCconcurrent = TRUE;
 
-    // Disable concurrent GC during ngen for the rare case a GC gets triggered, causing problems
-    if (IsCompilationProcess())
-        iGCconcurrent = FALSE;
-
 #if defined(STRESS_HEAP) || defined(_DEBUG)
     iGCStress           =  CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_GCStress);
 #endif
@@ -412,7 +350,7 @@ HRESULT EEConfig::sync()
                 if (WszGetModuleFileName(NULL, wszFileName) != 0)
                 {
                     // just keep the name
-                    LPCWSTR pwszName = wcsrchr(wszFileName, W('\\'));
+                    LPCWSTR pwszName = u16_strrchr(wszFileName, DIRECTORY_SEPARATOR_CHAR_W);
                     pwszName = (pwszName == NULL) ? wszFileName.GetUnicode() : (pwszName + 1);
 
                     if (SString::_wcsicmp(pwszName,pszGCStressExe) == 0)
@@ -461,15 +399,11 @@ HRESULT EEConfig::sync()
     else
         iGCHoardVM = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_GCRetainVM);
 
-    if (!iGCLOHThreshold)
-    {
-        iGCLOHThreshold = Configuration::GetKnobDWORDValue(W("System.GC.LOHThreshold"), CLRConfig::EXTERNAL_GCLOHThreshold);
-        iGCLOHThreshold = max (iGCLOHThreshold, LARGE_OBJECT_SIZE);
-    }
-
 #ifdef FEATURE_CONSERVATIVE_GC
     iGCConservative =  (CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_gcConservative) != 0);
 #endif // FEATURE_CONSERVATIVE_GC
+
+    fCheckDoubleReporting = (CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_CheckDoubleReporting, iGCStress ? 1 : 0) != 0);
 
 #ifdef HOST_64BIT
     iGCAllowVeryLargeObjects = (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_gcAllowVeryLargeObjects) != 0);
@@ -494,95 +428,73 @@ HRESULT EEConfig::sync()
     }
 #endif
     fStressLog        =  CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_StressLog, fStressLog) != 0;
-    fForceEnc         =  CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_ForceEnc) != 0;
 
     {
-        NewArrayHolder<WCHAR> wszModifiableAssemblies;
+        WStringHolder wszModifiableAssemblies;
         IfFailRet(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_DOTNET_MODIFIABLE_ASSEMBLIES, &wszModifiableAssemblies));
         if (wszModifiableAssemblies)
-            fDebugAssembliesModifiable = _wcsicmp(wszModifiableAssemblies, W("debug")) == 0;
-    }
-
-    iRequireZaps        = RequireZapsType(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_ZapRequire, iRequireZaps));
-    if (IsCompilationProcess() || iRequireZaps >= REQUIRE_ZAPS_COUNT)
-        iRequireZaps = REQUIRE_ZAPS_NONE;
-
-    if (iRequireZaps != REQUIRE_ZAPS_NONE)
-    {
         {
-            NewArrayHolder<WCHAR> wszZapRequireList;
-            IfFailRet(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_ZapRequireList, &wszZapRequireList));
-            if (wszZapRequireList)
-                pRequireZapsList = new AssemblyNamesList(wszZapRequireList);
-        }
-
-        {
-            NewArrayHolder<WCHAR> wszZapRequireExcludeList;
-            IfFailRet(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_ZapRequireExcludeList, &wszZapRequireExcludeList));
-            if (wszZapRequireExcludeList)
-                pRequireZapsExcludeList = new AssemblyNamesList(wszZapRequireExcludeList);
+            if (u16_stricmp(wszModifiableAssemblies, W("debug")) == 0)
+            {
+                modifiableAssemblies = MODIFIABLE_ASSM_DEBUG;
+            }
+            else if (u16_stricmp(wszModifiableAssemblies, W("none")) == 0)
+            {
+                modifiableAssemblies = MODIFIABLE_ASSM_NONE;
+            }
         }
     }
 
     pReadyToRunExcludeList = NULL;
-#if defined(FEATURE_READYTORUN)
-    if (ReadyToRunInfo::IsReadyToRunEnabled())
+
+#ifdef FEATURE_INTERPRETER
+#ifdef FEATURE_DYNAMIC_CODE_COMPILED
+    LPWSTR interpreterConfig;
+    IfFailThrow(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_Interpreter, &interpreterConfig));
+    if (interpreterConfig == NULL)
     {
-        NewArrayHolder<WCHAR> wszReadyToRunExcludeList;
+        if ((CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpMode) != 0))
+        {
+            enableInterpreter = true;
+        }
+    }
+    else
+    {
+        enableInterpreter = true;
+    }
+#else
+    enableInterpreter = true;
+#endif // FEATURE_DYNAMIC_CODE_COMPILED
+#endif // FEATURE_INTERPRETER
+
+    enableHWIntrinsic = (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_EnableHWIntrinsic) != 0);
+#ifdef FEATURE_INTERPRETER
+    if (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpMode) == 3)
+    {
+        // InterpMode 3 disables all hw intrinsics
+        enableHWIntrinsic = false;
+    }
+#endif // FEATURE_INTERPRETER
+
+#if defined(FEATURE_READYTORUN)
+    fReadyToRun = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_ReadyToRun);
+#if defined(FEATURE_INTERPRETER)
+    if (fReadyToRun && CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpMode) >= 2)
+    {
+        // ReadyToRun and Interpreter modes 2 and 3 are mutually exclusive.
+        // If both are set, Interpreter wins.
+        fReadyToRun = false;
+    }
+#endif // defined(FEATURE_INTERPRETER)
+
+    if (fReadyToRun)
+    {
+        WStringHolder wszReadyToRunExcludeList;
         IfFailRet(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_ReadyToRunExcludeList, &wszReadyToRunExcludeList));
         if (wszReadyToRunExcludeList)
             pReadyToRunExcludeList = new AssemblyNamesList(wszReadyToRunExcludeList);
     }
 #endif // defined(FEATURE_READYTORUN)
-
-#ifdef _DEBUG
-    iForbidZaps     = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_NgenBind_ZapForbid) != 0;
-    if (iForbidZaps != 0)
-    {
-        {
-            NewArrayHolder<WCHAR> wszZapForbidList;
-            IfFailRet(CLRConfig::GetConfigValue(CLRConfig::INTERNAL_NgenBind_ZapForbidList, &wszZapForbidList));
-            if (wszZapForbidList)
-                pForbidZapsList = new AssemblyNamesList(wszZapForbidList);
-        }
-
-        {
-            NewArrayHolder<WCHAR> wszZapForbidExcludeList;
-            IfFailRet(CLRConfig::GetConfigValue(CLRConfig::INTERNAL_NgenBind_ZapForbidExcludeList, &wszZapForbidExcludeList));
-            if (wszZapForbidExcludeList)
-                pForbidZapsExcludeList = new AssemblyNamesList(wszZapForbidExcludeList);
-        }
-    }
-#endif
-
-#ifdef FEATURE_DOUBLE_ALIGNMENT_HINT
-    DoubleArrayToLargeObjectHeapThreshold = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_DoubleArrayToLargeObjectHeap, DoubleArrayToLargeObjectHeapThreshold);
-#endif
-
-    IfFailRet(CLRConfig::GetConfigValue(CLRConfig::INTERNAL_ZapBBInstr, (LPWSTR*)&szZapBBInstr));
-    if (szZapBBInstr)
-    {
-        szZapBBInstr = NarrowWideChar((LPWSTR)szZapBBInstr);
-
-        // If szZapBBInstr only contains white space, then there's nothing to instrument (this
-        // is the case with some test cases, and it's easier to fix all of them here).
-        LPWSTR pStr = (LPWSTR) szZapBBInstr;
-        while (*pStr == W(' ')) pStr++;
-        if (*pStr == 0)
-            szZapBBInstr = NULL;
-    }
-
-    if (szZapBBInstr != NULL)
-    {
-        IfFailRet(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_ZapBBInstrDir, &szZapBBInstrDir));
-        g_IBCLogger.EnableAllInstr();
-    }
-    else
-        g_IBCLogger.DisableAllInstr();
-
-
-    dwDisableStackwalkCache = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_DisableStackwalkCache, dwDisableStackwalkCache);
-
 
 #ifdef _DEBUG
     IfFailRet (CLRConfig::GetConfigValue(CLRConfig::INTERNAL_BreakOnClassLoad, (LPWSTR*) &pszBreakOnClassLoad));
@@ -603,23 +515,27 @@ HRESULT EEConfig::sync()
     dwSpinLimitProcFactor = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_SpinLimitProcFactor);
     dwSpinLimitConstant = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_SpinLimitConstant);
     dwSpinRetryCount = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_SpinRetryCount);
-    dwMonitorSpinCount = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_Monitor_SpinCount);
 
     dwJitHostMaxSlabCache = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_JitHostMaxSlabCache);
 
     fJitFramed = (CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_JitFramed) != 0);
     fJitMinOpts = (CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_JITMinOpts) == 1);
+    fJitEnableOptionalRelocs = (CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_JitEnableOptionalRelocs) == 1);
     iJitOptimizeType      =  CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_JitOptimizeType);
     if (iJitOptimizeType > OPT_RANDOM)     iJitOptimizeType = OPT_DEFAULT;
+
+    fDisableOptimizedThreadStaticAccess = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_DisableOptimizedThreadStaticAccess) != 0;
+
+    fIsWriteBarrierCopyEnabled = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_UseGCWriteBarrierCopy) != 0;
 
 #ifdef TARGET_X86
     fPInvokeRestoreEsp = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_Jit_NetFx40PInvokeStackResilience);
 #endif
 
 
-#ifdef _DEBUG
-    fDebuggable         = (CLRConfig::GetConfigValue(CLRConfig::INTERNAL_JitDebuggable) != 0);
+    fDebuggable         = (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_JitDebuggable) != 0);
 
+#ifdef _DEBUG
     LPWSTR wszPreStubStuff = NULL;
 
     IfFailRet(CLRConfig::GetConfigValue(CLRConfig::INTERNAL_PrestubHalt, &wszPreStubStuff));
@@ -665,13 +581,7 @@ HRESULT EEConfig::sync()
     Contract::SetUnconditionalContractEnforcement(!fConditionalContracts);
 #endif
 
-    fEnableFullDebug = (CLRConfig::GetConfigValue(CLRConfig::INTERNAL_EnableFullDebug) != 0);
-
-    fVerifierOff    = (CLRConfig::GetConfigValue(CLRConfig::INTERNAL_VerifierOff) != 0);
-
     fJitVerificationDisable = (CLRConfig::GetConfigValue(CLRConfig::INTERNAL_JitVerificationDisable) != 0);
-
-    iExposeExceptionsInCOM = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_ExposeExceptionsInCOM, iExposeExceptionsInCOM);
 #endif
 
 #ifdef FEATURE_COMINTEROP
@@ -697,7 +607,7 @@ HRESULT EEConfig::sync()
         if( str )
         {
             errno = 0;
-            iStartupDelayMS = wcstoul(str, &end, 10);
+            iStartupDelayMS = u16_strtoul(str, &end, 10);
             if (errno == ERANGE || end == str)
                 iStartupDelayMS = 0;
         }
@@ -705,10 +615,6 @@ HRESULT EEConfig::sync()
 #endif
 
 #ifdef _DEBUG
-
-#ifdef TEST_DATA_CONSISTENCY
-    fTestDataConsistency = (CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_TestDataConsistency) !=0);
-#endif
 
     m_SuspendThreadDeadlockTimeoutMs = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_SuspendThreadDeadlockTimeoutMs);
     m_SuspendDeadlockTimeout = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_SuspendDeadlockTimeout);
@@ -728,8 +634,6 @@ HRESULT EEConfig::sync()
     iPerfNumAllocsThreshold = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_PerfNumAllocsThreshold);
     iPerfAllocsSizeThreshold = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_PerfAllocsSizeThreshold);
 
-    fShouldInjectFault = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_InjectFault);
-
     testThreadAbort = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_HostTestThreadAbort);
 
 #endif //_DEBUG
@@ -737,22 +641,9 @@ HRESULT EEConfig::sync()
     m_fInteropValidatePinnedObjects = (CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_InteropValidatePinnedObjects) != 0);
     m_fInteropLogArguments = (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InteropLogArguments) != 0);
 
-#if defined(_DEBUG) && defined(FEATURE_EH_FUNCLETS)
+#if defined(_DEBUG)
     fSuppressLockViolationsOnReentryFromOS = (CLRConfig::GetConfigValue(CLRConfig::INTERNAL_SuppressLockViolationsOnReentryFromOS) != 0);
 #endif
-
-#if defined(_DEBUG) && defined(STUBLINKER_GENERATES_UNWIND_INFO)
-    fStubLinkerUnwindInfoVerificationOn = (CLRConfig::GetConfigValue(CLRConfig::INTERNAL_StubLinkerUnwindInfoVerificationOn) != 0);
-#endif
-
-    if (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_UseMethodDataCache) != 0) {
-        MethodTable::AllowMethodDataCaching();
-    }
-
-    if (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_UseParentMethodData) != 0) {
-        MethodTable::AllowParentMethodDataCopy();
-    }
-
 
 #if defined(_DEBUG) && defined(TARGET_AMD64)
     m_cGenerateLongJumpDispatchStubRatio = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_GenerateLongJumpDispatchStubRatio,
@@ -767,6 +658,25 @@ HRESULT EEConfig::sync()
 
 #if defined(FEATURE_TIERED_COMPILATION)
     fTieredCompilation = Configuration::GetKnobBooleanValue(W("System.Runtime.TieredCompilation"), CLRConfig::EXTERNAL_TieredCompilation);
+
+#if defined(FEATURE_INTERPRETER)
+    if (fTieredCompilation)
+    {
+        // Disable tiered compilation for interpreter testing. Tiered compilation and interpreter
+        // do not work well together currently.
+        LPWSTR pwzInterpreterMaybe;
+        IfFailThrow(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_Interpreter, &pwzInterpreterMaybe));
+        if (pwzInterpreterMaybe && pwzInterpreterMaybe[0] != 0)
+        {
+            fTieredCompilation = false;
+        }
+        else if (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpMode) != 0)
+        {
+            fTieredCompilation = false;
+        }
+    }
+#endif
+
     if (fTieredCompilation)
     {
         fTieredCompilation_QuickJit =
@@ -787,7 +697,8 @@ HRESULT EEConfig::sync()
         fTieredCompilation_CallCounting = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_TC_CallCounting) != 0;
 
         DWORD tieredCompilation_ConfiguredCallCountThreshold =
-            CLRConfig::GetConfigValue(CLRConfig::INTERNAL_TC_CallCountThreshold);
+            Configuration::GetKnobDWORDValue(W("System.Runtime.TieredCompilation.CallCountThreshold"), CLRConfig::EXTERNAL_TC_CallCountThreshold);
+
         if (tieredCompilation_ConfiguredCallCountThreshold == 0)
         {
             tieredCompilation_CallCountThreshold = 1;
@@ -801,7 +712,9 @@ HRESULT EEConfig::sync()
             tieredCompilation_CallCountThreshold = (UINT16)tieredCompilation_ConfiguredCallCountThreshold;
         }
 
-        tieredCompilation_CallCountingDelayMs = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_TC_CallCountingDelayMs);
+        tieredCompilation_CallCountingDelayMs =
+            Configuration::GetKnobDWORDValue(W("System.Runtime.TieredCompilation.CallCountingDelayMs"), CLRConfig::EXTERNAL_TC_CallCountingDelayMs);
+        fTieredCompilation_R2RFirstCallDelays = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_TC_R2RFirstCallDelays) != 0;
 
         bool hasSingleProcessor = GetCurrentProcessCpuCount() == 1;
         if (hasSingleProcessor)
@@ -839,11 +752,56 @@ HRESULT EEConfig::sync()
             tieredCompilation_CallCountingDelayMs = 0;
         }
 
+    #if defined(FEATURE_PGO)
+        fTieredPGO = Configuration::GetKnobBooleanValue(W("System.Runtime.TieredPGO"), CLRConfig::EXTERNAL_TieredPGO);
+
+        // Also, consider DynamicPGO enabled if WritePGOData is set
+        fTieredPGO |= CLRConfig::GetConfigValue(CLRConfig::INTERNAL_WritePGOData) != 0;
+        tieredPGO_InstrumentOnlyHotCode = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_TieredPGO_InstrumentOnlyHotCode) == 1;
+
+        DWORD scalableCountThreshold = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_TieredPGO_ScalableCountThreshold);
+
+        if ((scalableCountThreshold > 0) && (scalableCountThreshold < 20))
+        {
+            tieredPGO_ScalableCountThreshold = scalableCountThreshold;
+        }
+
+        // We need quick jit for TieredPGO
+        if (!fTieredCompilation_QuickJit)
+        {
+            fTieredPGO = false;
+        }
+    #endif
+
+#ifdef FEATURE_PGO
+        if (fTieredPGO)
+        {
+            // Initial tier for R2R is always just OptimizationTier0
+            // For ILOnly it depends on TieredPGO_InstrumentOnlyHotCode:
+            // OptimizationTier0 as we don't want to instrument the initial version (will only instrument hot Tier0)
+            // OptimizationTier0Instrumented - instrument all ILOnly code
+            if (g_pConfig->TieredPGO_InstrumentOnlyHotCode())
+            {
+                tieredCompilation_DefaultTier = (DWORD)NativeCodeVersion::OptimizationTier0;
+            }
+            else
+            {
+                tieredCompilation_DefaultTier = (DWORD)NativeCodeVersion::OptimizationTier0Instrumented;
+            }
+        }
+        else
+#endif
+        {
+            tieredCompilation_DefaultTier = (DWORD)NativeCodeVersion::OptimizationTier0;
+        }
+
         if (ETW::CompilationLog::TieredCompilation::Runtime::IsEnabled())
         {
             ETW::CompilationLog::TieredCompilation::Runtime::SendSettings();
         }
     }
+#else // !FEATURE_TIERED_COMPILATION
+    tieredCompilation_DefaultTier = (DWORD)NativeCodeVersion::OptimizationTierOptimized;
 #endif
 
 #if defined(FEATURE_ON_STACK_REPLACEMENT)
@@ -869,40 +827,13 @@ HRESULT EEConfig::sync()
 #if defined(FEATURE_GDBJIT_FRAME)
     fGDBJitEmitDebugFrame = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_GDBJitEmitDebugFrame) != 0;
 #endif
+
+#if defined(FEATURE_CACHED_INTERFACE_DISPATCH) && defined(FEATURE_VIRTUAL_STUB_DISPATCH)
+    fUseCachedInterfaceDispatch = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_UseCachedInterfaceDispatch) != 0;
+#endif // defined(FEATURE_CACHED_INTERFACE_DISPATCH) && defined(FEATURE_VIRTUAL_STUB_DISPATCH)
+
     return hr;
 }
-
-bool EEConfig::RequireZap(LPCUTF8 assemblyName) const
-{
-    LIMITED_METHOD_CONTRACT;
-    if (iRequireZaps == REQUIRE_ZAPS_NONE)
-        return false;
-
-    if (pRequireZapsExcludeList != NULL && pRequireZapsExcludeList->IsInList(assemblyName))
-        return false;
-
-    if (pRequireZapsList == NULL || pRequireZapsList->IsInList(assemblyName))
-        return true;
-
-    return false;
-}
-
-#ifdef _DEBUG
-bool EEConfig::ForbidZap(LPCUTF8 assemblyName) const
-{
-    LIMITED_METHOD_CONTRACT;
-    if (iForbidZaps == 0)
-        return false;
-
-    if (pForbidZapsExcludeList != NULL && pForbidZapsExcludeList->IsInList(assemblyName))
-        return false;
-
-    if (pForbidZapsList == NULL || pForbidZapsList->IsInList(assemblyName))
-        return true;
-
-    return false;
-}
-#endif
 
 bool EEConfig::ExcludeReadyToRun(LPCUTF8 assemblyName) const
 {
@@ -921,12 +852,11 @@ bool EEConfig::ExcludeReadyToRun(LPCUTF8 assemblyName) const
 // Ownership of the string buffer passes to ParseMethList
 
 /* static */
-HRESULT EEConfig::ParseMethList(__in_z LPWSTR str, MethodNamesList** out) {
+HRESULT EEConfig::ParseMethList(_In_z_ LPWSTR str, MethodNamesList** out) {
     CONTRACTL {
         NOTHROW;
         GC_NOTRIGGER;
         MODE_ANY;
-        INJECT_FAULT(return E_OUTOFMEMORY);
         PRECONDITION(CheckPointer(str, NULL_OK));
         PRECONDITION(CheckPointer(out));
     } CONTRACTL_END;
@@ -979,30 +909,29 @@ bool EEConfig::IsInMethList(MethodNamesList* list, MethodDesc* pMD)
     } CONTRACTL_END;
 
     if (list == 0)
-        return(false);
-    else
-    {
-        DefineFullyQualifiedNameForClass();
+        return false;
 
-        LPCUTF8 name = pMD->GetName();
-        if (name == NULL)
-        {
-            return false;
-        }
-        LPCUTF8 className = GetFullyQualifiedNameForClass(pMD->GetMethodTable());
-        if (className == NULL)
-        {
-            return false;
-        }
-        PCCOR_SIGNATURE sig = pMD->GetSig();
+    DefineFullyQualifiedNameForClass();
 
-        return list->IsInList(name, className, sig);
-    }
+    LPCUTF8 name = pMD->GetName();
+    if (name == NULL)
+        return false;
+
+    LPCUTF8 className = GetFullyQualifiedNameForClass(pMD->GetMethodTable());
+    if (className == NULL)
+        return false;
+
+    SigPointer sig = pMD->GetSigPointer();
+    uint32_t argCount = 0;
+    if (FAILED(sig.SkipMethodHeaderSignature(&argCount)))
+        return false;
+
+    return list->IsInList(name, className, (int32_t)argCount);
 }
 
 // Ownership of the string buffer passes to ParseTypeList
 /* static */
-HRESULT EEConfig::ParseTypeList(__in_z LPWSTR str, TypeNamesList** out)
+HRESULT EEConfig::ParseTypeList(_In_z_ LPWSTR str, TypeNamesList** out)
 {
     CONTRACTL {
         NOTHROW;
@@ -1010,7 +939,6 @@ HRESULT EEConfig::ParseTypeList(__in_z LPWSTR str, TypeNamesList** out)
         MODE_ANY;
         PRECONDITION(CheckPointer(out));
         PRECONDITION(CheckPointer(str, NULL_OK));
-        INJECT_FAULT(return E_OUTOFMEMORY);
     } CONTRACTL_END;
 
     HRESULT hr = S_OK;
@@ -1020,14 +948,12 @@ HRESULT EEConfig::ParseTypeList(__in_z LPWSTR str, TypeNamesList** out)
     if (str == NULL)
         return S_OK;
 
+    WStringHolder typeNames(str);
     NewHolder<TypeNamesList> newTypeNameList(new (nothrow) TypeNamesList());
     if (newTypeNameList != NULL)
         IfFailRet(newTypeNameList->Init(str));
 
-    delete [] str;
-
-    newTypeNameList.SuppressRelease();
-    *out = newTypeNameList;
+    *out = newTypeNameList.Detach();
 
     return (*out != NULL)?S_OK:E_OUTOFMEMORY;
 }
@@ -1051,6 +977,56 @@ TypeNamesList::TypeNamesList()
     LIMITED_METHOD_CONTRACT;
 }
 
+namespace
+{
+    //
+    // Slight modification of Rob Pike's minimal regex from The Practice of Programming.
+    // See https://www.cs.princeton.edu/~bwk/tpop.webpage/code.html - 'Grep program from Chapter 9'
+    //
+
+    /* Copyright (C) 1999 Lucent Technologies */
+    /* Excerpted from 'The Practice of Programming' */
+    /* by Brian W. Kernighan and Rob Pike */
+    bool matchhere(const char *regexp, const char* regexe, const char *text);
+    bool matchstar(char c, const char *regexp, const char* regexe, const char *text);
+
+    /* match: search for regexp anywhere in text */
+    bool match(const char *regexp, const char* regexe, const char *text)
+    {
+        if (regexp[0] == '^')
+            return matchhere(regexp+1, regexe, text);
+        do {    /* must look even if string is empty */
+            if (matchhere(regexp, regexe, text))
+                return true;
+        } while (*text++ != '\0');
+        return false;
+    }
+
+    /* matchhere: search for regexp at beginning of text */
+    bool matchhere(const char *regexp, const char* regexe, const char *text)
+    {
+        if (regexp[0] == '\0' || regexp == regexe)
+            return 1;
+        if (regexp[1] == '*')
+            return matchstar(regexp[0], regexp+2, regexe, text);
+        if (regexp[0] == '$' && (regexp[1] == '\0' ||  (regexp+1) == regexe))
+            return *text == '\0';
+        if (*text!='\0' && (regexp[0]=='.' || regexp[0]==*text))
+            return matchhere(regexp+1, regexe, text+1);
+        return false;
+    }
+
+    /* matchstar: search for c*regexp at beginning of text */
+    bool matchstar(char c, const char *regexp, const char* regexe, const char *text)
+    {
+        do {    /* a * matches zero or more instances */
+            if (matchhere(regexp, regexe, text))
+                return true;
+        } while (*text != '\0' && (*text++ == c || c == '.'));
+        return false;
+    }
+}
+
 bool EEConfig::RegexOrExactMatch(LPCUTF8 regex, LPCUTF8 input)
 {
     CONTRACTL
@@ -1069,28 +1045,20 @@ bool EEConfig::RegexOrExactMatch(LPCUTF8 regex, LPCUTF8 input)
         // Debug only, so we can live with it.
         CONTRACT_VIOLATION(ThrowsViolation);
 
-        regex::STRRegEx::GroupingContainer groups;
-        if (regex::STRRegEx::Match("^/(.*)/(i?)$", regex, groups))
-        {
-            regex::STRRegEx::MatchFlags flags = regex::STRRegEx::DefaultMatchFlags;
-            if (groups[2].Length() != 0)
-                flags = (regex::STRRegEx::MatchFlags)(flags | regex::STRRegEx::MF_CASE_INSENSITIVE);
-
-            return regex::STRRegEx::Matches(groups[1].Begin(), groups[1].End(),
-                                            input, input + strlen(input), flags);
-        }
+        regex++;
+        const char* end = strchr(regex, '/');
+        if (end != NULL)
+            return match(regex, end, input);
     }
     return strcmp(regex, input) == 0;
 }
 
-HRESULT TypeNamesList::Init(__in_z LPCWSTR str)
+HRESULT TypeNamesList::Init(_In_z_ LPCWSTR str)
 {
     CONTRACTL {
         NOTHROW;
         GC_NOTRIGGER;
-        MODE_ANY;
         PRECONDITION(CheckPointer(str));
-        INJECT_FAULT(return E_OUTOFMEMORY);
     } CONTRACTL_END;
 
     pNames = NULL;
@@ -1116,7 +1084,6 @@ HRESULT TypeNamesList::Init(__in_z LPCWSTR str)
                 if (tn->typeName == NULL)
                     return E_OUTOFMEMORY;
 
-                tn.SuppressRelease();
                 MAKE_UTF8PTR_FROMWIDE_NOTHROW(temp, currentType);
                 if (temp == NULL)
                     return E_OUTOFMEMORY;
@@ -1125,7 +1092,7 @@ HRESULT TypeNamesList::Init(__in_z LPCWSTR str)
                 tn->typeName[length] = '\0';
 
                 tn->next = pNames;
-                pNames = tn;
+                pNames = tn.Detach();
 
                 typeFound = false;
                 length = 0;
@@ -1154,7 +1121,6 @@ HRESULT TypeNamesList::Init(__in_z LPCWSTR str)
         if (tn->typeName == NULL)
             return E_OUTOFMEMORY;
 
-        tn.SuppressRelease();
         MAKE_UTF8PTR_FROMWIDE_NOTHROW(temp, currentType);
         if (temp == NULL)
             return E_OUTOFMEMORY;
@@ -1163,7 +1129,7 @@ HRESULT TypeNamesList::Init(__in_z LPCWSTR str)
         tn->typeName[length] = '\0';
 
         tn->next = pNames;
-        pNames = tn;
+        pNames = tn.Detach();
     }
     return S_OK;
 }
@@ -1172,7 +1138,6 @@ TypeNamesList::~TypeNamesList()
 {
     CONTRACTL {
         NOTHROW;
-        FORBID_FAULT;
         GC_NOTRIGGER;
         MODE_ANY;
     } CONTRACTL_END;
@@ -1180,8 +1145,6 @@ TypeNamesList::~TypeNamesList()
 
     while (pNames)
     {
-        delete [] pNames->typeName;
-
         TypeName *tmp = pNames;
         pNames = pNames->next;
 

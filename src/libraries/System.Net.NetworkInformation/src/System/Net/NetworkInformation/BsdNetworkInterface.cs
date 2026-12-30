@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
 
 namespace System.Net.NetworkInformation
 {
@@ -14,13 +15,17 @@ namespace System.Net.NetworkInformation
         private readonly bool _supportsMulticast;
         private readonly long _speed;
 
-        private unsafe BsdNetworkInterface(string name, int index) : base(name)
+        private BsdNetworkInterface(string name, int index) : base(name)
         {
             _index = index;
             Interop.Sys.NativeIPInterfaceStatistics nativeStats;
-            if (Interop.Sys.GetNativeIPInterfaceStatistics(name, out nativeStats) == -1)
+            // SAFETY: To be audited
+            unsafe
             {
-                throw new NetworkInformationException(SR.net_PInvokeError);
+                if (Interop.Sys.GetNativeIPInterfaceStatistics(name, out nativeStats) == -1)
+                {
+                    throw new NetworkInformationException(SR.net_PInvokeError);
+                }
             }
 
             if ((nativeStats.Flags & (ulong)Interop.Sys.InterfaceFlags.InterfaceError) != 0)
@@ -29,7 +34,7 @@ namespace System.Net.NetworkInformation
             }
             else
             {
-                _operationalStatus = (nativeStats.Flags & (ulong)Interop.Sys.InterfaceFlags.InterfaceHasLink) != 0 ?  OperationalStatus.Up : OperationalStatus.Down;
+                _operationalStatus = (nativeStats.Flags & (ulong)Interop.Sys.InterfaceFlags.InterfaceHasLink) != 0 ? OperationalStatus.Up : OperationalStatus.Down;
             }
 
             _supportsMulticast = (nativeStats.Flags & (ulong)Interop.Sys.InterfaceFlags.InterfaceSupportsMulticast) != 0;
@@ -51,7 +56,7 @@ namespace System.Net.NetworkInformation
             /// <returns>The cached or new BsdNetworkInterface with the given name.</returns>
             internal unsafe BsdNetworkInterface GetOrCreate(byte* pName, int index)
             {
-                string name = new string((sbyte*)pName);
+                string name = Utf8StringMarshaller.ConvertToManaged(pName)!;
 
                 BsdNetworkInterface? oni;
                 if (!_interfaces.TryGetValue(name, out oni))
@@ -64,10 +69,7 @@ namespace System.Net.NetworkInformation
 
             internal void AddException(Exception e)
             {
-                if (_exceptions == null)
-                {
-                    _exceptions = new List<Exception>();
-                }
+                _exceptions ??= new List<Exception>();
                 _exceptions.Add(e);
             }
         }
@@ -75,46 +77,70 @@ namespace System.Net.NetworkInformation
         [UnmanagedCallersOnly]
         private static unsafe void ProcessIpv4Address(void* pContext, byte* ifaceName, Interop.Sys.IpAddressInfo* ipAddr)
         {
-            ref Context context = ref Unsafe.As<byte, Context>(ref *(byte*)pContext);
+            Context* context = (Context*)pContext;
             try
             {
-                context.GetOrCreate(ifaceName, ipAddr->InterfaceIndex).ProcessIpv4Address(ipAddr);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    context->GetOrCreate(ifaceName, ipAddr->InterfaceIndex).ProcessIpv4Address(ipAddr);
+                }
             }
             catch (Exception e)
             {
-                context.AddException(e);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    context->AddException(e);
+                }
             }
         }
 
         [UnmanagedCallersOnly]
         private static unsafe void ProcessIpv6Address(void* pContext, byte* ifaceName, Interop.Sys.IpAddressInfo* ipAddr, uint* scopeId)
         {
-            ref Context context = ref Unsafe.As<byte, Context>(ref *(byte*)pContext);
+            Context* context = (Context*)pContext;
             try
             {
-                context.GetOrCreate(ifaceName, ipAddr->InterfaceIndex).ProcessIpv6Address(ipAddr, *scopeId);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    context->GetOrCreate(ifaceName, ipAddr->InterfaceIndex).ProcessIpv6Address(ipAddr, *scopeId);
+                }
             }
             catch (Exception e)
             {
-                context.AddException(e);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    context->AddException(e);
+                }
             }
         }
 
         [UnmanagedCallersOnly]
         private static unsafe void ProcessLinkLayerAddress(void* pContext, byte* ifaceName, Interop.Sys.LinkLayerAddressInfo* llAddr)
         {
-            ref Context context = ref Unsafe.As<byte, Context>(ref *(byte*)pContext);
+            Context* context = (Context*)pContext;
             try
             {
-                context.GetOrCreate(ifaceName, llAddr->InterfaceIndex).ProcessLinkLayerAddress(llAddr);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    context->GetOrCreate(ifaceName, llAddr->InterfaceIndex).ProcessLinkLayerAddress(llAddr);
+                }
             }
             catch (Exception e)
             {
-                context.AddException(e);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    context->AddException(e);
+                }
             }
         }
 
-        public static unsafe NetworkInterface[] GetBsdNetworkInterfaces()
+        public static NetworkInterface[] GetBsdNetworkInterfaces()
         {
             const int MaxTries = 3;
             for (int attempt = 0; attempt < MaxTries; attempt++)
@@ -126,7 +152,12 @@ namespace System.Net.NetworkInformation
                 // Because these callbacks are executed in a reverse-PInvoke, we do not want any exceptions
                 // to propagate out, because they will not be catchable. Instead, we track all the exceptions
                 // that are thrown in these callbacks, and aggregate them at the end.
-                int result = Interop.Sys.EnumerateInterfaceAddresses(Unsafe.AsPointer(ref context), &ProcessIpv4Address, &ProcessIpv6Address, &ProcessLinkLayerAddress);
+                int result;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    result = Interop.Sys.EnumerateInterfaceAddresses(&context, &ProcessIpv4Address, &ProcessIpv6Address, &ProcessLinkLayerAddress);
+                }
                 if (context._exceptions != null)
                 {
                     throw new NetworkInformationException(SR.net_PInvokeError, new AggregateException(context._exceptions));

@@ -3,6 +3,10 @@
 
 using System.Runtime.InteropServices;
 
+// We need to target netstandard2.0, so keep using ref for MemoryMarshal.Write
+// CS9191: The 'ref' modifier for argument 2 corresponding to 'in' parameter is equivalent to 'in'. Consider using 'in' instead.
+#pragma warning disable CS9191
+
 namespace System.Management
 {
 
@@ -29,8 +33,14 @@ namespace System.Management
             if (IntPtr.Zero != pErrorInfo && new IntPtr(-1) != pErrorInfo)
             {
                 IntPtr pIWbemClassObject;
-                Marshal.QueryInterface(pErrorInfo, ref IWbemClassObjectFreeThreaded.IID_IWbemClassObject, out pIWbemClassObject);
-                Marshal.Release(pErrorInfo);
+#pragma warning disable CS9191 // The 'ref' modifier for argument 1 corresponding to 'in' parameter is equivalent to 'in'. Consider using 'in' instead.
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.QueryInterface(pErrorInfo, ref IWbemClassObjectFreeThreaded.IID_IWbemClassObject, out pIWbemClassObject);
+#pragma warning restore CS9191
+                    Marshal.Release(pErrorInfo);
+                }
 
                 // The IWbemClassObjectFreeThreaded instance will own reference count on pIWbemClassObject
                 if (pIWbemClassObject != IntPtr.Zero)

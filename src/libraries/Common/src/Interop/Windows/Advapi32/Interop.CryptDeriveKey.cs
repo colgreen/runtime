@@ -8,12 +8,14 @@ internal static partial class Interop
 {
     internal static partial class Advapi32
     {
-        [DllImport(Libraries.Advapi32, CharSet = CharSet.Unicode, SetLastError = true)]
-        internal static extern bool CryptDeriveKey(
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.Advapi32, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static unsafe partial bool CryptDeriveKey(
             SafeProvHandle hProv,
             int Algid,
             SafeHashHandle hBaseData,
             int dwFlags,
-            out SafeKeyHandle phKey);
+            out SafeCapiKeyHandle phKey);
     }
 }

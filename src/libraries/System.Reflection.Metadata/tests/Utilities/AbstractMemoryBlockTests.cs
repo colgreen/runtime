@@ -13,7 +13,7 @@ namespace System.Reflection.Internal.Tests
     public class AbstractMemoryBlockTests
     {
         [Fact]
-        public unsafe void ByteArray()
+        public void ByteArray()
         {
             var array = ImmutableArray.Create(new byte[] { 1, 2, 3, 4 });
             using (var provider = new ByteArrayMemoryProvider(array))
@@ -21,7 +21,11 @@ namespace System.Reflection.Internal.Tests
                 using (var block = provider.GetMemoryBlock())
                 {
                     Assert.Equal(4, block.Size);
-                    AssertEx.Equal(provider.Pointer, block.Pointer);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        AssertEx.Equal(provider.Pointer, block.Pointer);
+                    }
                     AssertEx.Equal(new byte[] { }, block.GetContentUnchecked(0, 0));
                     AssertEx.Equal(new byte[] { 3, 4 }, block.GetContentUnchecked(2, 2));
                     AssertEx.Equal(new byte[] { 1, 2, 3 }, block.GetContentUnchecked(0, 3));
@@ -29,7 +33,11 @@ namespace System.Reflection.Internal.Tests
 
                 using (var block = provider.GetMemoryBlock(1, 2))
                 {
-                    AssertEx.Equal(provider.Pointer + 1, block.Pointer);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        AssertEx.Equal(provider.Pointer + 1, block.Pointer);
+                    }
                     Assert.Equal(2, block.Size);
                     AssertEx.Equal(new byte[] { 2, 3 }, block.GetContentUnchecked(0, 2));
                     AssertEx.Equal(new byte[] { 3 }, block.GetContentUnchecked(1, 1));
@@ -39,29 +47,33 @@ namespace System.Reflection.Internal.Tests
         }
 
         [Fact]
-        public unsafe void External()
+        public void External()
         {
             var array = new byte[] { 1, 2, 3, 4 };
             fixed (byte* arrayPtr = array)
             {
-                using (var provider = new ExternalMemoryBlockProvider(arrayPtr, array.Length))
+                // SAFETY: To be audited
+                unsafe
                 {
-                    using (var block = provider.GetMemoryBlock())
+                    using (var provider = new ExternalMemoryBlockProvider(arrayPtr, array.Length))
                     {
-                        Assert.Equal(4, block.Size);
-                        AssertEx.Equal(provider.Pointer, block.Pointer);
-                        AssertEx.Equal(new byte[] { }, block.GetContentUnchecked(0, 0));
-                        AssertEx.Equal(new byte[] { 3, 4 }, block.GetContentUnchecked(2, 2));
-                        AssertEx.Equal(new byte[] { 1, 2, 3 }, block.GetContentUnchecked(0, 3));
-                    }
+                        using (var block = provider.GetMemoryBlock())
+                        {
+                            Assert.Equal(4, block.Size);
+                            AssertEx.Equal(provider.Pointer, block.Pointer);
+                            AssertEx.Equal(new byte[] { }, block.GetContentUnchecked(0, 0));
+                            AssertEx.Equal(new byte[] { 3, 4 }, block.GetContentUnchecked(2, 2));
+                            AssertEx.Equal(new byte[] { 1, 2, 3 }, block.GetContentUnchecked(0, 3));
+                        }
 
-                    using (var block = provider.GetMemoryBlock(1, 2))
-                    {
-                        AssertEx.Equal(provider.Pointer + 1, block.Pointer);
-                        Assert.Equal(2, block.Size);
-                        AssertEx.Equal(new byte[] { 2, 3 }, block.GetContentUnchecked(0, 2));
-                        AssertEx.Equal(new byte[] { 3 }, block.GetContentUnchecked(1, 1));
-                        AssertEx.Equal(new byte[] { }, block.GetContentUnchecked(2, 0));
+                        using (var block = provider.GetMemoryBlock(1, 2))
+                        {
+                            AssertEx.Equal(provider.Pointer + 1, block.Pointer);
+                            Assert.Equal(2, block.Size);
+                            AssertEx.Equal(new byte[] { 2, 3 }, block.GetContentUnchecked(0, 2));
+                            AssertEx.Equal(new byte[] { 3 }, block.GetContentUnchecked(1, 1));
+                            AssertEx.Equal(new byte[] { }, block.GetContentUnchecked(2, 0));
+                        }
                     }
                 }
             }
@@ -73,9 +85,7 @@ namespace System.Reflection.Internal.Tests
             var array = new byte[] { 1, 2, 3, 4 };
             using (var stream = new MemoryStream(array))
             {
-                Assert.False(FileStreamReadLightUp.IsFileStream(stream));
-
-                using (var provider = new StreamMemoryBlockProvider(stream, 0, array.Length, isFileStream: false, leaveOpen: true))
+                using (var provider = new StreamMemoryBlockProvider(stream, 0, array.Length, leaveOpen: true))
                 {
                     using (var block = provider.GetMemoryBlock())
                     {
@@ -100,7 +110,7 @@ namespace System.Reflection.Internal.Tests
                     Assert.Equal(3, stream.Position);
                 }
 
-                using (var provider = new StreamMemoryBlockProvider(stream, 0, array.Length, isFileStream: false, leaveOpen: false))
+                using (var provider = new StreamMemoryBlockProvider(stream, 0, array.Length, leaveOpen: false))
                 {
                     using (var block = provider.GetMemoryBlock())
                     {
@@ -118,8 +128,7 @@ namespace System.Reflection.Internal.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/34493", TestPlatforms.Windows, TargetFrameworkMonikers.Netcoreapp, TestRuntimes.Mono)]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public void FileStream()
         {
             string filePath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
@@ -137,9 +146,7 @@ namespace System.Reflection.Internal.Tests
                 {
                     using (var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync))
                     {
-                        Assert.True(FileStreamReadLightUp.IsFileStream(stream));
-
-                        using (var provider = new StreamMemoryBlockProvider(stream, imageStart: 0, imageSize: array.Length, isFileStream: true, leaveOpen: false))
+                        using (var provider = new StreamMemoryBlockProvider(stream, imageStart: 0, imageSize: array.Length, leaveOpen: false))
                         {
                             // large:
                             using (var block = provider.GetMemoryBlock())
@@ -195,8 +202,8 @@ namespace System.Reflection.Internal.Tests
             public void Dispose() => Assert.Equal(1, Interlocked.Increment(ref _i));
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
-        public unsafe void DisposeThreadSafety()
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        public void DisposeThreadSafety()
         {
             var nativeBlocks = new NativeHeapMemoryBlock[20];
             var memoryMappedBlocks = new MemoryMappedFileBlock[20];

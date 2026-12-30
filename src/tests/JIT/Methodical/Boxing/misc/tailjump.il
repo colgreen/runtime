@@ -1,16 +1,19 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+.assembly extern Microsoft.DotNet.XUnitExtensions { .publickeytoken = (31 BF 38 56 AD 36 4E 35 ) }
+.assembly extern TestLibrary { .ver 0:0:0:0 }
 .assembly extern mscorlib { }
 .assembly extern System.Console
 {
   .publickeytoken = (B0 3F 5F 7F 11 D5 0A 3A )
   .ver 4:0:0:0
 }
-.assembly 'test' { }
-.namespace BoxTest
+.assembly ASSEMBLY_NAME { }
+.assembly extern xunit.core {}
+.namespace BoxTest_tailjump_il
 {
-  .class auto ansi Test extends [mscorlib]System.Object
+  .class public auto ansi Test extends [mscorlib]System.Object
   {
     .method family hidebysig instance class System.Object 
             Fibonacci(class System.Object num,
@@ -26,7 +29,7 @@
       IL_0009:  ldarg.0
       IL_000a:  ldarg.1
       IL_000b:  ldarg.2
-      IL_000c:  tail. call       instance class System.Object BoxTest.Test::Fibonacci2(class System.Object,
+      IL_000c:  tail. call       instance class System.Object BoxTest_tailjump_il.Test::Fibonacci2(class System.Object,
                                                                                  class System.Object)
       IL_0011:  ret
 
@@ -38,11 +41,11 @@
       IL_001b:  ldc.i4.0
       IL_001c:  bne.un.s   IL_0027
 
-				jmp        instance class System.Object BoxTest.Test::Fibonacci2(class System.Object,
+				jmp        instance class System.Object BoxTest_tailjump_il.Test::Fibonacci2(class System.Object,
                                                                                  class System.Object)
                                                                                  
       IL_0027: 
-      			jmp       instance class System.Object BoxTest.Test::Fibonacci2(class System.Object,
+      			jmp       instance class System.Object BoxTest_tailjump_il.Test::Fibonacci2(class System.Object,
                                                                                  class System.Object)
     } // end of method 'Test::Fibonacci'
 
@@ -80,7 +83,7 @@
       IL_0027:  stloc.2
       IL_0028:  ldloc.s   V_2
       IL_002a:  box[mscorlib]System.Boolean
-      IL_002f:  call       instance class System.Object BoxTest.Test::Fibonacci(class System.Object,
+      IL_002f:  call       instance class System.Object BoxTest_tailjump_il.Test::Fibonacci(class System.Object,
                                                                                 class System.Object)
       IL_0034:  unbox      [mscorlib]System.Int32
       IL_0039:  ldind.i4
@@ -94,7 +97,7 @@
       IL_0045:  ldloc.s   V_1
       IL_0047:  box[mscorlib]System.Int32
       IL_004c:  ldarg.2
-      IL_004d:  call       instance class System.Object BoxTest.Test::Fibonacci(class System.Object,
+      IL_004d:  call       instance class System.Object BoxTest_tailjump_il.Test::Fibonacci(class System.Object,
                                                                                 class System.Object)
       IL_0052:  unbox      [mscorlib]System.Int32
       IL_0057:  ldind.i4
@@ -116,15 +119,19 @@
       IL_0080:  ret
     } // end of method 'Test::Fibonacci2'
 
-    .method private hidebysig static int32
+    .method public hidebysig static int32
             Main() il managed
     {
+      .custom instance void [Microsoft.DotNet.XUnitExtensions]Xunit.ConditionalFactAttribute::.ctor(class [mscorlib]System.Type, string[]) = {
+          type([TestLibrary]TestLibrary.PlatformDetection)
+          string[1] ('IsJmpInstructionSupported')
+      }
       .entrypoint
       // Code size       47 (0x2f)
       .maxstack  3
       .locals ([0] int32 V_0,
                [1] bool V_1)
-      IL_0000:  newobj     instance void BoxTest.Test::.ctor()
+      IL_0000:  newobj     instance void BoxTest_tailjump_il.Test::.ctor()
       IL_0005:  ldc.i4.s   20
       IL_0007:  stloc.0
       IL_0008:  ldloc.s   V_0
@@ -133,7 +140,7 @@
       IL_0010:  stloc.1
       IL_0011:  ldloc.s   V_1
       IL_0013:  box[mscorlib]System.Boolean
-      IL_0018:  call       instance class System.Object BoxTest.Test::Fibonacci(class System.Object,
+      IL_0018:  call       instance class System.Object BoxTest_tailjump_il.Test::Fibonacci(class System.Object,
                                                                                 class System.Object)
       IL_001d:  pop
       IL_001e:  call       void [System.Console]System.Console::WriteLine()
@@ -155,6 +162,6 @@
 
   } // end of class 'Test'
 
-} // end of namespace 'BoxTest'
+} // end of namespace 'BoxTest_tailjump_il'
 
 //*********** DISASSEMBLY COMPLETE ***********************

@@ -1,6 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+.assembly extern Microsoft.DotNet.XUnitExtensions { .publickeytoken = (31 BF 38 56 AD 36 4E 35 ) }
+.assembly extern TestLibrary { .ver 0:0:0:0 }
 .assembly extern System.Console
 {
   .publickeytoken = (B0 3F 5F 7F 11 D5 0A 3A )
@@ -12,16 +14,16 @@
 {
   .publickeytoken = (B7 7A 5C 56 19 34 E0 89 )                         // .z\V.4..
 }
-.assembly repro
+.assembly 'GCMaskForGSCookie'
 {
   .hash algorithm 0x00008004
   .ver 0:0:0:0
 }
-.module repro.exe
+.assembly extern xunit.core {}
 
 // =============== CLASS MEMBERS DECLARATION ===================
 
-.class private auto ansi beforefieldinit JumpBug
+.class public auto ansi beforefieldinit JumpBug
        extends [mscorlib]System.Object
 {
   .method private hidebysig instance string 
@@ -45,8 +47,12 @@
     IL_0000:  jmp       instance string JumpBug::JumpCallTarget()
   } // end of method JumpBug::BugRepro
 
-  .method private hidebysig static int32 Main() cil managed
+  .method public hidebysig static int32 Main() cil managed
   {
+    .custom instance void [Microsoft.DotNet.XUnitExtensions]Xunit.ConditionalFactAttribute::.ctor(class [mscorlib]System.Type, string[]) = {
+        type([TestLibrary]TestLibrary.PlatformDetection)
+        string[1] ('IsJmpInstructionSupported')
+    }
     .entrypoint
     // Code size       20 (0x14)
     .maxstack  1

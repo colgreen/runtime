@@ -12,6 +12,7 @@
 BASEARRAYREF* CastCache::s_pTableRef = NULL;
 OBJECTHANDLE CastCache::s_sentinelTable = NULL;
 DWORD CastCache::s_lastFlushSize     = INITIAL_CACHE_SIZE;
+const DWORD CastCache::INITIAL_CACHE_SIZE;
 
 BASEARRAYREF CastCache::CreateCastCache(DWORD size)
 {
@@ -33,13 +34,9 @@ BASEARRAYREF CastCache::CreateCastCache(DWORD size)
     // if we get an OOM here, we try a smaller size
     EX_TRY
     {
-        FAULT_NOT_FATAL();
         table = (BASEARRAYREF)AllocatePrimitiveArray(CorElementType::ELEMENT_TYPE_I4, (size + 1) * sizeof(CastCacheEntry) / sizeof(INT32));
     }
-    EX_CATCH
-    {
-    }
-    EX_END_CATCH(RethrowTerminalExceptions)
+        EX_SWALLOW_NONTERMINAL
 
     if (!table)
     {
@@ -47,13 +44,9 @@ BASEARRAYREF CastCache::CreateCastCache(DWORD size)
         // if we get an OOM again we return NULL
         EX_TRY
         {
-            FAULT_NOT_FATAL();
             table = (BASEARRAYREF)AllocatePrimitiveArray(CorElementType::ELEMENT_TYPE_I4, (size + 1) * sizeof(CastCacheEntry) / sizeof(INT32));
         }
-        EX_CATCH
-        {
-        }
-        EX_END_CATCH(RethrowTerminalExceptions)
+        EX_SWALLOW_NONTERMINAL
 
         if (!table)
         {
@@ -66,12 +59,12 @@ BASEARRAYREF CastCache::CreateCastCache(DWORD size)
     TableMask(tableData) = size - 1;
 
     // Fibonacci hash reduces the value into desired range by shifting right by the number of leading zeroes in 'size-1'
-    DWORD bitCnt;
+    uint32_t bitCnt;
 #if HOST_64BIT
-    BitScanReverse64(&bitCnt, size - 1);
+    minipal_bit_scan_reverse64(&bitCnt, size - 1);
     HashShift(tableData) = (BYTE)(63 - bitCnt);
 #else
-    BitScanReverse(&bitCnt, size - 1);
+    minipal_bit_scan_reverse(&bitCnt, size - 1);
     HashShift(tableData) = (BYTE)(31 - bitCnt);
 #endif
 
@@ -124,7 +117,7 @@ void CastCache::Initialize()
     }
     CONTRACTL_END;
 
-    FieldDesc* pTableField = CoreLibBinder::GetField(FIELD__CASTHELPERS__TABLE);
+    FieldDesc* pTableField = CoreLibBinder::GetField(FIELD__CASTCACHE__TABLE);
 
     GCX_COOP();
     s_pTableRef = (BASEARRAYREF*)pTableField->GetCurrentStaticAddress();

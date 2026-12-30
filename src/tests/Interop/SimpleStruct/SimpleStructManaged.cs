@@ -3,7 +3,9 @@ using System.Security;
 using System.Collections.Generic;
 using System.Text;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using TestLibrary;
+using Xunit;
 
 namespace PInvokeTests
 {
@@ -99,7 +101,7 @@ namespace PInvokeTests
     }
     #endregion
 
-    class StructureTests
+    public class StructureTests
     {
         #region direct Pinvoke declarartions
 
@@ -139,6 +141,8 @@ namespace PInvokeTests
         [DllImport("SimpleStructNative")]
         private static extern void Invalid(AutoStruct s);
         [DllImport("SimpleStructNative")]
+        [UnsupportedOSPlatform("browser")] // Workaround for https://github.com/dotnet/runtime/issues/131811
+        [UnsupportedOSPlatform("wasi")] // Workaround for https://github.com/dotnet/runtime/issues/131811
         private static extern AutoStruct InvalidReturn();
 
         #endregion
@@ -361,7 +365,7 @@ namespace PInvokeTests
 
                 if (retval == false)
                 {
-                    TestFramework.LogError("01", "PInvokeTests->PosTest3 : Unexpected error occured on unmanaged side");
+                    TestFramework.LogError("01", "PInvokeTests->PosTest3 : Unexpected error occurred on unmanaged side");
                     return false;
                 }
                 if ((p.type != DialogResult.OK) || (!p.b))
@@ -389,7 +393,7 @@ namespace PInvokeTests
 
                 if (retval == false)
                 {
-                    TestFramework.LogError("01", "PInvokeTests->PosTest3 : Unexpected error occured on unmanaged side");
+                    TestFramework.LogError("01", "PInvokeTests->PosTest3 : Unexpected error occurred on unmanaged side");
                     return false;
                 }
                 if ((p.type != DialogResult.OK) || (!p.b))
@@ -509,7 +513,11 @@ namespace PInvokeTests
 
         #endregion
 
-        public static int Main(string[] argv)
+        [Fact]
+        [OuterLoop]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/131811", typeof(PlatformDetection), nameof(PlatformDetection.IsCoreCLR), nameof(PlatformDetection.IsWasm))]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/91388", typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.PlatformDoesNotSupportNativeTestAssets))]
+        public static int TestEntryPoint()
         {
             bool retVal = true;
 

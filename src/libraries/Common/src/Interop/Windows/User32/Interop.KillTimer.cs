@@ -8,7 +8,9 @@ internal static partial class Interop
 {
     internal static partial class User32
     {
-        [DllImport(Libraries.User32, ExactSpelling = true)]
-        public static extern bool KillTimer(IntPtr hwnd, IntPtr idEvent);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.User32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static unsafe partial bool KillTimer(IntPtr hwnd, IntPtr idEvent);
     }
 }

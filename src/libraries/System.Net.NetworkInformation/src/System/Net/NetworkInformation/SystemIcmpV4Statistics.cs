@@ -10,7 +10,15 @@ namespace System.Net.NetworkInformation
 
         internal SystemIcmpV4Statistics()
         {
-            uint result = Interop.IpHlpApi.GetIcmpStatistics(out _stats);
+            uint result;
+            fixed (Interop.IpHlpApi.MibIcmpInfo* pStats = &_stats)
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    result = Interop.IpHlpApi.GetIcmpStatistics(pStats);
+                }
+            }
 
             if (result != Interop.IpHlpApi.ERROR_SUCCESS)
             {

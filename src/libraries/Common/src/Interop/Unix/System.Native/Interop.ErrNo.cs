@@ -6,14 +6,16 @@ using System.Runtime.InteropServices;
 
 internal static partial class Interop
 {
-    internal unsafe partial class Sys
+    internal partial class Sys
     {
-        [DllImport(Interop.Libraries.SystemNative, EntryPoint = "SystemNative_GetErrNo")]
+        // SAFETY: Reads errno.
+        [LibraryImport(Interop.Libraries.SystemNative, EntryPoint = "SystemNative_GetErrNo")]
         [SuppressGCTransition]
-        internal static extern int GetErrNo();
+        internal static safe partial int GetErrNo();
 
-        [DllImport(Interop.Libraries.SystemNative, EntryPoint = "SystemNative_SetErrNo")]
+        // SAFETY: Writes errno; any value is valid.
+        [LibraryImport(Interop.Libraries.SystemNative, EntryPoint = "SystemNative_SetErrNo")]
         [SuppressGCTransition]
-        internal static extern void SetErrNo(int errorCode);
+        internal static safe partial void SetErrNo(int errorCode);
     }
 }

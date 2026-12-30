@@ -10,24 +10,24 @@ using Xunit;
 
 namespace Microsoft.Extensions.FileProviders
 {
-    public partial class PhysicalFileProviderTests
+    public partial class PhysicalFileProviderTests : FileCleanupTestBase
     {
-        [Theory]
+        [ConditionalTheory(typeof(MountHelper), nameof(MountHelper.CanCreateSymbolicLinks))]
         [InlineData(false)]
         [InlineData(true)]
         public async Task UsePollingFileWatcher_UseActivePolling_HasChanged_SymbolicLink(bool useWildcard)
         {
             // Arrange
-            using var rootOfFile = new DisposableFileSystem();
-            string filePath = Path.Combine(rootOfFile.RootPath, Path.GetRandomFileName());
+            using var rootOfFile = new TempDirectory(GetTestFilePath());
+            string filePath = Path.Combine(rootOfFile.Path, GetTestFileName());
             File.WriteAllText(filePath, "v1.1");
 
-            using var rootOfLink = new DisposableFileSystem();
-            string linkName = Path.GetRandomFileName();
-            string linkPath = Path.Combine(rootOfLink.RootPath, linkName);
+            using var rootOfLink = new TempDirectory(GetTestFilePath());
+            string linkName = GetTestFileName();
+            string linkPath = Path.Combine(rootOfLink.Path, linkName);
             File.CreateSymbolicLink(linkPath, filePath);
 
-            using var provider = new PhysicalFileProvider(rootOfLink.RootPath) { UsePollingFileWatcher = true, UseActivePolling = true };
+            using var provider = new PhysicalFileProvider(rootOfLink.Path) { UsePollingFileWatcher = true, UseActivePolling = true };
             IChangeToken token = provider.Watch(useWildcard ? "*" : linkName);
 
             var tcs = new TaskCompletionSource<bool>();
@@ -45,23 +45,24 @@ namespace Microsoft.Extensions.FileProviders
                 $"Change event was not raised - current time: {DateTime.UtcNow:O}, file LastWriteTimeUtc: {File.GetLastWriteTimeUtc(filePath):O}.");
         }
 
-        [Theory]
+        [ConditionalTheory(typeof(MountHelper), nameof(MountHelper.CanCreateSymbolicLinks))]
+        [OuterLoop]
         [InlineData(false)]
         [InlineData(true)]
         public async Task UsePollingFileWatcher_UseActivePolling_HasChanged_SymbolicLink_TargetNotExists(bool useWildcard)
         {
             // Arrange
-            using var rootOfLink = new DisposableFileSystem();
-            string linkName = Path.GetRandomFileName();
-            string linkPath = Path.Combine(rootOfLink.RootPath, linkName);
+            using var rootOfLink = new TempDirectory(GetTestFilePath());
+            string linkName = GetTestFileName();
+            string linkPath = Path.Combine(rootOfLink.Path, linkName);
             File.CreateSymbolicLink(linkPath, "not-existent-file");
 
             // Act
-            using var provider = new PhysicalFileProvider(rootOfLink.RootPath) { UsePollingFileWatcher = true, UseActivePolling = true };
+            using var provider = new PhysicalFileProvider(rootOfLink.Path) { UsePollingFileWatcher = true, UseActivePolling = true };
             IChangeToken token = provider.Watch(useWildcard ? "*" : linkName);
 
             var tcs = new TaskCompletionSource();
-            token.RegisterChangeCallback(_ => { Assert.True(false, "Change event was raised when it was not expected."); }, null);
+            token.RegisterChangeCallback(_ => { Assert.Fail("Change event was raised when it was not expected."); }, null);
 
             var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             cts.Token.Register(() => tcs.TrySetCanceled());
@@ -69,7 +70,7 @@ namespace Microsoft.Extensions.FileProviders
             await Assert.ThrowsAsync<TaskCanceledException>(() => tcs.Task);
         }
 
-        [Theory]
+        [ConditionalTheory(typeof(MountHelper), nameof(MountHelper.CanCreateSymbolicLinks))]
         [InlineData(false, false)]
         [InlineData(false, true)]
         [InlineData(true, false)]
@@ -77,25 +78,25 @@ namespace Microsoft.Extensions.FileProviders
         public async Task UsePollingFileWatcher_UseActivePolling_HasChanged_SymbolicLink_TargetChanged(bool useWildcard, bool linkWasBroken)
         {
             // Arrange
-            using var rootOfFile = new DisposableFileSystem();
+            using var rootOfFile = new TempDirectory(GetTestFilePath());
             // Create file 2 first as we want to verify that the change is reported regardless of the timestamp being older.
-            string file2Path = Path.Combine(rootOfFile.RootPath, Path.GetRandomFileName());
+            string file2Path = Path.Combine(rootOfFile.Path, GetTestFileName());
             File.WriteAllText(file2Path, "v2.1");
 
-            string file1Path = Path.Combine(rootOfFile.RootPath, Path.GetRandomFileName());
+            string file1Path = Path.Combine(rootOfFile.Path, GetTestFileName());
             if (!linkWasBroken)
             {
                 await Task.Delay(1000); // Wait a second before writing again, see https://github.com/dotnet/runtime/issues/55951.
                 File.WriteAllText(file1Path, "v1.1");
             }
 
-            using var rootOfLink = new DisposableFileSystem();
-            string linkName = Path.GetRandomFileName();
-            string linkPath = Path.Combine(rootOfLink.RootPath, linkName);
+            using var rootOfLink = new TempDirectory(GetTestFilePath());
+            string linkName = GetTestFileName();
+            string linkPath = Path.Combine(rootOfLink.Path, linkName);
             File.CreateSymbolicLink(linkPath, file1Path);
 
             string filter = useWildcard ? "*" : linkName;
-            using var provider = new PhysicalFileProvider(rootOfLink.RootPath) { UsePollingFileWatcher = true, UseActivePolling = true };
+            using var provider = new PhysicalFileProvider(rootOfLink.Path) { UsePollingFileWatcher = true, UseActivePolling = true };
             IChangeToken token = provider.Watch(filter);
 
             var tcs = new TaskCompletionSource<bool>();
@@ -106,36 +107,35 @@ namespace Microsoft.Extensions.FileProviders
 
             // Act - Change link target to file 2.
             File.Delete(linkPath);
-            try
-            {
-                File.CreateSymbolicLink(linkPath, file2Path);
 
-                // Assert - It should report the change regardless of the timestamp being older.
-                Assert.True(await tcs.Task,
-                    $"Change event was not raised - current time: {DateTime.UtcNow:O}, file1 LastWriteTimeUtc: {File.GetLastWriteTimeUtc(file1Path):O}, file2 LastWriteTime: {File.GetLastWriteTimeUtc(file2Path):O}.");
-            }
-            // https://github.com/dotnet/runtime/issues/56810
-            catch (UnauthorizedAccessException) { }
+            RetryHelper.Execute(() =>
+            {
+                File.CreateSymbolicLink(linkPath, file2Path); // can fail, presumably due to some latency of delete of linkPath
+            }, maxAttempts: 10, retryWhen: e => e is UnauthorizedAccessException);
+
+            // Assert - It should report the change regardless of the timestamp being older.
+            Assert.True(await tcs.Task,
+                $"Change event was not raised - current time: {DateTime.UtcNow:O}, file1 LastWriteTimeUtc: {File.GetLastWriteTimeUtc(file1Path):O}, file2 LastWriteTime: {File.GetLastWriteTimeUtc(file2Path):O}.");
         }
 
-        [Theory]
+        [ConditionalTheory(typeof(MountHelper), nameof(MountHelper.CanCreateSymbolicLinks))]
         [InlineData(false)]
         [InlineData(true)]
         public async Task UsePollingFileWatcher_UseActivePolling_HasChanged_SymbolicLink_TargetDeleted(bool useWildcard)
         {
             // Arrange
-            using var rootOfFile = new DisposableFileSystem();
+            using var rootOfFile = new TempDirectory(GetTestFilePath());
 
-            string filePath = Path.Combine(rootOfFile.RootPath, Path.GetRandomFileName());
+            string filePath = Path.Combine(rootOfFile.Path, GetTestFileName());
             File.WriteAllText(filePath, "v1.1");
 
-            using var rootOfLink = new DisposableFileSystem();
-            string linkName = Path.GetRandomFileName();
-            string linkPath = Path.Combine(rootOfLink.RootPath, linkName);
+            using var rootOfLink = new TempDirectory(GetTestFilePath());
+            string linkName = GetTestFileName();
+            string linkPath = Path.Combine(rootOfLink.Path, linkName);
             File.CreateSymbolicLink(linkPath, filePath);
 
             string filter = useWildcard ? "*" : linkName;
-            using var provider = new PhysicalFileProvider(rootOfLink.RootPath) { UsePollingFileWatcher = true, UseActivePolling = true };
+            using var provider = new PhysicalFileProvider(rootOfLink.Path) { UsePollingFileWatcher = true, UseActivePolling = true };
             IChangeToken token = provider.Watch(filter);
 
             var tcs = new TaskCompletionSource<bool>();

@@ -3,75 +3,132 @@
 
 using System;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
 internal static partial class Interop
 {
     internal static partial class Crypto
     {
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpMdCtxCreate")]
-        internal static extern SafeEvpMdCtxHandle EvpMdCtxCreate(IntPtr type);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpMdCtxCopyEx")]
+        internal static unsafe partial SafeEvpMdCtxHandle EvpMdCtxCopyEx(SafeEvpMdCtxHandle ctx);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpMdCtxDestroy")]
-        internal static extern void EvpMdCtxDestroy(IntPtr ctx);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpMdCtxCreate")]
+        internal static unsafe partial SafeEvpMdCtxHandle EvpMdCtxCreate(IntPtr type);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestReset")]
-        internal static extern int EvpDigestReset(SafeEvpMdCtxHandle ctx, IntPtr type);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpMdCtxDestroy")]
+        internal static unsafe partial void EvpMdCtxDestroy(IntPtr ctx);
 
-        internal static int EvpDigestUpdate(SafeEvpMdCtxHandle ctx, ReadOnlySpan<byte> d, int cnt) =>
-            EvpDigestUpdate(ctx, ref MemoryMarshal.GetReference(d), cnt);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestReset")]
+        internal static unsafe partial int EvpDigestReset(SafeEvpMdCtxHandle ctx, IntPtr type);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestUpdate")]
-        private static extern int EvpDigestUpdate(SafeEvpMdCtxHandle ctx, ref byte d, int cnt);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestSqueeze")]
+        private static unsafe partial int EvpDigestSqueeze(
+            SafeEvpMdCtxHandle ctx,
+            Span<byte> md,
+            uint len,
+            [MarshalAs(UnmanagedType.Bool)] out bool haveFeature);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestFinalEx")]
-        internal static extern int EvpDigestFinalEx(SafeEvpMdCtxHandle ctx, ref byte md, ref uint s);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestUpdate")]
+        internal static unsafe partial int EvpDigestUpdate(SafeEvpMdCtxHandle ctx, ReadOnlySpan<byte> d, int cnt);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestCurrent")]
-        internal static extern int EvpDigestCurrent(SafeEvpMdCtxHandle ctx, ref byte md, ref uint s);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestFinalEx")]
+        internal static unsafe partial int EvpDigestFinalEx(SafeEvpMdCtxHandle ctx, ref byte md, ref uint s);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestOneShot")]
-        internal static unsafe extern int EvpDigestOneShot(IntPtr type, byte* source, int sourceSize, byte* md, ref uint mdSize);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestFinalXOF")]
+        private static unsafe partial int EvpDigestFinalXOF(SafeEvpMdCtxHandle ctx, Span<byte> md, uint len);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpMdSize")]
-        internal static extern int EvpMdSize(IntPtr md);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestCurrentXOF")]
+        private static unsafe partial int EvpDigestCurrentXOF(SafeEvpMdCtxHandle ctx, Span<byte> md, uint len);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_GetMaxMdSize")]
-        private static extern int GetMaxMdSize();
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestCurrent")]
+        internal static unsafe partial int EvpDigestCurrent(SafeEvpMdCtxHandle ctx, ref byte md, ref uint s);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_Pbkdf2")]
-        private static unsafe extern int Pbkdf2(
-            byte* pPassword,
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestOneShot")]
+        internal static unsafe partial int EvpDigestOneShot(IntPtr type, byte* source, int sourceSize, byte* md, uint* mdSize);
+
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpDigestXOFOneShot")]
+        private static unsafe partial int EvpDigestXOFOneShot(IntPtr type, ReadOnlySpan<byte> source, int sourceSize, Span<byte> md, uint len);
+
+        // SAFETY: Returns a constant.
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_GetMaxMdSize")]
+        private static safe partial int GetMaxMdSize();
+
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_Pbkdf2")]
+        private static unsafe partial int Pbkdf2(
+            ReadOnlySpan<byte> pPassword,
             int passwordLength,
-            byte* pSalt,
+            ReadOnlySpan<byte> pSalt,
             int saltLength,
             int iterations,
             IntPtr digestEvp,
-            byte* pDestination,
+            Span<byte> pDestination,
             int destinationLength);
 
-        internal static unsafe int Pbkdf2(
+        internal static int Pbkdf2(
             ReadOnlySpan<byte> password,
             ReadOnlySpan<byte> salt,
             int iterations,
             IntPtr digestEvp,
             Span<byte> destination)
         {
-            fixed (byte* pPassword = password)
-            fixed (byte* pSalt = salt)
-            fixed (byte* pDestination = destination)
+            // SAFETY: To be audited
+            unsafe
             {
                 return Pbkdf2(
-                    pPassword,
+                    password,
                     password.Length,
-                    pSalt,
+                    salt,
                     salt.Length,
                     iterations,
                     digestEvp,
-                    pDestination,
+                    destination,
                     destination.Length);
             }
+        }
+
+        internal static int EvpDigestFinalXOF(SafeEvpMdCtxHandle ctx, Span<byte> destination)
+        {
+            // SAFETY: To be audited
+            unsafe
+            {
+                return EvpDigestFinalXOF(ctx, destination, (uint)destination.Length);
+            }
+        }
+
+        internal static int EvpDigestCurrentXOF(SafeEvpMdCtxHandle ctx, Span<byte> destination)
+        {
+            // SAFETY: To be audited
+            unsafe
+            {
+                return EvpDigestCurrentXOF(ctx, destination, (uint)destination.Length);
+            }
+        }
+
+        internal static int EvpDigestXOFOneShot(IntPtr type, ReadOnlySpan<byte> source, Span<byte> destination)
+        {
+            // SAFETY: To be audited
+            unsafe
+            {
+                return EvpDigestXOFOneShot(type, source, source.Length, destination, (uint)destination.Length);
+            }
+        }
+
+        internal static int EvpDigestSqueeze(SafeEvpMdCtxHandle ctx, Span<byte> destination)
+        {
+            bool haveFeature;
+            int ret;
+            // SAFETY: To be audited
+            unsafe
+            {
+                ret = EvpDigestSqueeze(ctx, destination, (uint)destination.Length, out haveFeature);
+            }
+
+            if (!haveFeature)
+            {
+                throw new PlatformNotSupportedException();
+            }
+
+            return ret;
         }
 
         internal static readonly int EVP_MAX_MD_SIZE = GetMaxMdSize();

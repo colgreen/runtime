@@ -7,8 +7,9 @@ internal static partial class Interop
 {
     internal static partial class Sys
     {
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_PlatformSupportsDualModeIPv4PacketInfo")]
+        // SAFETY: Returns a constant.
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_PlatformSupportsDualModeIPv4PacketInfo")]
         [SuppressGCTransition]
-        internal static extern int PlatformSupportsDualModeIPv4PacketInfo();
+        internal static safe partial int PlatformSupportsDualModeIPv4PacketInfo();
     }
 }

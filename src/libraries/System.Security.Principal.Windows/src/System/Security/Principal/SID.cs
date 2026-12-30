@@ -1,7 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Microsoft.Win32.SafeHandles;
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -9,6 +8,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace System.Security.Principal
 {
@@ -394,23 +394,13 @@ namespace System.Security.Principal
         [MemberNotNull(nameof(_subAuthorities))]
         private void CreateFromBinaryForm(byte[] binaryForm, int offset)
         {
-            //
-            // Give us something to work with
-            //
-
-            if (binaryForm == null)
-            {
-                throw new ArgumentNullException(nameof(binaryForm));
-            }
+            ArgumentNullException.ThrowIfNull(binaryForm);
 
             //
             // Negative offsets are not allowed
             //
 
-            if (offset < 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(offset), offset, SR.ArgumentOutOfRange_NeedNonNegNum);
-            }
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
 
             //
             // At least a minimum-size SID should fit in the buffer
@@ -497,14 +487,7 @@ namespace System.Security.Principal
 
         public SecurityIdentifier(string sddlForm)
         {
-            //
-            // Give us something to work with
-            //
-
-            if (sddlForm == null)
-            {
-                throw new ArgumentNullException(nameof(sddlForm));
-            }
+            ArgumentNullException.ThrowIfNull(sddlForm);
 
             //
             // Call into the underlying O/S conversion routine
@@ -535,10 +518,8 @@ namespace System.Security.Principal
 
         public SecurityIdentifier(byte[] binaryForm, int offset)
         {
-            if (binaryForm is null)
-            {
-                throw new ArgumentNullException(nameof(binaryForm));
-            }
+            ArgumentNullException.ThrowIfNull(binaryForm);
+
             CreateFromBinaryForm(binaryForm, offset);
         }
 
@@ -628,7 +609,7 @@ namespace System.Security.Principal
             if (error == Interop.Errors.ERROR_INVALID_PARAMETER)
             {
 #pragma warning disable CA2208 // Instantiate argument exceptions correctly, combination of arguments used
-                throw new ArgumentException(new Win32Exception(error).Message, "sidType/domainSid");
+                throw new ArgumentException(Marshal.GetPInvokeErrorMessage(error), "sidType/domainSid");
 #pragma warning restore CS2208
             }
             else if (error != Interop.Errors.ERROR_SUCCESS)
@@ -824,10 +805,7 @@ namespace System.Security.Principal
 
         public override IdentityReference Translate(Type targetType)
         {
-            if (targetType == null)
-            {
-                throw new ArgumentNullException(nameof(targetType));
-            }
+            ArgumentNullException.ThrowIfNull(targetType);
 
             if (targetType == typeof(SecurityIdentifier))
             {
@@ -883,9 +861,9 @@ namespace System.Security.Principal
 
         public int CompareTo(SecurityIdentifier? sid)
         {
-            if (sid == null)
+            if (sid is null)
             {
-                throw new ArgumentNullException(nameof(sid));
+                return 1;
             }
 
             if (this.IdentifierAuthority < sid.IdentifierAuthority)
@@ -962,10 +940,7 @@ namespace System.Security.Principal
 
         private static IdentityReferenceCollection TranslateToNTAccounts(IdentityReferenceCollection sourceSids, out bool someFailed)
         {
-            if (sourceSids == null)
-            {
-                throw new ArgumentNullException(nameof(sourceSids));
-            }
+            ArgumentNullException.ThrowIfNull(sourceSids);
 
             if (sourceSids.Count == 0)
             {
@@ -1001,7 +976,7 @@ namespace System.Security.Principal
                 // Open LSA policy (for lookup requires it)
                 //
 
-                LsaHandle = Win32.LsaOpenPolicy(null, PolicyRights.POLICY_LOOKUP_NAMES);
+                LsaHandle = Win32.LsaOpenPolicy(null, Interop.Advapi32.PolicyRights.POLICY_LOOKUP_NAMES);
 
                 //
                 // Perform the actual lookup
@@ -1009,7 +984,11 @@ namespace System.Security.Principal
 
                 someFailed = false;
                 uint ReturnCode;
-                ReturnCode = Interop.Advapi32.LsaLookupSids(LsaHandle, sourceSids.Count, SidArrayPtr, out ReferencedDomainsPtr, out NamesPtr);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    ReturnCode = Interop.Advapi32.LsaLookupSids(LsaHandle, sourceSids.Count, SidArrayPtr, out ReferencedDomainsPtr, out NamesPtr);
+                }
 
                 //
                 // Make a decision regarding whether it makes sense to proceed
@@ -1032,15 +1011,20 @@ namespace System.Security.Principal
                 }
                 else if (ReturnCode != 0)
                 {
-                    uint win32ErrorCode = Interop.Advapi32.LsaNtStatusToWinError(ReturnCode);
+                    uint win32ErrorCode;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        win32ErrorCode = Interop.Advapi32.LsaNtStatusToWinError(ReturnCode);
+                    }
 
                     Debug.Fail($"Interop.LsaLookupSids returned {win32ErrorCode}");
                     throw new Win32Exception(unchecked((int)win32ErrorCode));
                 }
 
 
-                NamesPtr.Initialize((uint)sourceSids.Count, (uint)Marshal.SizeOf<Interop.LSA_TRANSLATED_NAME>());
-                Win32.InitializeReferencedDomainsPointer(ReferencedDomainsPtr);
+                NamesPtr.Initialize((uint)sourceSids.Count, (uint)sizeof(Interop.LSA_TRANSLATED_NAME));
+                ReferencedDomainsPtr.InitializeReferencedDomainsList();
 
                 //
                 // Interpret the results and generate NTAccount objects
@@ -1054,17 +1038,30 @@ namespace System.Security.Principal
                     // Interpret the results and generate NT Account objects
                     //
 
-                    Interop.LSA_REFERENCED_DOMAIN_LIST rdl = ReferencedDomainsPtr.Read<Interop.LSA_REFERENCED_DOMAIN_LIST>(0);
+                    Interop.LSA_REFERENCED_DOMAIN_LIST rdl;
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        rdl = ReferencedDomainsPtr.Read<Interop.LSA_REFERENCED_DOMAIN_LIST>(0);
+                    }
                     string[] ReferencedDomains = new string[rdl.Entries];
 
                     for (int i = 0; i < rdl.Entries; i++)
                     {
-                        Interop.LSA_TRUST_INFORMATION ti = (Interop.LSA_TRUST_INFORMATION)Marshal.PtrToStructure<Interop.LSA_TRUST_INFORMATION>(new IntPtr((long)rdl.Domains + i * Marshal.SizeOf<Interop.LSA_TRUST_INFORMATION>()));
-                        ReferencedDomains[i] = Marshal.PtrToStringUni(ti.Name.Buffer, ti.Name.Length / sizeof(char));
+                        Interop.LSA_TRUST_INFORMATION* ti = (Interop.LSA_TRUST_INFORMATION*)rdl.Domains + i;
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            ReferencedDomains[i] = Marshal.PtrToStringUni(ti->Name.Buffer, ti->Name.Length / sizeof(char));
+                        }
                     }
 
                     Interop.LSA_TRANSLATED_NAME[] translatedNames = new Interop.LSA_TRANSLATED_NAME[sourceSids.Count];
-                    NamesPtr.ReadArray(0, translatedNames, 0, translatedNames.Length);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        NamesPtr.ReadArray(0, translatedNames, 0, translatedNames.Length);
+                    }
 
                     for (int i = 0; i < sourceSids.Count; i++)
                     {
@@ -1077,7 +1074,12 @@ namespace System.Security.Principal
                             case SidNameUse.Alias:
                             case SidNameUse.Computer:
                             case SidNameUse.WellKnownGroup:
-                                string account = Marshal.PtrToStringUni(Ltn.Name.Buffer, Ltn.Name.Length / sizeof(char));
+                                string account;
+                                // SAFETY: To be audited
+                                unsafe
+                                {
+                                    account = Marshal.PtrToStringUni(Ltn.Name.Buffer, Ltn.Name.Length / sizeof(char));
+                                }
                                 string domain = ReferencedDomains[Ltn.DomainIndex];
                                 Result.Add(new NTAccount(domain, account));
                                 break;
@@ -1105,7 +1107,11 @@ namespace System.Security.Principal
                 {
                     if (HandleArray[i].IsAllocated)
                     {
-                        HandleArray[i].Free();
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            HandleArray[i].Free();
+                        }
                     }
                 }
 
@@ -1141,10 +1147,7 @@ namespace System.Security.Principal
 
         internal static IdentityReferenceCollection Translate(IdentityReferenceCollection sourceSids, Type targetType, out bool someFailed)
         {
-            if (sourceSids == null)
-            {
-                throw new ArgumentNullException(nameof(sourceSids));
-            }
+            ArgumentNullException.ThrowIfNull(sourceSids);
 
             if (targetType == typeof(NTAccount))
             {

@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
 using System.Runtime.Versioning;
 
 namespace System.Net.NetworkInformation
@@ -37,18 +38,26 @@ namespace System.Net.NetworkInformation
         [UnmanagedCallersOnly]
         private static unsafe void ProcessIpv4Address(void* pContext, byte* ifaceName, Interop.Sys.IpAddressInfo* ipAddr)
         {
-            ref Context context = ref Unsafe.As<byte, Context>(ref *(byte*)pContext);
+            Context* context = (Context*)pContext;
 
-            context._interfaceSet.Add(new string((sbyte*)ifaceName));
-            context._numIPAddresses++;
+            // SAFETY: To be audited
+            unsafe
+            {
+                context->_interfaceSet.Add(Utf8StringMarshaller.ConvertToManaged(ifaceName)!);
+                context->_numIPAddresses++;
+            }
         }
 
-        public unsafe BsdIPv4GlobalStatistics()
+        public BsdIPv4GlobalStatistics()
         {
             Interop.Sys.IPv4GlobalStatistics statistics;
-            if (Interop.Sys.GetIPv4GlobalStatistics(out statistics) == -1)
+            // SAFETY: To be audited
+            unsafe
             {
-                throw new NetworkInformationException(SR.net_PInvokeError);
+                if (Interop.Sys.GetIPv4GlobalStatistics(&statistics) == -1)
+                {
+                    throw new NetworkInformationException(SR.net_PInvokeError);
+                }
             }
 
             _outboundPackets = (long)statistics.OutboundPackets;
@@ -70,11 +79,15 @@ namespace System.Net.NetworkInformation
             context._numIPAddresses = 0;
             context._interfaceSet = new HashSet<string>();
 
-            Interop.Sys.EnumerateInterfaceAddresses(
-                Unsafe.AsPointer(ref context),
-                &ProcessIpv4Address,
-                null,
-                null);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.Sys.EnumerateInterfaceAddresses(
+                    &context,
+                    &ProcessIpv4Address,
+                    null,
+                    null);
+            }
 
             _numInterfaces = context._interfaceSet.Count;
             _numIPAddresses = context._numIPAddresses;

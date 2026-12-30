@@ -1,11 +1,28 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
 using System.Diagnostics;
 
 namespace Internal.TypeSystem
 {
+    /// <summary>
+    /// Identifies the statics region a static field is held in.
+    /// </summary>
+    public enum StaticBaseKind
+    {
+        NonGC,
+        GC,
+        ThreadNonGC,
+        ThreadGC,
+    }
+
+    public static class StaticBaseKindExtensions
+    {
+        public static bool IsThreadLocal(this StaticBaseKind kind) => kind is StaticBaseKind.ThreadNonGC or StaticBaseKind.ThreadGC;
+
+        public static bool HasGCBase(this StaticBaseKind kind) => kind is StaticBaseKind.GC or StaticBaseKind.ThreadGC;
+    }
+
     // Api extensions for fields that allow keeping track of field layout
 
     public partial class FieldDesc
@@ -32,14 +49,14 @@ namespace Internal.TypeSystem
         }
 
         /// <summary>
-        /// For static fields, represents whether or not the field is held in the GC or non GC statics region.
+        /// For static fields, represents the statics region the field is held in.
         /// </summary>
-        public bool HasGCStaticBase
+        public StaticBaseKind StaticBase
         {
             get
             {
                 Debug.Assert(IsStatic);
-                return Context.ComputeHasGCStaticBase(this);
+                return Context.ComputeStaticBase(this);
             }
         }
 
@@ -47,6 +64,14 @@ namespace Internal.TypeSystem
         {
             Debug.Assert(_offset == FieldAndOffset.InvalidOffset || _offset == offset);
             _offset = offset;
+        }
+
+        public virtual LayoutInt MetadataOffset
+        {
+            get
+            {
+                return LayoutInt.Indeterminate;
+            }
         }
     }
 }

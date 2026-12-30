@@ -4,10 +4,14 @@
 // Tests GC.Collect(1)
 
 using System;
+using Xunit;
+using TestLibrary;
 
-public class Test
+public class Test_Collect1
 {
-    public static int Main()
+    [SkipOnCoreClr("This test is not compatible with GC stress.", RuntimeTestModes.AnyGCStress)]
+    [Fact]
+    public static int TestEntryPoint()
     {
         int[] array = new int[25];
         int agen1 = GC.GetGeneration(array);

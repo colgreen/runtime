@@ -179,7 +179,7 @@ namespace System.Reflection.Emit.Tests
             TypeBuilder type = Helpers.DynamicType(TypeAttributes.Abstract);
             FieldBuilder field = type.DefineField("Field_NegTest1", typeof(int), FieldAttributes.Public);
 
-            type.CreateTypeInfo().AsType();
+            type.CreateType();
 
             Assert.Throws<InvalidOperationException>(() => field.SetConstant(0));
         }
@@ -257,7 +257,6 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Theory]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         [MemberData(nameof(SetConstant_Invalid_TestData))]
         public void SetConstant_InvalidType_ThrowsArgumentException(FieldBuilder field, object defaultValue)
         {

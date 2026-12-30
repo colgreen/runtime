@@ -7,11 +7,12 @@ internal static partial class Interop
 {
     internal static partial class Sys
     {
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_GetSignalForBreak")]
+        // SAFETY: Reads a global setting.
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_GetSignalForBreak")]
         [SuppressGCTransition]
-        internal static extern int GetSignalForBreak();
+        internal static safe partial int GetSignalForBreak();
 
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_SetSignalForBreak")]
-        internal static extern int SetSignalForBreak(int signalForBreak);
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_SetSignalForBreak")]
+        internal static unsafe partial int SetSignalForBreak(int signalForBreak);
     }
 }

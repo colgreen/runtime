@@ -14,11 +14,18 @@ namespace System.Net.NetworkInformation
 
         internal SystemUdpStatistics(AddressFamily family)
         {
-            uint result = Interop.IpHlpApi.GetUdpStatisticsEx(out _stats, family);
-
-            if (result != Interop.IpHlpApi.ERROR_SUCCESS)
+            fixed (Interop.IpHlpApi.MibUdpStats* pStats = &_stats)
             {
-                throw new NetworkInformationException((int)result);
+                uint result;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    result = Interop.IpHlpApi.GetUdpStatisticsEx(pStats, family);
+                }
+                if (result != Interop.IpHlpApi.ERROR_SUCCESS)
+                {
+                    throw new NetworkInformationException((int)result);
+                }
             }
         }
 

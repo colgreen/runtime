@@ -3,15 +3,10 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using Xunit;
-using System.Threading;
-#if USE_MDT_EVENTSOURCE
-using Microsoft.Diagnostics.Tracing;
-#else
 using System.Diagnostics.Tracing;
-#endif
+using System.Threading;
 using SdtEventSources;
+using Xunit;
 
 namespace BasicEventSourceTests
 {
@@ -19,8 +14,7 @@ namespace BasicEventSourceTests
     {
         [Fact]
         [ActiveIssue("https://github.com/dotnet/runtime/issues/21569", TargetFrameworkMonikers.NetFramework)]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/51382", TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst)]
-        public unsafe void Test_WriteEvent_ArgsBasicTypes()
+        public void Test_WriteEvent_ArgsBasicTypes()
         {
             TestUtilities.CheckNoEventSourcesRunning("Start");
 
@@ -141,13 +135,21 @@ namespace BasicEventSourceTests
                     rng.NextBytes(arr);
                     fixed (byte* arrPtr = arr)
                     {
-                        log.EventWithBytePointer(arrPtr, arr.Length);
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            log.EventWithBytePointer(arrPtr, arr.Length);
+                        }
                     }
                     Assert.Equal(54, LoudListener.t_lastEvent.EventId);
                     Assert.Equal(1, LoudListener.t_lastEvent.Payload.Count);
                     Assert.Equal(arr, (byte[])LoudListener.t_lastEvent.Payload[0]);
 
-                    log.EventWithBytePointer((byte*)IntPtr.Zero, 0);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        log.EventWithBytePointer((byte*)IntPtr.Zero, 0);
+                    }
                     Assert.Equal(54, LoudListener.t_lastEvent.EventId);
                     Assert.Equal(1, LoudListener.t_lastEvent.Payload.Count);
                     Assert.Same(Array.Empty<byte>(), (byte[])LoudListener.t_lastEvent.Payload[0]);
@@ -214,7 +216,6 @@ namespace BasicEventSourceTests
 
         [Fact]
         [ActiveIssue("https://github.com/dotnet/runtime/issues/21569", TargetFrameworkMonikers.NetFramework)]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/51382", TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst)]
         public void Test_WriteEvent_ArgsCornerCases()
         {
             TestUtilities.CheckNoEventSourcesRunning("Start");
@@ -248,7 +249,6 @@ namespace BasicEventSourceTests
         static partial void Test_WriteEvent_ArgsCornerCases_TestEtw(EventSourceTest log);
 
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/51382", TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst)]
         public void Test_WriteEvent_InvalidCalls()
         {
             TestUtilities.CheckNoEventSourcesRunning("Start");
@@ -271,7 +271,6 @@ namespace BasicEventSourceTests
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/51382", TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst)]
         public void Test_WriteEvent_ToChannel_Coverage()
         {
             TestUtilities.CheckNoEventSourcesRunning("Start");
@@ -286,7 +285,6 @@ namespace BasicEventSourceTests
 
         [Fact]
         [ActiveIssue("https://github.com/dotnet/runtime/issues/21569", TargetFrameworkMonikers.NetFramework)]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/51382", TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst)]
         public void Test_WriteEvent_ZeroKwds()
         {
             TestUtilities.CheckNoEventSourcesRunning("Start");
@@ -323,7 +321,6 @@ namespace BasicEventSourceTests
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/51382", TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst)]
         public void Test_EventSourceCreatedEvents_BeforeListener()
         {
             TestUtilities.CheckNoEventSourcesRunning("Start");
@@ -345,6 +342,7 @@ namespace BasicEventSourceTests
 
                 using (var listener = new EventListenerListener())
                 {
+                    listener.Start();
                     List<EventSource> eventSourceNotificationsReceived = new List<EventSource>();
                     listener.EventSourceCreated += (s, a) =>
                     {
@@ -387,7 +385,6 @@ namespace BasicEventSourceTests
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/51382", TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst)]
         public void Test_EventSourceCreatedEvents_AfterListener()
         {
             TestUtilities.CheckNoEventSourcesRunning("Start");
@@ -400,6 +397,7 @@ namespace BasicEventSourceTests
             {
                 using (var listener = new EventListenerListener())
                 {
+                    listener.Start();
                     string esName = "EventSourceName_HopefullyUnique";
                     string esName2 = "EventSourceName_HopefullyUnique2";
                     bool esNameHit = false;
@@ -460,6 +458,7 @@ namespace BasicEventSourceTests
             {
                 using (var listener = new EventListenerListener())
                 {
+                    listener.Start();
                     listener.EventSourceSynchronousEnable(log);
 
                     var thrownException = new Exception("Oops");

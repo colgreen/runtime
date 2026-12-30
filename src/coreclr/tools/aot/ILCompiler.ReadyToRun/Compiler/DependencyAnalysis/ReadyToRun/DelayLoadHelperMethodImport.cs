@@ -7,6 +7,7 @@ using Internal.JitInterface;
 using Internal.Text;
 using Internal.TypeSystem;
 using Internal.ReadyToRunConstants;
+using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
 {
@@ -15,41 +16,50 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
     /// In addition to PrecodeHelperImport instances of this import type emit GC ref map
     /// entries into the R2R executable.
     /// </summary>
-    public class DelayLoadHelperMethodImport : DelayLoadHelperImport, IMethodNode
+    public class DelayLoadHelperMethodImport : DelayLoadHelperImport, IMethodCodeNodeWithTypeSignature
     {
         private readonly MethodWithToken _method;
 
         private readonly bool _useInstantiatingStub;
 
         public DelayLoadHelperMethodImport(
-            NodeFactory factory, 
-            ImportSectionNode importSectionNode, 
-            ReadyToRunHelper helper, 
+            NodeFactory factory,
+            ImportSectionNode importSectionNode,
+            ReadyToRunHelper helper,
             MethodWithToken method,
             bool useVirtualCall,
             bool useInstantiatingStub,
-            Signature instanceSignature, 
+            Signature instanceSignature,
             MethodDesc callingMethod = null)
-            : base(factory, importSectionNode, helper, instanceSignature, useVirtualCall, callingMethod)
+            : base(factory, importSectionNode, helper, instanceSignature, useVirtualCall, useJumpableStub: false, callingMethod)
         {
             _method = method;
             _useInstantiatingStub = useInstantiatingStub;
         }
 
-        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
+        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
         {
-            foreach (DependencyListEntry baseEntry in base.GetStaticDependencies(factory))
-            {
-                yield return baseEntry;
-            }
+            base.AddStaticDependencies(sink, factory);
             if (_useInstantiatingStub)
             {
                 // Require compilation of the canonical version for instantiating stubs
                 MethodDesc canonMethod = _method.Method.GetCanonMethodTarget(CanonicalFormKind.Specific);
                 if (factory.CompilationModuleGroup.ContainsMethodBody(canonMethod, false))
                 {
-                    ISymbolNode canonMethodNode = factory.CompiledMethodNode(canonMethod);
-                    yield return new DependencyListEntry(canonMethodNode, "Canonical method for instantiating stub");
+                    bool useDependency = true;
+                    try
+                    {
+                        factory.DetectGenericCycles(_method.Method, canonMethod);
+                    }
+                    catch (TypeSystemException)
+                    {
+                        useDependency = false;
+                    }
+                    if (useDependency)
+                    {
+                        ISymbolNode canonMethodNode = factory.CompiledMethodNode(canonMethod);
+                        sink.Add(canonMethodNode, "Canonical method for instantiating stub");
+                    }
                 }
             }
         }

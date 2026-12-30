@@ -24,8 +24,13 @@ namespace Microsoft.Win32.RegistryTests
             string corrupt = "str1\0str2\0str3\0";
 
             SafeRegistryHandle handle = TestRegistryKey.Handle;
-            int ret = Interop.Advapi32.RegSetValueEx(handle, TestValueName, 0,
-                (int)RegistryValueKind.MultiString, corrupt, corrupt.Length * 2);
+            int ret;
+            // SAFETY: To be audited
+            unsafe
+            {
+                ret = Interop.Advapi32.RegSetValueEx(handle, TestValueName, 0,
+                    (int)RegistryValueKind.MultiString, corrupt, corrupt.Length * 2);
+            }
             Assert.Equal(0, ret);
             try
             {
@@ -44,16 +49,24 @@ namespace Microsoft.Win32.RegistryTests
         }
 
         [Theory]
-        [InlineData(RegistryValueKind.String, new byte[] { 6, 5, 6 })]
-        [InlineData(RegistryValueKind.ExpandString, new byte[] { 6, 5, 6 })]
-        [InlineData(RegistryValueKind.MultiString, new byte[] { 6, 5, 6, 0, 0 })]
-        public void RegSzOddByteLength(RegistryValueKind kind, byte[] contents)
+        [InlineData(RegistryValueKind.String, new byte[] { 6, 5, 6 }, "\u0506")]
+        [InlineData(RegistryValueKind.ExpandString, new byte[] { 6, 5, 6 }, "\u0506")]
+        [InlineData(RegistryValueKind.MultiString, new byte[] { 6, 5, 6 }, "\u0506")]
+        [InlineData(RegistryValueKind.String, new byte[] { 6, 5, 6, 0, 0 }, "\u0506\u0006")]
+        [InlineData(RegistryValueKind.ExpandString, new byte[] { 6, 5, 6, 0, 0 }, "\u0506\u0006")]
+        [InlineData(RegistryValueKind.MultiString, new byte[] { 6, 5, 6, 0, 0 }, "\u0506\u0006")]
+        public void RegSzOddByteLength(RegistryValueKind kind, byte[] contents, string expected)
         {
             const string TestValueName = "CorruptData2";
 
             SafeRegistryHandle handle = TestRegistryKey.Handle;
-            int ret = Interop.Advapi32.RegSetValueEx(handle, TestValueName, 0,
-                (int)kind, contents, contents.Length);
+            int ret;
+            // SAFETY: To be audited
+            unsafe
+            {
+                ret = Interop.Advapi32.RegSetValueEx(handle, TestValueName, 0,
+                    (int)kind, contents, contents.Length);
+            }
             Assert.Equal(0, ret);
             try
             {
@@ -73,9 +86,7 @@ namespace Microsoft.Win32.RegistryTests
                     s = (string)o;
                 }
 
-                Assert.Equal(2, s.Length);
-                Assert.Equal(0x506, s[0]);
-                Assert.Equal(0x6, s[1]);
+                Assert.Equal(expected, s);
             }
             finally
             {

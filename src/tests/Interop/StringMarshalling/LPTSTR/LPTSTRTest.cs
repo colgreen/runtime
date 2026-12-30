@@ -5,43 +5,75 @@ using System.Runtime.InteropServices;
 using System;
 using System.Reflection;
 using System.Text;
-using TestLibrary;
+using Xunit;
 
 using static LPTStrTestNative;
 
-class LPTStrTest
+[OuterLoop]
+public partial class StringTests
+{
+}
+
+
+[OuterLoop]
+public partial class StringBuilderTests
+{
+}
+
+
+[OuterLoop]
+public partial class StringInStructTests
+{
+}
+
+
+[OuterLoop]
+[ActiveIssue("https://github.com/dotnet/runtime/issues/91388", typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.PlatformDoesNotSupportNativeTestAssets))]
+public class LPTStrTest
 {
     private static readonly string InitialString = "Hello World";
     private static readonly string LongString = "0123456789abcdefghi";
-    private static readonly string LongUnicodeString = "👨‍👨‍👧‍👧🐱‍👤";
+    private static readonly string LongUnicodeString = "\uD83D\uDC68\u200D\uD83D\uDC68\u200D\uD83D\uDC67\u200D\uD83D\uDC67\uD83D\uDC31\u200D\uD83D\uDC64";
 
-    public static int Main()
-    {
-        try
-        {
-            CommonStringTests.RunTests();
-            RunStringBuilderTests();
-            RunByValTStrTests();
-        }
-        catch (System.Exception ex)
-        {
-            Console.WriteLine(ex.ToString());
-            return 101;
-        }
-        return 100;
-    }
-
-    private static void RunStringBuilderTests()
+    [Fact]
+    public static void RunStringBuilderTests()
     {
         int length = 10;
         StringBuilder nullTerminatorBuilder = new StringBuilder(length);
-        Assert.IsTrue(Verify_NullTerminators_PastEnd(nullTerminatorBuilder, length));
-        Assert.IsTrue(Verify_NullTerminators_PastEnd_Out(nullTerminatorBuilder, length));
+        Assert.True(Verify_NullTerminators_PastEnd(nullTerminatorBuilder, length));
+        Assert.True(Verify_NullTerminators_PastEnd_Out(nullTerminatorBuilder, length));
     }
 
-    private static void RunByValTStrTests()
+    [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.Is64BitProcess))]
+    public static void StringBuilderNativeBufferSizeOverflow()
     {
-        Assert.IsTrue(MatchFuncNameAnsi(new ByValStringInStructAnsi { str = nameof(MatchFuncNameAnsi)}));
+        // The native buffer for a UTF-16 StringBuilder is Capacity * 2 + 4 bytes,
+        // with the extra null terminator at offset Capacity * 2 + 2.
+        // For this capacity that offset does not fit in an int32;
+        // the marshaler must throw instead of allocating a truncated buffer.
+        const int Capacity = 1_073_741_823;
+
+        StringBuilder sb;
+        try
+        {
+            sb = new StringBuilder(Capacity);
+        }
+        catch (OutOfMemoryException)
+        {
+            Console.WriteLine($"Skipping {nameof(StringBuilderNativeBufferSizeOverflow)}: unable to allocate a StringBuilder with capacity {Capacity}.");
+            return;
+        }
+
+        Assert.Equal(Capacity, sb.Capacity);
+        Assert.Throws<OverflowException>(() => Verify_NullTerminators_PastEnd(sb, 0));
+        GC.KeepAlive(sb);
+    }
+
+    [Fact]
+    [ActiveIssue("https://github.com/dotnet/runtime/issues/131811", typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsCoreCLR), nameof(TestLibrary.PlatformDetection.IsWasm))]
+    public static void RunByValTStrTests()
+    {
+        Assert.True(MatchFuncNameAnsi(new ByValStringInStructAnsi { str = nameof(MatchFuncNameAnsi)}));
 
         var ansiStr = new ByValStringInStructAnsi
         {
@@ -50,9 +82,9 @@ class LPTStrTest
 
         ReverseByValStringAnsi(ref ansiStr);
 
-        Assert.AreEqual(Helpers.Reverse(InitialString), ansiStr.str);
+        Assert.Equal(Helpers.Reverse(InitialString), ansiStr.str);
 
-        Assert.IsTrue(MatchFuncNameUni(new ByValStringInStructUnicode { str = nameof(MatchFuncNameUni)}));
+        Assert.True(MatchFuncNameUni(new ByValStringInStructUnicode { str = nameof(MatchFuncNameUni)}));
 
         var uniStr = new ByValStringInStructUnicode
         {
@@ -60,21 +92,21 @@ class LPTStrTest
         };
 
         ReverseByValStringUni(ref uniStr);
-        Assert.AreEqual(Helpers.Reverse(InitialString), uniStr.str);
+        Assert.Equal(Helpers.Reverse(InitialString), uniStr.str);
 
         ReverseCopyByValStringAnsi(new ByValStringInStructAnsi { str = LongString }, out ByValStringInStructSplitAnsi ansiStrSplit);
 
-        Assert.AreEqual(Helpers.Reverse(LongString[^10..]), ansiStrSplit.str1);
-        Assert.AreEqual(Helpers.Reverse(LongString[..^10]), ansiStrSplit.str2);
+        Assert.Equal(Helpers.Reverse(LongString[^10..]), ansiStrSplit.str1);
+        Assert.Equal(Helpers.Reverse(LongString[..^10]), ansiStrSplit.str2);
 
         ReverseCopyByValStringUni(new ByValStringInStructUnicode { str = LongString }, out ByValStringInStructSplitUnicode uniStrSplit);
 
-        Assert.AreEqual(Helpers.Reverse(LongString[^10..]), uniStrSplit.str1);
-        Assert.AreEqual(Helpers.Reverse(LongString[..^10]), uniStrSplit.str2);
+        Assert.Equal(Helpers.Reverse(LongString[^10..]), uniStrSplit.str1);
+        Assert.Equal(Helpers.Reverse(LongString[..^10]), uniStrSplit.str2);
 
         ReverseCopyByValStringUni(new ByValStringInStructUnicode { str = LongUnicodeString }, out ByValStringInStructSplitUnicode uniStrSplit2);
 
-        Assert.AreEqual(Helpers.Reverse(LongUnicodeString[^10..]), uniStrSplit2.str1);
-        Assert.AreEqual(Helpers.Reverse(LongUnicodeString[..^10]), uniStrSplit2.str2);
+        Assert.Equal(Helpers.Reverse(LongUnicodeString[^10..]), uniStrSplit2.str1);
+        Assert.Equal(Helpers.Reverse(LongUnicodeString[..^10]), uniStrSplit2.str2);
     }
 }

@@ -1,9 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
+
 //*****************************************************************************
 // StgIO.h
-//
-
 //
 // This module handles disk/memory i/o for a generic set of storage solutions,
 // including:
@@ -33,8 +32,19 @@
 //      only the portion of the file with the .clb in it.
 //</TODO>
 //*****************************************************************************
+
 #ifndef __STGIO_H_
 #define __STGIO_H_
+
+#include "minipal.h"
+
+#ifdef HOST_WINDOWS
+typedef HANDLE STGIO_FILE;
+#define STGIO_INVALID_FILE INVALID_HANDLE_VALUE
+#else
+typedef FILE* STGIO_FILE;
+#define STGIO_INVALID_FILE nullptr
+#endif
 
 #define MAXSHMEM                    32
 
@@ -153,12 +163,6 @@ public:
         LPSECURITY_ATTRIBUTES pAttributes=0); // Security token.
 
 //*****************************************************************************
-// Free the mapping object for shared memory but keep the rest of the internal
-// state intact.
-//*****************************************************************************
-    HRESULT ReleaseMappingObject();         // Return code.
-
-//*****************************************************************************
 // Resets the logical base address and size to the value given.  This is for
 // cases like finding a section embedded in another format, like the .clb inside
 // of an image.  GetPtrForMem, Read, and Seek will then behave as though only
@@ -197,9 +201,6 @@ public:
 // working set and remember this state.
 //*****************************************************************************
     HRESULT ResetBackingStore();            // Return code.
-
-    FILETYPE GetFileType()
-    { return m_FileType; }
 
     int IsReadOnly()
     { return ((m_fFlags & STGIO_WRITE) == 0); }
@@ -243,18 +244,16 @@ private:
     int IsBackingStore()
     { return (m_rgPageMap != 0); }
     int IsMemoryMapped()
-    { return ((m_hMapping != NULL) || (m_hModule != NULL)); }
+    { return ((m_hMapping != VMToOSInterface::InvalidMemoryMapHandle) || (m_hModule != NULL)); }
 
     void CtorInit();
     HRESULT WriteToDisk(const void *pbBuff, ULONG cbWrite, ULONG *pcbWritten);
     HRESULT ReadFromDisk(void *pbBuff, ULONG cbBuff, ULONG *pcbRead);
-    HRESULT CopyFileInternal(LPCWSTR szTo, int bFailIfThere, int bWriteThrough);
     void FreePageMap();
 
 private:
 
     // Flags and state data.
-    FILETYPE    m_FileType;             // Cached type of the file (based on extension).
     LONG        m_cRef;                 // Ref count on this object.
     bool        m_bWriteThrough : 1;    // true for write through mode.
     bool        m_bRewrite : 1;         // State check for rewrite mode.
@@ -263,8 +262,9 @@ private:
 
     // Handles.
     IStream *   m_pIStream;             // For save to stream instead of file.
-    HANDLE      m_hFile;                // The actual file with contents.
-    HANDLE      m_hMapping;             // Mapping handle.
+    STGIO_FILE  m_hFile;                // The actual file with contents.
+    VMToOSInterface::MemoryMapHandle m_hMapping; // Mapping handle.
+    SIZE_T      m_cbMapping;            // Size of the mapped view.
     HMODULE     m_hModule;              // If we load with LoadLibrary, this is the module (otherwise NULL).
     void *      m_pBaseData;            // Base address for memory mapped file.
     void *      m_pData;                // For memory mapped file read.

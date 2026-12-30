@@ -710,6 +710,7 @@ namespace System.Net.Sockets.Tests
         }
 
         [Fact]
+        [PlatformSpecific(TestPlatforms.Windows)] // FileStream.IsAsync is always false on Unix for regular files
         public void FileStreamCtorSynchronous_ArgumentException()
         {
             using (var stream = File.Create(Path.GetTempFileName(), 4096, FileOptions.DeleteOnClose))

@@ -6,12 +6,42 @@
     <UnloadabilityIncompatible>true</UnloadabilityIncompatible>
     <!-- ilasm round-trip testing blocked on ILAsm supporting embedding resources. See https://github.com/dotnet/runtime/issues/11412 -->
     <IlasmRoundTripIncompatible>true</IlasmRoundTripIncompatible>
+    <!-- The tests are unhappy with where we lay out the executable -->
+    <NativeAotIncompatible>true</NativeAotIncompatible>
+    <!-- We must run these apps from this project as an entrypoint. -->
+    <RequiresProcessIsolation>true</RequiresProcessIsolation>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(UseManagedCOMServer)' == 'true'">
     <CLRTestScriptLocalCoreShim>true</CLRTestScriptLocalCoreShim>
     <RequiresMockHostPolicy>true</RequiresMockHostPolicy>
+    <!-- These tests modify the global runtime state with the mock host policy. -->
+    <RequiresProcessIsolation>true</RequiresProcessIsolation>
   </PropertyGroup>
 
   <Import Project="$([MSBuild]::GetPathOfFileAbove(Directory.Build.targets, $(MSBuildThisFileDirectory)..))" />
+
+  <Target Name="CopyComNativeProjectReferenceByproducts"
+          AfterTargets="CopyNativeProjectBinariesFromFileApi"
+          Condition="'$(TargetsWindows)' == 'true'">
+    <MSBuild Projects="$(ReferencedCMakeProject)"
+             Targets="GetOutputPathForProjectReference"
+             Properties="ReferencedCMakeLists=$(ReferencedCMakeLists)">
+      <Output TaskParameter="TargetOutputs" ItemName="_ComNativeProjectReferenceOutputDirectories" />
+    </MSBuild>
+    <ItemGroup>
+      <_ComNativeProjectReferenceByproducts Include="%(_ComNativeProjectReferenceOutputDirectories.Identity)\*.manifest" />
+      <_ComNativeProjectReferenceByproducts Include="%(_ComNativeProjectReferenceOutputDirectories.Identity)\*.tlb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ComNativeProjectReferenceByproducts)"
+          DestinationFiles="@(_ComNativeProjectReferenceByproducts->'$(OutDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="$(SkipCopyUnchangedFiles)"
+          OverwriteReadOnlyFiles="$(OverwriteReadOnlyFiles)"
+          Retries="$(CopyRetryCount)"
+          RetryDelayMilliseconds="$(CopyRetryDelayMilliseconds)"
+          UseHardlinksIfPossible="$(CreateHardLinksForCopyFilesToOutputDirectoryIfPossible)"
+          Condition="'@(_ComNativeProjectReferenceByproducts)' != ''">
+      <Output TaskParameter="DestinationFiles" ItemName="FileWrites" />
+    </Copy>
+  </Target>
 </Project>

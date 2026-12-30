@@ -2,14 +2,16 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
+using System.Runtime.InteropServices;
 
 internal static partial class Interop
 {
     internal static partial class Sys
     {
-        internal unsafe struct IOVector
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct IOVector
         {
-            public byte* Base;
+            public unsafe byte* Base;
             public UIntPtr Count;
         }
     }

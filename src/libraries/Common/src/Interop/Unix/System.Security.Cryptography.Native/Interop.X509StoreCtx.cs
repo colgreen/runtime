@@ -9,31 +9,35 @@ internal static partial class Interop
 {
     internal static partial class Crypto
     {
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_X509StoreCtxCreate")]
-        internal static extern SafeX509StoreCtxHandle X509StoreCtxCreate();
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_X509StoreCtxCreate")]
+        internal static unsafe partial SafeX509StoreCtxHandle X509StoreCtxCreate();
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_X509StoreCtxDestroy")]
-        internal static extern void X509StoreCtxDestroy(IntPtr v);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_X509StoreCtxDestroy")]
+        internal static unsafe partial void X509StoreCtxDestroy(IntPtr v);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_X509StoreCtxGetChain")]
-        internal static extern SafeX509StackHandle X509StoreCtxGetChain(SafeX509StoreCtxHandle ctx);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_X509StoreCtxGetChain")]
+        internal static unsafe partial SafeX509StackHandle X509StoreCtxGetChain(SafeX509StoreCtxHandle ctx);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_X509StoreCtxGetCurrentCert")]
-        internal static extern SafeX509Handle X509StoreCtxGetCurrentCert(SafeX509StoreCtxHandle ctx);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_X509StoreCtxGetCurrentCert")]
+        internal static unsafe partial SafeX509Handle X509StoreCtxGetCurrentCert(SafeX509StoreCtxHandle ctx);
 
-        [DllImport(Libraries.CryptoNative)]
-        private static extern int CryptoNative_X509StoreCtxCommitToChain(SafeX509StoreCtxHandle ctx);
+        [LibraryImport(Libraries.CryptoNative)]
+        private static unsafe partial int CryptoNative_X509StoreCtxCommitToChain(SafeX509StoreCtxHandle ctx);
 
         internal static void X509StoreCtxCommitToChain(SafeX509StoreCtxHandle ctx)
         {
-            if (CryptoNative_X509StoreCtxCommitToChain(ctx) != 1)
+            // SAFETY: To be audited
+            unsafe
             {
-                throw CreateOpenSslCryptographicException();
+                if (CryptoNative_X509StoreCtxCommitToChain(ctx) != 1)
+                {
+                    throw CreateOpenSslCryptographicException();
+                }
             }
         }
 
-        [DllImport(Libraries.CryptoNative)]
-        private static extern int CryptoNative_X509StoreCtxResetForSignatureError(
+        [LibraryImport(Libraries.CryptoNative)]
+        private static unsafe partial int CryptoNative_X509StoreCtxResetForSignatureError(
             SafeX509StoreCtxHandle ctx,
             out SafeX509StoreHandle newStore);
 
@@ -41,11 +45,15 @@ internal static partial class Interop
             SafeX509StoreCtxHandle ctx,
             out SafeX509StoreHandle? newStore)
         {
-            if (CryptoNative_X509StoreCtxResetForSignatureError(ctx, out newStore) != 1)
+            // SAFETY: To be audited
+            unsafe
             {
-                newStore.Dispose();
-                newStore = null;
-                throw CreateOpenSslCryptographicException();
+                if (CryptoNative_X509StoreCtxResetForSignatureError(ctx, out newStore) != 1)
+                {
+                    newStore.Dispose();
+                    newStore = null;
+                    throw CreateOpenSslCryptographicException();
+                }
             }
 
             if (newStore.IsInvalid)
@@ -55,17 +63,18 @@ internal static partial class Interop
             }
         }
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_X509StoreCtxGetSharedUntrusted")]
-        private static extern SafeSharedX509StackHandle X509StoreCtxGetSharedUntrusted_private(SafeX509StoreCtxHandle ctx);
-
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_X509StoreCtxGetTargetCert")]
-        internal static extern IntPtr X509StoreCtxGetTargetCert(SafeX509StoreCtxHandle ctx);
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_X509StoreCtxGetSharedUntrusted")]
+        private static unsafe partial SafeSharedX509StackHandle X509StoreCtxGetSharedUntrusted_private(SafeX509StoreCtxHandle ctx);
 
         internal static SafeSharedX509StackHandle X509StoreCtxGetSharedUntrusted(SafeX509StoreCtxHandle ctx)
         {
-            return SafeInteriorHandle.OpenInteriorHandle(
-                x => X509StoreCtxGetSharedUntrusted_private(x),
-                ctx);
+            // SAFETY: To be audited
+            unsafe
+            {
+                return SafeInteriorHandle.OpenInteriorHandle(
+                    X509StoreCtxGetSharedUntrusted_private,
+                    ctx);
+            }
         }
     }
 }
@@ -86,7 +95,11 @@ namespace Microsoft.Win32.SafeHandles
 
         protected override bool ReleaseHandle()
         {
-            Interop.Crypto.X509StoreCtxDestroy(handle);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.Crypto.X509StoreCtxDestroy(handle);
+            }
             SetHandle(IntPtr.Zero);
             return true;
         }

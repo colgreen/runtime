@@ -5,17 +5,15 @@ using System;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Text;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
-using X509IssuerSerial = System.Security.Cryptography.Xml.X509IssuerSerial;
-
+using System.Text;
 using Microsoft.Win32.SafeHandles;
-
-using CryptProvParam = Interop.Advapi32.CryptProvParam;
 using static Interop.Crypt32;
+using CryptProvParam = Interop.Advapi32.CryptProvParam;
+using X509IssuerSerial = System.Security.Cryptography.Xml.X509IssuerSerial;
 
 namespace Internal.Cryptography.Pal.Windows
 {
@@ -28,33 +26,62 @@ namespace Internal.Cryptography.Pal.Windows
 
         public static string ToStringAnsi(this IntPtr psz)
         {
-            return Marshal.PtrToStringAnsi(psz)!;
+            // SAFETY: To be audited
+            unsafe
+            {
+                return Marshal.PtrToStringAnsi(psz)!;
+            }
         }
 
         // Used for binary blobs without internal pointers.
         public static byte[] GetMsgParamAsByteArray(this SafeCryptMsgHandle hCryptMsg, CryptMsgParamType paramType, int index = 0)
         {
             int cbData = 0;
-            if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, paramType, index, null, ref cbData))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            // SAFETY: To be audited
+            unsafe
+            {
+                if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, paramType, index, IntPtr.Zero, ref cbData))
+                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
+            }
 
-            byte[] pvData = new byte[cbData];
-            if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, paramType, index, pvData, ref cbData))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            byte[] data = new byte[cbData];
+            fixed (byte* pvData = data)
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, paramType, index, pvData, ref cbData))
+                        throw Marshal.GetLastPInvokeError().ToCryptographicException();
+                }
+            }
 
-            return pvData.Resize(cbData);
+            return data.Resize(cbData);
         }
 
         // Used for binary blobs with internal pointers.
         public static SafeHandle GetMsgParamAsMemory(this SafeCryptMsgHandle hCryptMsg, CryptMsgParamType paramType, int index = 0)
         {
             int cbData = 0;
-            if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, paramType, index, null, ref cbData))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            // SAFETY: To be audited
+            unsafe
+            {
+                if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, paramType, index, IntPtr.Zero, ref cbData))
+                {
+                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
+                }
+            }
 
             SafeHandle pvData = SafeHeapAllocHandle.Alloc(cbData);
-            if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, paramType, index, pvData.DangerousGetHandle(), ref cbData))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            // SAFETY: To be audited
+            unsafe
+            {
+                if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, paramType, index, pvData.DangerousGetHandle(), ref cbData))
+                {
+                    Exception e = Marshal.GetLastPInvokeError().ToCryptographicException();
+                    pvData.Dispose();
+                    throw e;
+                }
+            }
 
             return pvData;
         }
@@ -66,7 +93,11 @@ namespace Internal.Cryptography.Pal.Windows
 
             int length = (int)(blob.cbData);
             byte[] data = new byte[length];
-            Marshal.Copy(blob.pbData, data, 0, length);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Marshal.Copy(blob.pbData, data, 0, length);
+            }
             return data;
         }
 
@@ -74,8 +105,12 @@ namespace Internal.Cryptography.Pal.Windows
         {
             int cbData = sizeof(CryptMsgType);
             CryptMsgType cryptMsgType;
-            if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, CryptMsgParamType.CMSG_TYPE_PARAM, 0, out cryptMsgType, ref cbData))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            // SAFETY: To be audited
+            unsafe
+            {
+                if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, CryptMsgParamType.CMSG_TYPE_PARAM, 0, out cryptMsgType, ref cbData))
+                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
+            }
             return cryptMsgType;
         }
 
@@ -83,8 +118,12 @@ namespace Internal.Cryptography.Pal.Windows
         {
             int cbData = sizeof(int);
             int version;
-            if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, CryptMsgParamType.CMSG_VERSION_PARAM, 0, out version, ref cbData))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            // SAFETY: To be audited
+            unsafe
+            {
+                if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, CryptMsgParamType.CMSG_VERSION_PARAM, 0, out version, ref cbData))
+                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
+            }
             return version;
         }
 
@@ -116,15 +155,19 @@ namespace Internal.Cryptography.Pal.Windows
 
         public static X509Certificate2Collection GetOriginatorCerts(this SafeCryptMsgHandle hCryptMsg)
         {
-            int numCertificates = 0;
+            int numCertificates;
             int cbNumCertificates = sizeof(int);
-            if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, CryptMsgParamType.CMSG_CERT_COUNT_PARAM, 0, out numCertificates, ref cbNumCertificates))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            // SAFETY: To be audited
+            unsafe
+            {
+                if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, CryptMsgParamType.CMSG_CERT_COUNT_PARAM, 0, out numCertificates, ref cbNumCertificates))
+                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
+            }
             X509Certificate2Collection certs = new X509Certificate2Collection();
             for (int index = 0; index < numCertificates; index++)
             {
                 byte[] encodedCertificate = hCryptMsg.GetMsgParamAsByteArray(CryptMsgParamType.CMSG_CERT_PARAM, index);
-                X509Certificate2 cert = new X509Certificate2(encodedCertificate);
+                X509Certificate2 cert = X509CertificateLoader.LoadCertificate(encodedCertificate);
                 certs.Add(cert);
             }
             return certs;
@@ -142,21 +185,33 @@ namespace Internal.Cryptography.Pal.Windows
         public static SafeCertContextHandle CreateCertContextHandle(this X509Certificate2 cert)
         {
             IntPtr pCertContext = cert.Handle;
-            pCertContext = Interop.Crypt32.CertDuplicateCertificateContext(pCertContext);
+            // SAFETY: To be audited
+            unsafe
+            {
+                pCertContext = Interop.Crypt32.CertDuplicateCertificateContext(pCertContext);
+            }
             SafeCertContextHandle hCertContext = new SafeCertContextHandle(pCertContext);
             GC.KeepAlive(cert);
             return hCertContext;
         }
 
-        public static unsafe byte[] GetSubjectKeyIdentifer(this SafeCertContextHandle hCertContext)
+        public static byte[] GetSubjectKeyIdentifier(this SafeCertContextHandle hCertContext)
         {
             int cbData = 0;
-            if (!Interop.Crypt32.CertGetCertificateContextProperty(hCertContext, CertContextPropId.CERT_KEY_IDENTIFIER_PROP_ID, null, ref cbData))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            // SAFETY: To be audited
+            unsafe
+            {
+                if (!Interop.Crypt32.CertGetCertificateContextProperty(hCertContext, CertContextPropId.CERT_KEY_IDENTIFIER_PROP_ID, null, ref cbData))
+                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
+            }
 
             byte[] ski = new byte[cbData];
-            if (!Interop.Crypt32.CertGetCertificateContextProperty(hCertContext, CertContextPropId.CERT_KEY_IDENTIFIER_PROP_ID, ski, ref cbData))
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+            // SAFETY: To be audited
+            unsafe
+            {
+                if (!Interop.Crypt32.CertGetCertificateContextProperty(hCertContext, CertContextPropId.CERT_KEY_IDENTIFIER_PROP_ID, ski, ref cbData))
+                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
+            }
 
             return ski.Resize(cbData);
         }
@@ -170,6 +225,7 @@ namespace Internal.Cryptography.Pal.Windows
                         const int dwStrType = (int)(CertNameStrTypeAndFlags.CERT_X500_NAME_STR | CertNameStrTypeAndFlags.CERT_NAME_STR_REVERSE_FLAG);
 
                         string issuer;
+                        // SAFETY: To be audited
                         unsafe
                         {
                             DATA_BLOB* dataBlobPtr = &certId.u.IssuerSerialNumber.Issuer;
@@ -177,7 +233,7 @@ namespace Internal.Cryptography.Pal.Windows
                             int nc = Interop.Crypt32.CertNameToStr((int)MsgEncodingType.All, dataBlobPtr, dwStrType, null, 0);
                             if (nc <= 1) // The API actually return 1 when it fails; which is not what the documentation says.
                             {
-                                throw Marshal.GetLastWin32Error().ToCryptographicException();
+                                throw Marshal.GetLastPInvokeError().ToCryptographicException();
                             }
 
                             Span<char> name = nc <= 128 ? stackalloc char[128] : new char[nc];
@@ -186,21 +242,31 @@ namespace Internal.Cryptography.Pal.Windows
                                 nc = Interop.Crypt32.CertNameToStr((int)MsgEncodingType.All, dataBlobPtr, dwStrType, namePtr, nc);
                                 if (nc <= 1) // The API actually return 1 when it fails; which is not what the documentation says.
                                 {
-                                    throw Marshal.GetLastWin32Error().ToCryptographicException();
+                                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
                                 }
 
                                 issuer = new string(namePtr);
                             }
                         }
 
-                        byte[] serial = certId.u.IssuerSerialNumber.SerialNumber.ToByteArray();
+                        byte[] serial;
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            serial = certId.u.IssuerSerialNumber.SerialNumber.ToByteArray();
+                        }
                         X509IssuerSerial issuerSerial = new X509IssuerSerial(issuer, serial.ToSerialString());
                         return new SubjectIdentifier(SubjectIdentifierType.IssuerAndSerialNumber, issuerSerial);
                     }
 
                 case CertIdChoice.CERT_ID_KEY_IDENTIFIER:
                     {
-                        byte[] ski = certId.u.KeyId.ToByteArray();
+                        byte[] ski;
+                        // SAFETY: To be audited
+                        unsafe
+                        {
+                            ski = certId.u.KeyId.ToByteArray();
+                        }
                         return new SubjectIdentifier(SubjectIdentifierType.SubjectKeyIdentifier, ski.ToSkiString());
                     }
 
@@ -233,7 +299,12 @@ namespace Internal.Cryptography.Pal.Windows
 
         public static SubjectIdentifierOrKey ToSubjectIdentifierOrKey(this CERT_PUBLIC_KEY_INFO publicKeyInfo)
         {
-            int keyLength = Interop.Crypt32.CertGetPublicKeyLength(MsgEncodingType.All, ref publicKeyInfo);
+            int keyLength;
+            // SAFETY: To be audited
+            unsafe
+            {
+                keyLength = Interop.Crypt32.CertGetPublicKeyLength(MsgEncodingType.All, ref publicKeyInfo);
+            }
             string oidValue = publicKeyInfo.Algorithm.pszObjId.ToStringAnsi();
             AlgorithmIdentifier algorithmId = new AlgorithmIdentifier(Oid.FromOidValue(oidValue, OidGroup.PublicKeyAlgorithm), keyLength);
 
@@ -242,9 +313,9 @@ namespace Internal.Cryptography.Pal.Windows
             return new SubjectIdentifierOrKey(SubjectIdentifierOrKeyType.PublicKeyInfo, pki);
         }
 
-        public static AlgorithmIdentifier ToAlgorithmIdentifier(this CRYPT_ALGORITHM_IDENTIFIER cryptAlgorithmIdentifer)
+        public static AlgorithmIdentifier ToAlgorithmIdentifier(this CRYPT_ALGORITHM_IDENTIFIER cryptAlgorithmIdentifier)
         {
-            string oidValue = cryptAlgorithmIdentifer.pszObjId.ToStringAnsi();
+            string oidValue = cryptAlgorithmIdentifier.pszObjId.ToStringAnsi();
             AlgId algId = oidValue.ToAlgId();
 
             int keyLength;
@@ -252,18 +323,19 @@ namespace Internal.Cryptography.Pal.Windows
             {
                 case AlgId.CALG_RC2:
                     {
-                        if (cryptAlgorithmIdentifer.Parameters.cbData == 0)
+                        if (cryptAlgorithmIdentifier.Parameters.cbData == 0)
                         {
                             keyLength = 0;
                         }
                         else
                         {
                             CRYPT_RC2_CBC_PARAMETERS rc2Parameters;
+                            // SAFETY: To be audited
                             unsafe
                             {
                                 int cbSize = sizeof(CRYPT_RC2_CBC_PARAMETERS);
-                                if (!Interop.Crypt32.CryptDecodeObject(CryptDecodeObjectStructType.PKCS_RC2_CBC_PARAMETERS, cryptAlgorithmIdentifer.Parameters.pbData, (int)(cryptAlgorithmIdentifer.Parameters.cbData), &rc2Parameters, ref cbSize))
-                                    throw Marshal.GetLastWin32Error().ToCryptographicException();
+                                if (!Interop.Crypt32.CryptDecodeObject(CryptDecodeObjectStructType.PKCS_RC2_CBC_PARAMETERS, cryptAlgorithmIdentifier.Parameters.pbData, (int)(cryptAlgorithmIdentifier.Parameters.cbData), &rc2Parameters, ref cbSize))
+                                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
                             }
 
                             keyLength = rc2Parameters.dwVersion switch
@@ -281,10 +353,11 @@ namespace Internal.Cryptography.Pal.Windows
                 case AlgId.CALG_RC4:
                     {
                         int saltLength = 0;
-                        if (cryptAlgorithmIdentifer.Parameters.cbData != 0)
+                        if (cryptAlgorithmIdentifier.Parameters.cbData != 0)
                         {
-                            using (SafeHandle sh = Interop.Crypt32.CryptDecodeObjectToMemory(CryptDecodeObjectStructType.X509_OCTET_STRING, cryptAlgorithmIdentifer.Parameters.pbData, (int)cryptAlgorithmIdentifer.Parameters.cbData))
+                            using (SafeHandle sh = Interop.Crypt32.CryptDecodeObjectToMemory(CryptDecodeObjectStructType.X509_OCTET_STRING, cryptAlgorithmIdentifier.Parameters.pbData, (int)cryptAlgorithmIdentifier.Parameters.cbData))
                             {
+                                // SAFETY: To be audited
                                 unsafe
                                 {
                                     DATA_BLOB* pDataBlob = (DATA_BLOB*)(sh.DangerousGetHandle());
@@ -319,7 +392,7 @@ namespace Internal.Cryptography.Pal.Windows
             switch (oidValue)
             {
                 case Oids.RsaOaep:
-                    algorithmIdentifier.Parameters = cryptAlgorithmIdentifer.Parameters.ToByteArray();
+                    algorithmIdentifier.Parameters = cryptAlgorithmIdentifier.Parameters.ToByteArray();
                     break;
             }
             return algorithmIdentifier;
@@ -330,16 +403,21 @@ namespace Internal.Cryptography.Pal.Windows
             // For some reason, you can't ask how many attributes there are - you have to ask for the attributes and
             // get a CRYPT_E_ATTRIBUTES_MISSING failure if the count is 0.
             int cbUnprotectedAttr = 0;
-            if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, CryptMsgParamType.CMSG_UNPROTECTED_ATTR_PARAM, 0, null, ref cbUnprotectedAttr))
+            // SAFETY: To be audited
+            unsafe
             {
-                int lastError = Marshal.GetLastWin32Error();
-                if (lastError == (int)ErrorCode.CRYPT_E_ATTRIBUTES_MISSING)
-                    return new CryptographicAttributeObjectCollection();
-                throw lastError.ToCryptographicException();
+                if (!Interop.Crypt32.CryptMsgGetParam(hCryptMsg, CryptMsgParamType.CMSG_UNPROTECTED_ATTR_PARAM, 0, IntPtr.Zero, ref cbUnprotectedAttr))
+                {
+                    int lastError = Marshal.GetLastPInvokeError();
+                    if (lastError == (int)ErrorCode.CRYPT_E_ATTRIBUTES_MISSING)
+                        return new CryptographicAttributeObjectCollection();
+                    throw lastError.ToCryptographicException();
+                }
             }
 
             using (SafeHandle sh = hCryptMsg.GetMsgParamAsMemory(CryptMsgParamType.CMSG_UNPROTECTED_ATTR_PARAM))
             {
+                // SAFETY: To be audited
                 unsafe
                 {
                     CRYPT_ATTRIBUTES* pCryptAttributes = (CRYPT_ATTRIBUTES*)(sh.DangerousGetHandle());
@@ -369,7 +447,7 @@ namespace Internal.Cryptography.Pal.Windows
 
             if (!Interop.Advapi32.CryptGetProvParam(handle, CryptProvParam.PP_PROVTYPE, stackSpan, ref size))
             {
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+                throw Marshal.GetLastPInvokeError().ToCryptographicException();
             }
 
             if (size != sizeof(int))
@@ -378,12 +456,12 @@ namespace Internal.Cryptography.Pal.Windows
                 throw new CryptographicException();
             }
 
-            int provType = MemoryMarshal.Read<int>(stackSpan.Slice(0, size));
+            int provType = BitConverter.ToInt32(stackSpan.Slice(0, size));
 
             size = stackSpan.Length;
             if (!Interop.Advapi32.CryptGetProvParam(handle, CryptProvParam.PP_KEYSET_TYPE, stackSpan, ref size))
             {
-                throw Marshal.GetLastWin32Error().ToCryptographicException();
+                throw Marshal.GetLastPInvokeError().ToCryptographicException();
             }
 
             if (size != sizeof(int))
@@ -392,7 +470,7 @@ namespace Internal.Cryptography.Pal.Windows
                 throw new CryptographicException();
             }
 
-            int keysetType = MemoryMarshal.Read<int>(stackSpan.Slice(0, size));
+            int keysetType = BitConverter.ToInt32(stackSpan.Slice(0, size));
 
             // Only CRYPT_MACHINE_KEYSET is described as coming back, but be defensive.
             CspProviderFlags provFlags =
@@ -445,15 +523,16 @@ namespace Internal.Cryptography.Pal.Windows
                 }
                 else
                 {
-                    throw Marshal.GetLastWin32Error().ToCryptographicException();
+                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
                 }
 
                 if (!Interop.Advapi32.CryptGetProvParam(handle, dwParam, buf, ref len))
                 {
-                    throw Marshal.GetLastWin32Error().ToCryptographicException();
+                    throw Marshal.GetLastPInvokeError().ToCryptographicException();
                 }
             }
 
+            // SAFETY: To be audited
             unsafe
             {
                 fixed (byte* asciiPtr = &MemoryMarshal.GetReference(buf))
@@ -466,28 +545,43 @@ namespace Internal.Cryptography.Pal.Windows
         private static unsafe CryptographicAttributeObjectCollection ToCryptographicAttributeObjectCollection(CRYPT_ATTRIBUTES* pCryptAttributes)
         {
             CryptographicAttributeObjectCollection collection = new CryptographicAttributeObjectCollection();
-            for (int i = 0; i < pCryptAttributes->cAttr; i++)
+            // SAFETY: To be audited
+            unsafe
             {
-                CRYPT_ATTRIBUTE* pCryptAttribute = &(pCryptAttributes->rgAttr[i]);
-                AddCryptAttribute(collection, pCryptAttribute);
+                for (int i = 0; i < pCryptAttributes->cAttr; i++)
+                {
+                    CRYPT_ATTRIBUTE* pCryptAttribute = &(pCryptAttributes->rgAttr[i]);
+                    AddCryptAttribute(collection, pCryptAttribute);
+                }
             }
             return collection;
         }
 
         private static unsafe void AddCryptAttribute(CryptographicAttributeObjectCollection collection, CRYPT_ATTRIBUTE* pCryptAttribute)
         {
-            string oidValue = pCryptAttribute->pszObjId.ToStringAnsi();
+            string oidValue;
+            // SAFETY: To be audited
+            unsafe
+            {
+                oidValue = pCryptAttribute->pszObjId.ToStringAnsi();
+            }
             Oid oid = new Oid(oidValue);
             AsnEncodedDataCollection attributeCollection = new AsnEncodedDataCollection();
 
-            for (int i = 0; i < pCryptAttribute->cValue; i++)
+            // SAFETY: To be audited
+            unsafe
             {
-                byte[] encodedAttribute = pCryptAttribute->rgValue[i].ToByteArray();
-                AsnEncodedData attributeObject = PkcsHelpers.CreateBestPkcs9AttributeObjectAvailable(oid, encodedAttribute);
-                attributeCollection.Add(attributeObject);
+                for (int i = 0; i < pCryptAttribute->cValue; i++)
+                {
+                    // CreateBestPkcs9AttributeObjectAvailable is expected to create a copy of the data so that it has ownership
+                    // of the underlying data.
+                    ReadOnlySpan<byte> encodedAttribute = pCryptAttribute->rgValue[i].DangerousAsSpan();
+                    AsnEncodedData attributeObject = PkcsHelpers.CreateBestPkcs9AttributeObjectAvailable(oid, encodedAttribute);
+                    attributeCollection.Add(attributeObject);
+                }
             }
 
-            collection.Add(new CryptographicAttributeObject(oid, attributeCollection));
+            collection.AddWithoutMerge(new CryptographicAttributeObject(oid, attributeCollection));
         }
     }
 }

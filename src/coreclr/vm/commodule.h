@@ -11,109 +11,65 @@
 
 class Module;
 
-class COMModule
-{
-public:
-    // IsTransient
-    // Determine if a Module is transient
-    static
-    BOOL QCALLTYPE IsTransient(QCall::ModuleHandle pModule);
+// GetTypeRef
+// This function will return the class token for the named element.
+extern "C" mdTypeRef QCALLTYPE ModuleBuilder_GetTypeRef(QCall::ModuleHandle pModule,
+                                LPCWSTR wszFullName,
+                                QCall::ModuleHandle pRefedModule,
+                                INT32 tkResolution,
+                                QCallExceptionStatus* qcallError);
 
-    // GetTypeRef
-    // This function will return the class token for the named element.
-    static
-    mdTypeRef QCALLTYPE GetTypeRef(QCall::ModuleHandle pModule,
-                                   LPCWSTR wszFullName,
-                                   QCall::ModuleHandle pRefedModule,
-                                   LPCWSTR wszRefedModuleFileName,
-                                   INT32 tkResolution);
-
-    // SetFieldRVAContent
-    // This function is used to set the FieldRVA with the content data
-    static
-    void QCALLTYPE SetFieldRVAContent(QCall::ModuleHandle pModule, INT32 tkField, LPCBYTE pContent, INT32 length);
+// SetFieldRVAContent
+// This function is used to set the FieldRVA with the content data
+extern "C" void QCALLTYPE ModuleBuilder_SetFieldRVAContent(QCall::ModuleHandle pModule, INT32 tkField, LPCBYTE pContent, INT32 length, QCallExceptionStatus* qcallError);
 
 
-    //GetArrayMethodToken
-    static
-    INT32 QCALLTYPE GetArrayMethodToken(QCall::ModuleHandle pModule,
-                                        INT32 tkTypeSpec,
-                                        LPCWSTR wszMethodName,
-                                        LPCBYTE pSignature,
-                                        INT32 sigLength);
+//GetArrayMethodToken
+extern "C" INT32 QCALLTYPE ModuleBuilder_GetArrayMethodToken(QCall::ModuleHandle pModule,
+                                    INT32 tkTypeSpec,
+                                    LPCWSTR wszMethodName,
+                                    LPCBYTE pSignature,
+                                    INT32 sigLength,
+                                    QCallExceptionStatus* qcallError);
 
-    // GetMemberRefToken
-    // This function will return the MemberRef token
-    static
-    INT32 QCALLTYPE GetMemberRef(QCall::ModuleHandle pModule, QCall::ModuleHandle pRefedModule, INT32 tr, INT32 token);
+// GetMemberRefToken
+// This function will return the MemberRef token
+extern "C" INT32 QCALLTYPE ModuleBuilder_GetMemberRef(QCall::ModuleHandle pModule, QCall::ModuleHandle pRefedModule, INT32 tr, INT32 token, QCallExceptionStatus* qcallError);
 
-    // This function return a MemberRef token given a MethodInfo describing a array method
-    static
-    INT32 QCALLTYPE GetMemberRefOfMethodInfo(QCall::ModuleHandle pModule, INT32 tr, MethodDesc * method);
+// This function return a MemberRef token given a MethodInfo describing an array method
+extern "C" INT32 QCALLTYPE ModuleBuilder_GetMemberRefOfMethodInfo(QCall::ModuleHandle pModule, INT32 tr, MethodDesc * method, QCallExceptionStatus* qcallError);
 
 
-    // GetMemberRefOfFieldInfo
-    // This function will return a memberRef token given a FieldInfo
-    static
-    mdMemberRef QCALLTYPE GetMemberRefOfFieldInfo(QCall::ModuleHandle pModule, mdTypeDef tr, QCall::TypeHandle th, mdFieldDef tkField);
+// GetMemberRefOfFieldInfo
+// This function will return a memberRef token given a FieldInfo
+extern "C" mdMemberRef QCALLTYPE ModuleBuilder_GetMemberRefOfFieldInfo(QCall::ModuleHandle pModule, mdTypeDef tr, QCall::TypeHandle th, mdFieldDef tkField, QCallExceptionStatus* qcallError);
 
-    // GetMemberRefFromSignature
-    // This function will return the MemberRef token given the signature from managed code
-    static
-    INT32 QCALLTYPE GetMemberRefFromSignature(QCall::ModuleHandle pModule,
-                                              INT32 tr,
-                                              LPCWSTR wszMemberName,
-                                              LPCBYTE pSignature,
-                                              INT32 sigLength);
+// GetMemberRefFromSignature
+// This function will return the MemberRef token given the signature from managed code
+extern "C" INT32 QCALLTYPE ModuleBuilder_GetMemberRefFromSignature(QCall::ModuleHandle pModule,
+                                            INT32 tr,
+                                            LPCWSTR wszMemberName,
+                                            LPCBYTE pSignature,
+                                            INT32 sigLength,
+                                            QCallExceptionStatus* qcallError);
 
-    // GetTokenFromTypeSpec
-    static
-    mdTypeSpec QCALLTYPE GetTokenFromTypeSpec(QCall::ModuleHandle pModule, LPCBYTE pSignature, INT32 sigLength);
+// GetTokenFromTypeSpec
+extern "C" mdTypeSpec QCALLTYPE ModuleBuilder_GetTokenFromTypeSpec(QCall::ModuleHandle pModule, LPCBYTE pSignature, INT32 sigLength, QCallExceptionStatus* qcallError);
 
-    // GetType
-    // Given a class type, this method will look for that type
-    //  with in the module.
-    static
-    void QCALLTYPE GetType(QCall::ModuleHandle pModule, LPCWSTR wszName, BOOL bThrowOnError, BOOL bIgnoreCase, QCall::ObjectHandleOnStack retType, QCall::ObjectHandleOnStack keepAlive);
+// GetStringConstant
+// If this is a dynamic module, this routine will define a new
+//  string constant or return the token of an existing constant.
+extern "C" mdString QCALLTYPE ModuleBuilder_GetStringConstant(QCall::ModuleHandle pModule, LPCWSTR pwzValue, INT32 iLength, QCallExceptionStatus* qcallError);
 
-    // Get class will return an array contain all of the classes
-    //  that are defined within this Module.
-    static FCDECL1(Object*, GetTypes,  ReflectModuleBaseObject* pModuleUNSAFE);
+extern "C" void QCALLTYPE ModuleBuilder_SetModuleName(QCall::ModuleHandle pModule, LPCWSTR wszModuleName, QCallExceptionStatus* qcallError);
 
-    // GetStringConstant
-    // If this is a dynamic module, this routine will define a new
-    //  string constant or return the token of an existing constant.
-    static
-    mdString QCALLTYPE GetStringConstant(QCall::ModuleHandle pModule, LPCWSTR pwzValue, INT32 iLength);
+extern "C" void QCALLTYPE RuntimeModule_GetScopeName(QCall::ModuleHandle pModule, QCall::StringHandleOnStack retString, QCallExceptionStatus* qcallError);
 
+extern "C" void QCALLTYPE RuntimeModule_GetFullyQualifiedName(QCall::ModuleHandle pModule, QCall::StringHandleOnStack retString, QCallExceptionStatus* qcallError);
 
-    static
-    void QCALLTYPE SetModuleName(QCall::ModuleHandle pModule, LPCWSTR wszModuleName);
+// GetTypes will return an array containing all of the types that are defined within this Module.
+extern "C" void QCALLTYPE RuntimeModule_GetTypes(QCall::ModuleHandle pModule, QCall::ObjectHandleOnStack retTypes, QCall::ObjectHandleOnStack retExceptions, QCallExceptionStatus* qcallError);
 
-    static FCDECL1(FC_BOOL_RET, IsResource, ReflectModuleBaseObject* pModuleUNSAFE);
-
-    static FCDECL1(Object*,     GetMethods,             ReflectModuleBaseObject* refThisUNSAFE);
-
-    static
-    void QCALLTYPE GetScopeName(QCall::ModuleHandle pModule, QCall::StringHandleOnStack retString);
-
-    static
-    void QCALLTYPE GetFullyQualifiedName(QCall::ModuleHandle pModule, QCall::StringHandleOnStack retString);
-
-    static
-    HINSTANCE QCALLTYPE GetHINSTANCE(QCall::ModuleHandle pModule);
-
-    static void DefineTypeRefHelper(
-        IMetaDataEmit       *pEmit,         // given emit scope
-        mdTypeDef           td,             // given typedef in the emit scope
-        mdTypeRef           *ptr);          // return typeref
-
-};
-
-class COMPunkSafeHandle
-{
-  public:
-    static FCDECL0(void*, nGetDReleaseTarget);
-};
+extern "C" HINSTANCE QCALLTYPE MarshalNative_GetHINSTANCE(QCall::ModuleHandle pModule, QCallExceptionStatus* qcallError);
 
 #endif

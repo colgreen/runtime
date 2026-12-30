@@ -15,10 +15,8 @@ using Internal.TypeSystem.Ecma;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
 {
-    public class MethodEntryPointTableNode : HeaderTableNode
+    public class MethodEntryPointTableNode : ModuleSpecificHeaderTableNode
     {
-        private readonly EcmaModule _module;
-
         private struct EntryPoint
         {
             public static EntryPoint Null = new EntryPoint(-1, null);
@@ -27,7 +25,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             public readonly MethodWithGCInfo Method;
 
             public bool IsNull => (MethodIndex < 0);
-            
+
             public EntryPoint(int methodIndex, MethodWithGCInfo method)
             {
                 MethodIndex = methodIndex;
@@ -35,18 +33,11 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             }
         }
 
-        public MethodEntryPointTableNode(EcmaModule module, TargetDetails target)
-            : base(target)
+        public MethodEntryPointTableNode(EcmaModule module) : base(module)
         {
-            _module = module;
         }
-        
-        public override void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)
-        {
-            sb.Append(nameMangler.CompilationUnitPrefix);
-            sb.Append("__ReadyToRunMethodEntryPointTable__");
-            sb.Append(_module.Assembly.GetName().Name);
-        }
+
+        protected override string ModuleSpecificName => "__ReadyToRunMethodEntryPointTable__";
 
         public override ObjectData GetData(NodeFactory factory, bool relocsOnly = false)
         {
@@ -112,12 +103,6 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                 relocs: null,
                 alignment: 8,
                 definedSymbols: new ISymbolDefinitionNode[] { this });
-        }
-
-        public override int CompareToImpl(ISortableNode other, CompilerComparer comparer)
-        {
-            MethodEntryPointTableNode otherMethodEntryPointTable = (MethodEntryPointTableNode)other;
-            return _module.Assembly.GetName().Name.CompareTo(otherMethodEntryPointTable._module.Assembly.GetName().Name);
         }
 
         protected internal override int Phase => (int)ObjectNodePhase.Ordered;

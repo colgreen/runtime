@@ -39,9 +39,13 @@ namespace System.Net.NetworkInformation
         public BsdIcmpV6Statistics()
         {
             Interop.Sys.Icmpv6GlobalStatistics statistics;
-            if (Interop.Sys.GetIcmpv6GlobalStatistics(out statistics) != 0)
+            // SAFETY: To be audited
+            unsafe
             {
-                throw new NetworkInformationException(SR.net_PInvokeError);
+                if (Interop.Sys.GetIcmpv6GlobalStatistics(&statistics) != 0)
+                {
+                    throw new NetworkInformationException(SR.net_PInvokeError);
+                }
             }
 
             _destinationUnreachableMessagesReceived = (long)statistics.DestinationUnreachableMessagesReceived;

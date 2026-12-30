@@ -11,8 +11,9 @@ internal static partial class Interop
 {
     internal static partial class Winsock
     {
-        [DllImport(Libraries.Ws2_32, SetLastError = true)]
-        internal static extern unsafe SocketError WSARecv(
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.Ws2_32, SetLastError = true)]
+        internal static unsafe partial SocketError WSARecv(
             SafeHandle socketHandle,
             WSABuffer* buffer,
             int bufferCount,
@@ -31,9 +32,13 @@ internal static partial class Interop
             IntPtr completionRoutine)
         {
             Debug.Assert(!buffers.IsEmpty);
-            fixed (WSABuffer* buffersPtr = &MemoryMarshal.GetReference(buffers))
+            // SAFETY: To be audited
+            unsafe
             {
-                return WSARecv(socketHandle, buffersPtr, bufferCount, out bytesTransferred, ref socketFlags, overlapped, completionRoutine);
+                fixed (WSABuffer* buffersPtr = &MemoryMarshal.GetReference(buffers))
+                {
+                    return WSARecv(socketHandle, buffersPtr, bufferCount, out bytesTransferred, ref socketFlags, overlapped, completionRoutine);
+                }
             }
         }
     }

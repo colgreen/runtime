@@ -7,8 +7,10 @@ using System.IO;
 using System.Reflection;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
 using System.Text;
 
+using Internal.TypeSystem;
 using Microsoft.DiaSymReader;
 
 namespace ILCompiler.Diagnostics
@@ -32,7 +34,7 @@ namespace ILCompiler.Diagnostics
         SHA_256,
     };
 
-    class SymDocument : IEquatable<SymDocument>
+    internal sealed class SymDocument : IEquatable<SymDocument>
     {
         public string Name;
         public SymChecksumType ChecksumType;
@@ -60,63 +62,37 @@ namespace ILCompiler.Diagnostics
                 return false;
             if (ChecksumType != other.ChecksumType)
                 return false;
-            if (Checksum.Length != other.Checksum.Length)
-                return false;
-            for (int i = 0; i < Checksum.Length; i++)
-            {
-                if (Checksum[i] != other.Checksum[i])
-                    return false;
-            }
 
-            return true;
+            return Checksum.AsSpan().SequenceEqual(other.Checksum);
         }
     }
 
-    public class PdbWriter
+    public partial class PdbWriter
     {
         private const string DiaSymReaderLibrary = "Microsoft.DiaSymReader.Native";
 
-        string _pdbPath;
-        PDBExtraData _pdbExtraData;
+        private string _pdbPath;
+        private PDBExtraData _pdbExtraData;
+        private readonly TargetDetails _target;
 
-        string _pdbFilePath;
-        string _tempSourceDllName;
+        private string _pdbFilePath;
+        private string _tempSourceDllName;
 
-        List<SymDocument> _symDocuments = new List<SymDocument>();
-        Dictionary<string,int> _stringTableToOffsetMapping;
-        Dictionary<SymDocument,int> _documentToChecksumOffsetMapping;
+        private List<SymDocument> _symDocuments = new List<SymDocument>();
+        private Dictionary<string, int> _stringTableToOffsetMapping;
+        private Dictionary<SymDocument, int> _documentToChecksumOffsetMapping;
 
-        UIntPtr _pdbMod;
-        ISymNGenWriter2 _ngenWriter;
-
-        static PdbWriter()
-        {
-            NativeLibrary.SetDllImportResolver(typeof(PdbWriter).Assembly, DllImportResolver);
-        }
-
-        private static IntPtr DllImportResolver(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
-        {
-            IntPtr libraryHandle = IntPtr.Zero;
-            if (libraryName == DiaSymReaderLibrary)
-            {
-                string archSuffix = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
-                if (archSuffix == "x64")
-                {
-                    archSuffix = "amd64";
-                }
-                libraryHandle = NativeLibrary.Load(DiaSymReaderLibrary + "." + archSuffix + ".dll", assembly, searchPath);
-            }
-            return libraryHandle;
-        }
+        private UIntPtr _pdbMod;
+        private ISymNGenWriter2 _ngenWriter;
 
         [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.SafeDirectories)]
-        [DllImport(DiaSymReaderLibrary, PreserveSig = false)]
-        private extern static void CreateNGenPdbWriter(
-            [MarshalAs(UnmanagedType.LPWStr)] string ngenImagePath,
-            [MarshalAs(UnmanagedType.LPWStr)] string pdbPath,
-            [MarshalAs(UnmanagedType.Interface)] out ISymNGenWriter2 ngenPdbWriter);
+        [LibraryImport(DiaSymReaderLibrary, StringMarshalling = StringMarshalling.Utf16)]
+        private static partial void CreateNGenPdbWriter(
+            string ngenImagePath,
+            string pdbPath,
+            out IntPtr ngenPdbWriterPtr);
 
-        public PdbWriter(string pdbPath, PDBExtraData pdbExtraData)
+        public PdbWriter(string pdbPath, PDBExtraData pdbExtraData, TargetDetails target)
         {
             SymDocument unknownDocument = new SymDocument();
             unknownDocument.Name = "unknown";
@@ -126,6 +102,7 @@ namespace ILCompiler.Diagnostics
             _symDocuments.Add(unknownDocument);
             _pdbPath = pdbPath;
             _pdbExtraData = pdbExtraData;
+            _target = target;
         }
 
         public void WritePDBData(string dllPath, IEnumerable<MethodInfo> methods)
@@ -135,23 +112,18 @@ namespace ILCompiler.Diagnostics
             {
                 try
                 {
-                    try
-                    {
-                        WritePDBDataHelper(dllPath, methods);
-                    }
-                    finally
-                    {
-                        if ((_ngenWriter != null) && (_pdbMod != UIntPtr.Zero))
-                        {
-                            _ngenWriter.CloseMod(_pdbMod);
-                        }
-                    }
+                    WritePDBDataHelper(dllPath, methods);
                 }
                 finally
                 {
                     if (_ngenWriter != null)
                     {
-                        Marshal.FinalReleaseComObject(_ngenWriter);
+                        if (_pdbMod != UIntPtr.Zero)
+                        {
+                            _ngenWriter.CloseMod(_pdbMod);
+                        }
+                        ComObject ngenWriterComObject = (ComObject)(object)_ngenWriter;
+                        ngenWriterComObject.FinalRelease();
                     }
                 }
 
@@ -214,19 +186,28 @@ namespace ILCompiler.Diagnostics
             // Delete any preexisting PDB file upfront, otherwise CreateNGenPdbWriter silently opens it
             File.Delete(_pdbFilePath);
 
-            CreateNGenPdbWriter(dllPath, _pdbFilePath, out _ngenWriter);
+            var comWrapper = new StrategyBasedComWrappers();
+            CreateNGenPdbWriter(dllPath, _pdbFilePath, out var pdbWriterInst);
+            _ngenWriter = (ISymNGenWriter2)comWrapper.GetOrCreateObjectForComInstance(pdbWriterInst, CreateObjectFlags.UniqueInstance);
+            Marshal.Release(pdbWriterInst);
 
             {
                 // PDB file is now created. Get its path and update _pdbFilePath so the PDB file
                 // can be deleted if we don't make it successfully to the end.
-                StringBuilder pdbFilePathBuilder = new StringBuilder();
-                pdbFilePathBuilder.Capacity = 1024;
-                _ngenWriter.QueryPDBNameExW(pdbFilePathBuilder, new IntPtr(pdbFilePathBuilder.Capacity));
-                _pdbFilePath = pdbFilePathBuilder.ToString();
+                const int capacity = 1024;
+                var pdbFilePathBuilder = new char[capacity];
+                _ngenWriter.QueryPDBNameExW(pdbFilePathBuilder, new IntPtr(capacity - 1) /* remove 1 byte for null */);
+                int length = 0;
+                while (length < pdbFilePathBuilder.Length && pdbFilePathBuilder[length] != '\0')
+                {
+                    length++;
+                }
+                _pdbFilePath = new string(pdbFilePathBuilder, 0, length);
             }
 
             _ngenWriter.OpenModW(originalDllPath, Path.GetFileName(originalDllPath), out _pdbMod);
 
+            WriteCompilerVersion();
             WriteStringTable();
             WriteFileChecksums();
 
@@ -263,9 +244,9 @@ namespace ILCompiler.Diagnostics
             }
         }
 
-        void WriteMethodPDBData(ushort iCodeSection, MethodInfo method, string assemblyName, uint textSectionOffset, bool isILPDBProvided)
+        private void WriteMethodPDBData(ushort iCodeSection, MethodInfo method, string assemblyName, uint textSectionOffset, bool isILPDBProvided)
         {
-            string nameSuffix = $"{method.Name}$#{(assemblyName != method.AssemblyName ? method.AssemblyName : String.Empty)}#{method.MethodToken.ToString("X")}";
+            string nameSuffix = $"{method.Name}$#{(assemblyName != method.AssemblyName ? method.AssemblyName : string.Empty)}#{method.MethodToken.ToString("X")}";
 
             _ngenWriter.AddSymbol(nameSuffix, iCodeSection, method.HotRVA - textSectionOffset);
             if (method.ColdRVA != 0)
@@ -301,9 +282,27 @@ namespace ILCompiler.Diagnostics
             DEBUG_S_COFF_SYMBOL_RVA,
         }
 
+        private enum SYM_ENUM : ushort
+        {
+            S_COMPILE3      =  0x113c,  // Replacement for S_COMPILE2
+        }
+
+        private enum CV_CPU_TYPE
+        {
+            CV_CFL_PENTIUMIII   = 0x07,
+            CV_CFL_X64          = 0xD0,
+            CV_CFL_ARMNT        = 0xF4,
+            CV_CFL_ARM64        = 0xF6,
+        }
+
+        private enum CV_CFL_LANG
+        {
+            CV_CFL_MSIL     = 0x0F,  // Unknown MSIL (LTCG of .NETMODULE)
+        }
+
         private void WriteStringTable()
         {
-            _stringTableToOffsetMapping = new Dictionary<string,int>();
+            _stringTableToOffsetMapping = new Dictionary<string, int>();
 
             MemoryStream stringTableStream = new MemoryStream();
             BinaryWriter writer = new BinaryWriter(stringTableStream, Encoding.UTF8);
@@ -337,7 +336,7 @@ namespace ILCompiler.Diagnostics
 
         private void WriteFileChecksums()
         {
-            _documentToChecksumOffsetMapping = new Dictionary<SymDocument,int>();
+            _documentToChecksumOffsetMapping = new Dictionary<SymDocument, int>();
 
             MemoryStream checksumStream = new MemoryStream();
             BinaryWriter writer = new BinaryWriter(checksumStream, Encoding.UTF8);
@@ -383,6 +382,112 @@ namespace ILCompiler.Diagnostics
             // Write string table into pdb file
             byte[] checksumTableArray = checksumStream.ToArray();
             _ngenWriter.ModAddSymbols(_pdbMod, checksumTableArray, checksumTableArray.Length);
+        }
+
+        private void WriteCompilerVersion()
+        {
+            // The only symbol we write into the DEBUG_S_SYMBOLS stream is the compiler version.
+            // Other symbols are represented as "public" symbols which are something else entirely.
+
+            MemoryStream symbolStream = new MemoryStream();
+            BinaryWriter writer = new BinaryWriter(symbolStream, Encoding.UTF8);
+            writer.Write(CV_SIGNATURE_C13);
+            writer.Write((uint)DEBUG_S_SUBSECTION_TYPE.DEBUG_S_SYMBOLS);
+            long startOfSymbolTablePosition = writer.BaseStream.Position;
+            writer.Write((uint)0); // Size of actual symbol table. To be filled in later
+            long startOfSymbolTableOffset = writer.BaseStream.Position;
+
+            {
+                long startOfCompile3RecordLength = writer.BaseStream.Position;
+                writer.Write((ushort)0); // Write record length. Fill in later
+                long startOfCompile3Record = writer.BaseStream.Position;
+                writer.Write((ushort)SYM_ENUM.S_COMPILE3);
+                byte iLanguage = (byte)CV_CFL_LANG.CV_CFL_MSIL;
+                writer.Write(iLanguage);
+                // Write rest of flags
+                writer.Write((byte)0);
+                writer.Write((byte)0);
+                writer.Write((byte)0);
+
+                switch (_target.Architecture)
+                {
+                    case TargetArchitecture.ARM:
+                        writer.Write((ushort)CV_CPU_TYPE.CV_CFL_ARMNT);
+                        break;
+                    case TargetArchitecture.ARM64:
+                        writer.Write((ushort)CV_CPU_TYPE.CV_CFL_ARM64);
+                        break;
+                    case TargetArchitecture.X64:
+                        writer.Write((ushort)CV_CPU_TYPE.CV_CFL_X64);
+                        break;
+                    case TargetArchitecture.X86:
+                        writer.Write((ushort)CV_CPU_TYPE.CV_CFL_PENTIUMIII);
+                        break;
+                    default:
+                        throw new Exception("Unknown target architecture");
+                }
+
+                writer.Write((ushort)0); // Front end Major Version
+                writer.Write((ushort)0); // Front end Minor Version
+                writer.Write((ushort)0); // Front end Build Version
+                writer.Write((ushort)0); // Front end QFE Version
+
+                Version compilerVersion = null;
+                foreach (AssemblyFileVersionAttribute versionAttribute in typeof(PdbWriter).Assembly.GetCustomAttributes(typeof(AssemblyFileVersionAttribute), true))
+                {
+                    string versionString = versionAttribute.Version;
+                    compilerVersion = new Version(versionString);
+                }
+                if (compilerVersion == null)
+                {
+                    throw new Exception("No AssemblyFileVersionAttribute present");
+                }
+
+                writer.Write((ushort)compilerVersion.Major); // Front end Major Version
+                writer.Write((ushort)compilerVersion.Minor); // Front end Minor Version
+                writer.Write((ushort)compilerVersion.Build); // Front end Build Version
+                writer.Write((ushort)compilerVersion.Revision); // Front end QFE Version
+
+                // compiler version string
+                string informationalVersion = null;
+                foreach (AssemblyInformationalVersionAttribute versionAttribute in typeof(PdbWriter).Assembly.GetCustomAttributes(typeof(AssemblyInformationalVersionAttribute), true))
+                {
+                    informationalVersion = versionAttribute.InformationalVersion;
+                }
+
+                if (informationalVersion == null)
+                {
+                    throw new Exception("No AssemblyInformationalVersionAttribute present");
+                }
+
+                string CompilerVersionString = $"Crossgen2 - {informationalVersion}";
+                writer.Write(CompilerVersionString.AsSpan());
+                writer.Write((byte)0); // Null terminate all strings
+
+                // Must align to the next 4-byte boundary
+                while ((writer.BaseStream.Position % 4) != 0)
+                {
+                    writer.Write((byte)0);
+                }
+
+                // Update Compile3 record size
+                long currentPosition = writer.BaseStream.Position;
+                long compile3RecordSize = writer.BaseStream.Position - startOfCompile3Record;
+                writer.BaseStream.Position = startOfCompile3RecordLength;
+                writer.Write(checked((ushort)compile3RecordSize));
+                writer.Flush();
+                writer.BaseStream.Position = currentPosition;
+            }
+
+            // Update symbol table size
+            long symbolTableSize = writer.BaseStream.Position - startOfSymbolTableOffset;
+            writer.BaseStream.Position = startOfSymbolTablePosition;
+            writer.Write(checked((uint)symbolTableSize));
+            writer.Flush();
+
+            // Write symbol table into pdb file
+            byte[] symbolTableArray = symbolStream.ToArray();
+            _ngenWriter.ModAddSymbols(_pdbMod, symbolTableArray, symbolTableArray.Length);
         }
     }
 }

@@ -23,7 +23,7 @@ namespace System.Buffers.Text.Tests
         [InlineData("x99", 'x', StandardFormat.MaxPrecision)]
         [InlineData(null, default(char), default(byte))]
         [InlineData("", default(char), default(byte))]
-        public static void StandardFormatParseString(string formatString, char expectedSymbol, byte expectedPrecision)
+        public static void StandardFormatParseString(string? formatString, char expectedSymbol, byte expectedPrecision)
         {
             StandardFormat format = StandardFormat.Parse(formatString);
             Assert.Equal(expectedSymbol, format.Symbol);
@@ -63,7 +63,7 @@ namespace System.Buffers.Text.Tests
         [InlineData("G$", default(char), default(byte), false)]
         [InlineData("Ga", default(char), default(byte), false)]
         [InlineData("G100", default(char), default(byte), false)]
-        public static void StandardFormatTryParse(string formatString, char expectedSymbol, byte expectedPrecision, bool expectedResult)
+        public static void StandardFormatTryParse(string? formatString, char expectedSymbol, byte expectedPrecision, bool expectedResult)
         {
             bool result = StandardFormat.TryParse(formatString, out StandardFormat format);
             Assert.Equal(expectedSymbol, format.Symbol);
@@ -179,6 +179,7 @@ namespace System.Buffers.Text.Tests
             const byte BadPrecision = 100;
 
             StandardFormat format = default;
+            // SAFETY: To be audited
             unsafe
             {
                 // We're aiming for the Precision field but we don't know where it is so nuke 'em all.

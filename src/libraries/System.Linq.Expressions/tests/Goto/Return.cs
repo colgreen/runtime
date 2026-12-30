@@ -172,7 +172,7 @@ namespace System.Linq.Expressions.Tests
         }
 
         [Fact]
-        public void UpdateDiferentValueIsDifferent()
+        public void UpdateDifferentValueIsDifferent()
         {
             LabelTarget target = Expression.Label(typeof(int));
             GotoExpression ret = Expression.Return(target, Expression.Constant(0));
@@ -295,7 +295,6 @@ namespace System.Linq.Expressions.Tests
         }
 
         [Theory, ClassData(typeof(CompilationTypes))]
-        [ActiveIssue("https://github.com/mono/mono/issues/14919", TestRuntimes.Mono)]
         public void TailCallThenReturn(bool useInterpreter)
         {
             LabelTarget target = Expression.Label();

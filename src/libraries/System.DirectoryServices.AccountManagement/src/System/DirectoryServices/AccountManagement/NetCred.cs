@@ -4,9 +4,9 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Net;
 
 namespace System.DirectoryServices.AccountManagement
 {
@@ -54,7 +54,7 @@ namespace System.DirectoryServices.AccountManagement
             }
         }
 
-        private unsafe void SplitUsername(string username, ref string parsedUserName, ref string parsedDomainName)
+        private void SplitUsername(string username, ref string parsedUserName, ref string parsedDomainName)
         {
             // If the user has passed null creds then parsed components should also be null.
             if (username == null)
@@ -66,15 +66,20 @@ namespace System.DirectoryServices.AccountManagement
 
             // Logon user expects the username in UPN or to have the username and domain split to the separate parameters.
             // It does not work properly with NT4 style name formats.  This function will put the username in the proper format.
-            fixed (char* splitUsername = new char[UnsafeNativeMethods.CRED_MAX_USERNAME_LENGTH])
-            fixed (char* splitDomain = new char[UnsafeNativeMethods.CRED_MAX_DOMAIN_TARGET_LENGTH])
+            fixed (char* splitUsername = new char[Interop.Credui.CRED_MAX_USERNAME_LENGTH])
+            fixed (char* splitDomain = new char[Interop.Credui.CRED_MAX_DOMAIN_TARGET_LENGTH])
             {
-                int result = UnsafeNativeMethods.CredUIParseUserName(
-                                                     username,
-                                                     splitUsername,
-                                                     UnsafeNativeMethods.CRED_MAX_USERNAME_LENGTH,
-                                                     splitDomain,
-                                                     UnsafeNativeMethods.CRED_MAX_DOMAIN_TARGET_LENGTH);
+                int result;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    result = Interop.Credui.CredUIParseUserName(
+                                                         username,
+                                                         splitUsername,
+                                                         Interop.Credui.CRED_MAX_USERNAME_LENGTH,
+                                                         splitDomain,
+                                                         Interop.Credui.CRED_MAX_DOMAIN_TARGET_LENGTH);
+                }
 
                 // If CredUiParseUsername fails then username format must have been in a format it does not expect.
                 // Just pass then entire username as the user passed it with a null domain string.
@@ -85,8 +90,12 @@ namespace System.DirectoryServices.AccountManagement
                 }
                 else
                 {
-                    parsedDomainName = new string(splitDomain);
-                    parsedUserName = new string(splitUsername);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        parsedDomainName = new string(splitDomain);
+                        parsedUserName = new string(splitUsername);
+                    }
                 }
             }
         }

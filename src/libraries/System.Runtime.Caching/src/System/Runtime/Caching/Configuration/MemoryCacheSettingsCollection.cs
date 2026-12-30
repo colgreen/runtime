@@ -3,13 +3,9 @@
 
 using System;
 using System.Configuration;
-using System.Runtime.Versioning;
 
 namespace System.Runtime.Caching.Configuration
 {
-#if NET5_0_OR_GREATER
-    [UnsupportedOSPlatform("browser")]
-#endif
     [ConfigurationCollection(typeof(MemoryCacheElement),
     CollectionType = ConfigurationElementCollectionType.AddRemoveClearMap)]
     internal sealed class MemoryCacheSettingsCollection : ConfigurationElementCollection

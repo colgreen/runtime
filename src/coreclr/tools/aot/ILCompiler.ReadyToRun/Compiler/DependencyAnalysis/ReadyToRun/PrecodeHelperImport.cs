@@ -17,12 +17,17 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
         {
         }
 
+        public PrecodeHelperImport(ImportSectionNode section, Signature signature)
+            : base(section, signature)
+        {
+        }
+
         protected override string GetName(NodeFactory factory)
         {
             return "PrecodeHelperImport->" + ImportSignature.GetMangledName(factory.NameMangler);
         }
 
-        public override int ClassCode => 667823013;
+        public override int ClassCode => 667823012;
 
         public override void EncodeData(ref ObjectDataBuilder dataBuilder, NodeFactory factory, bool relocsOnly)
         {

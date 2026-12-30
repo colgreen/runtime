@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
 
 internal static partial class Interop
 {
@@ -11,7 +12,7 @@ internal static partial class Interop
     {
         // These values were defined in src/Native/System.Native/fxerrno.h
         //
-        // They compare against values obtained via Interop.Sys.GetLastError() not Marshal.GetLastWin32Error()
+        // They compare against values obtained via Interop.Sys.GetLastError() not Marshal.GetLastPInvokeError()
         // which obtains the raw errno that varies between unixes. The strong typing as an enum is meant to
         // prevent confusing the two. Casting to or from int is suspect. Use GetLastErrorInfo() if you need to
         // correlate these to the underlying platform values or obtain the corresponding error message.
@@ -120,7 +121,11 @@ internal static partial class Interop
 
         internal ErrorInfo(int errno)
         {
-            _error = Interop.Sys.ConvertErrorPlatformToPal(errno);
+            // SAFETY: To be audited
+            unsafe
+            {
+                _error = Interop.Sys.ConvertErrorPlatformToPal(errno);
+            }
             _rawErrno = errno;
         }
 
@@ -137,7 +142,14 @@ internal static partial class Interop
 
         internal int RawErrno
         {
-            get { return _rawErrno == -1 ? (_rawErrno = Interop.Sys.ConvertErrorPalToPlatform(_error)) : _rawErrno; }
+            get
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return _rawErrno == -1 ? (_rawErrno = Interop.Sys.ConvertErrorPalToPlatform(_error)) : _rawErrno;
+                }
+            }
         }
 
         internal string GetErrorMessage()
@@ -155,53 +167,66 @@ internal static partial class Interop
     {
         internal static Error GetLastError()
         {
-            return ConvertErrorPlatformToPal(Marshal.GetLastWin32Error());
+            // SAFETY: To be audited
+            unsafe
+            {
+                return ConvertErrorPlatformToPal(Marshal.GetLastPInvokeError());
+            }
         }
 
         internal static ErrorInfo GetLastErrorInfo()
         {
-            return new ErrorInfo(Marshal.GetLastWin32Error());
+            return new ErrorInfo(Marshal.GetLastPInvokeError());
         }
 
-        internal static unsafe string StrError(int platformErrno)
+        internal static string StrError(int platformErrno)
         {
-            int maxBufferLength = 1024; // should be long enough for most any UNIX error
-            byte* buffer = stackalloc byte[maxBufferLength];
-            byte* message = StrErrorR(platformErrno, buffer, maxBufferLength);
+            const int MaxBufferLength = 1024; // should be long enough for most any UNIX error
+            byte* buffer = stackalloc byte[MaxBufferLength];
+            byte* message;
+            // SAFETY: To be audited
+            unsafe
+            {
+                message = StrErrorR(platformErrno, buffer, MaxBufferLength);
+            }
 
             if (message == null)
             {
                 // This means the buffer was not large enough, but still contains
                 // as much of the error message as possible and is guaranteed to
                 // be null-terminated. We're not currently resizing/retrying because
-                // maxBufferLength is large enough in practice, but we could do
+                // MaxBufferLength is large enough in practice, but we could do
                 // so here in the future if necessary.
                 message = buffer;
             }
 
-            return Marshal.PtrToStringAnsi((IntPtr)message)!;
+            // SAFETY: To be audited
+            unsafe
+            {
+                return Utf8StringMarshaller.ConvertToManaged(message)!;
+            }
         }
 
 #if SERIAL_PORTS
-        [DllImport(Libraries.IOPortsNative, EntryPoint = "SystemIoPortsNative_ConvertErrorPlatformToPal")]
-        internal static extern Error ConvertErrorPlatformToPal(int platformErrno);
+        [LibraryImport(Libraries.IOPortsNative, EntryPoint = "SystemIoPortsNative_ConvertErrorPlatformToPal")]
+        internal static unsafe partial Error ConvertErrorPlatformToPal(int platformErrno);
 
-        [DllImport(Libraries.IOPortsNative, EntryPoint = "SystemIoPortsNative_ConvertErrorPalToPlatform")]
-        internal static extern int ConvertErrorPalToPlatform(Error error);
+        [LibraryImport(Libraries.IOPortsNative, EntryPoint = "SystemIoPortsNative_ConvertErrorPalToPlatform")]
+        internal static unsafe partial int ConvertErrorPalToPlatform(Error error);
 
-        [DllImport(Libraries.IOPortsNative, EntryPoint = "SystemIoPortsNative_StrErrorR")]
-        private static extern unsafe byte* StrErrorR(int platformErrno, byte* buffer, int bufferSize);
+        [LibraryImport(Libraries.IOPortsNative, EntryPoint = "SystemIoPortsNative_StrErrorR")]
+        private static unsafe partial byte* StrErrorR(int platformErrno, byte* buffer, int bufferSize);
 #else
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_ConvertErrorPlatformToPal")]
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_ConvertErrorPlatformToPal")]
         [SuppressGCTransition]
-        internal static extern Error ConvertErrorPlatformToPal(int platformErrno);
+        internal static unsafe partial Error ConvertErrorPlatformToPal(int platformErrno);
 
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_ConvertErrorPalToPlatform")]
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_ConvertErrorPalToPlatform")]
         [SuppressGCTransition]
-        internal static extern int ConvertErrorPalToPlatform(Error error);
+        internal static unsafe partial int ConvertErrorPalToPlatform(Error error);
 
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_StrErrorR")]
-        private static extern unsafe byte* StrErrorR(int platformErrno, byte* buffer, int bufferSize);
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_StrErrorR")]
+        private static unsafe partial byte* StrErrorR(int platformErrno, byte* buffer, int bufferSize);
 #endif
     }
 }

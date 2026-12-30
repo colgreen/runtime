@@ -11,7 +11,7 @@
 /*
  *  Include Files
  */
-#include "eecontract.h"
+#include <contract.h>
 #include "argslot.h"
 #include "vars.hpp"
 #include "cor.h"
@@ -33,7 +33,6 @@
  *  Forward declarations
  */
 class   AppDomain;
-class   ArrayClass;
 class   ArrayMethodDesc;
 class   Assembly;
 class   ClassLoader;
@@ -42,16 +41,13 @@ class   EEClass;
 class   LayoutEEClass;
 class   EnCFieldDesc;
 class   FieldDesc;
-struct  LayoutRawFieldInfo;
 class   MetaSig;
 class   MethodDesc;
 class   MethodDescChunk;
 class   MethodNameHash;
 class   MethodTable;
 class   Module;
-struct  ModuleCtorInfo;
 class   Object;
-class   Stub;
 class   Substitution;
 class   SystemDomain;
 class   TypeHandle;
@@ -148,9 +144,6 @@ typedef struct
 //*******************************************************************************
 struct InterfaceInfo_t
 {
-#ifdef DACCESS_COMPILE
-    friend class NativeImageDumper;
-#endif
     enum {
         interface_declared_on_class = 0x1,
         interface_implemented_on_parent = 0x2,
@@ -316,7 +309,6 @@ private:
          // Com Interop, ComWrapper classes extend from ComObject
         BOOL fIsComObjectType;                  // whether this class is an instance of ComObject class
 
-        BOOL fIsMngStandardItf;                 // Set to true if the interface is a manages standard interface.
         BOOL fComEventItfType;                  // Set to true if the class is a special COM event interface.
 
         BOOL fIsValueClass;
@@ -354,6 +346,7 @@ private:
 
         DispatchMapBuilder *pDispatchMapBuilder;
 
+#ifndef DACCESS_COMPILE
         MethodDesc* GetMethodDescForSlot(WORD slot)
         {
             CONTRACTL
@@ -366,9 +359,10 @@ private:
             if (pVtable[slot] != NULL && pVtableMD[slot] == NULL)
                 pVtableMD[slot] = pParentMethodTable->GetMethodDescForSlot(slot);
             _ASSERTE((pVtable[slot] == NULL) ||
-                (MethodTable::GetMethodDescForSlotAddress(pVtable[slot]) == pVtableMD[slot]));
+                (NonVirtualEntry2MethodDesc(pVtable[slot]) == pVtableMD[slot]));
             return pVtableMD[slot];
         }
+#endif // DACCESS_COMPILE
 
         void SetMethodDescForSlot(WORD slot, MethodDesc* pMD)
         {

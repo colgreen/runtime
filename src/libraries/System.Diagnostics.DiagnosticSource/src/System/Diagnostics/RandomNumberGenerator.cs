@@ -8,26 +8,12 @@ namespace System.Diagnostics
     /// </summary>
     internal sealed class RandomNumberGenerator
     {
-        [ThreadStatic] private static RandomNumberGenerator? t_random;
-
         private ulong _s0, _s1, _s2, _s3;
 
-        public static RandomNumberGenerator Current
-        {
-            get
-            {
-                if (t_random == null)
-                {
-                    t_random = new RandomNumberGenerator();
-                }
-                return t_random;
-            }
-        }
+        [field: ThreadStatic]
+        public static RandomNumberGenerator Current => field ??= new();
 
-#if ALLOW_PARTIALLY_TRUSTED_CALLERS
-        [System.Security.SecuritySafeCriticalAttribute]
-#endif
-        public unsafe RandomNumberGenerator()
+        public RandomNumberGenerator()
         {
             do
             {
@@ -35,10 +21,14 @@ namespace System.Diagnostics
                 Guid g2 = Guid.NewGuid();
                 ulong* g1p = (ulong*)&g1;
                 ulong* g2p = (ulong*)&g2;
-                _s0 = *g1p;
-                _s1 = *(g1p + 1);
-                _s2 = *g2p;
-                _s3 = *(g2p + 1);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    _s0 = *g1p;
+                    _s1 = *(g1p + 1);
+                    _s2 = *g2p;
+                    _s3 = *(g2p + 1);
+                }
 
                 // Guid uses the 4 most significant bits of the first long as the version which would be fixed and not randomized.
                 // and uses 2 other bits in the second long for variants which would be fixed and not randomized too.
@@ -51,7 +41,7 @@ namespace System.Diagnostics
             while ((_s0 | _s1 | _s2 | _s3) == 0);
         }
 
-        private ulong Rol64(ulong x, int k) => (x << k) | (x >> (64 - k));
+        private static ulong Rol64(ulong x, int k) => (x << k) | (x >> (64 - k));
 
         public long Next()
         {

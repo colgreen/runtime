@@ -8,7 +8,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.Caching.Configuration;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using System.Security;
 using System.Threading;
 
@@ -30,26 +29,20 @@ namespace System.Runtime.Caching
         private int _lastTrimPercent;
         private DateTime _lastTrimTime;
         private int _pollingInterval;
-        private GCHandleRef<Timer> _timerHandleRef;
+        private GCHandleRef<Timer>? _timerHandleRef;
         private readonly object _timerLock;
         private long _totalCountBeforeTrim;
 
         private CacheMemoryMonitor _cacheMemoryMonitor;
         private readonly MemoryCache _memoryCache;
         private readonly PhysicalMemoryMonitor _physicalMemoryMonitor;
-#if NET5_0_OR_GREATER
-        [UnsupportedOSPlatformGuard("browser")]
-        private static bool _configSupported => !OperatingSystem.IsBrowser();
+#if NET
+        private static bool ConfigSupported => !OperatingSystem.IsBrowser() && !OperatingSystem.IsWasi();
 #else
-        private static bool _configSupported => true;
+        private static bool ConfigSupported => true;
 #endif
 
         // private
-
-        private MemoryCacheStatistics()
-        {
-            //hide default ctor
-        }
 
         private void AdjustTimer()
         {
@@ -97,7 +90,7 @@ namespace System.Runtime.Caching
         }
 
         // timer callback
-        private void CacheManagerTimerCallback(object state)
+        private void CacheManagerTimerCallback(object? state)
         {
             CacheManagerThread(0);
         }
@@ -121,19 +114,19 @@ namespace System.Runtime.Caching
             }
         }
 
-        private void InitializeConfiguration(NameValueCollection config)
+        private void InitializeConfiguration(NameValueCollection? config)
         {
-            MemoryCacheElement element = null;
-            if (!_memoryCache.ConfigLess && _configSupported)
+            MemoryCacheElement? element = null;
+            if (!_memoryCache.ConfigLess && ConfigSupported)
             {
-                MemoryCacheSection section = ConfigurationManager.GetSection("system.runtime.caching/memoryCache") as MemoryCacheSection;
+                MemoryCacheSection? section = ConfigurationManager.GetSection("system.runtime.caching/memoryCache") as MemoryCacheSection;
                 if (section != null)
                 {
                     element = section.NamedCaches[_memoryCache.Name];
                 }
             }
 
-            if (element != null && _configSupported)
+            if (element != null && ConfigSupported)
             {
                 _configCacheMemoryLimitMegabytes = element.CacheMemoryLimitMegabytes;
                 _configPhysicalMemoryLimitPercentage = element.PhysicalMemoryLimitPercentage;
@@ -153,7 +146,7 @@ namespace System.Runtime.Caching
                 _configCacheMemoryLimitMegabytes = ConfigUtil.GetIntValue(config, ConfigUtil.CacheMemoryLimitMegabytes, _configCacheMemoryLimitMegabytes, true, int.MaxValue);
                 _configPhysicalMemoryLimitPercentage = ConfigUtil.GetIntValue(config, ConfigUtil.PhysicalMemoryLimitPercentage, _configPhysicalMemoryLimitPercentage, true, 100);
             }
-#if !NETCOREAPP3_1_OR_GREATER
+#if !NET
             if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && _configPhysicalMemoryLimitPercentage > 0)
             {
                 throw new PlatformNotSupportedException(SR.PlatformNotSupported_PhysicalMemoryLimitPercentage);
@@ -161,6 +154,7 @@ namespace System.Runtime.Caching
 #endif
         }
 
+        [MemberNotNull(nameof(_cacheMemoryMonitor))]
         private void InitDisposableMembers()
         {
             bool dispose = true;
@@ -253,7 +247,7 @@ namespace System.Runtime.Caching
             }
         }
 
-        internal MemoryCacheStatistics(MemoryCache memoryCache, NameValueCollection config)
+        internal MemoryCacheStatistics(MemoryCache memoryCache, NameValueCollection? config)
         {
             _memoryCache = memoryCache;
             _lastTrimGen2Count = -1;
@@ -319,6 +313,12 @@ namespace System.Runtime.Caching
 #endif
                 return trimmedOrExpired;
             }
+            catch (ObjectDisposedException)
+            {
+                // There is a small window for _memoryCache to be disposed after we check our own
+                // disposed bit. No big deal.
+                return 0;
+            }
             finally
             {
                 Interlocked.Exchange(ref _inCacheManagerThread, 0);
@@ -331,7 +331,7 @@ namespace System.Runtime.Caching
             {
                 lock (_timerLock)
                 {
-                    GCHandleRef<Timer> timerHandleRef = _timerHandleRef;
+                    GCHandleRef<Timer>? timerHandleRef = _timerHandleRef;
                     if (timerHandleRef != null && Interlocked.CompareExchange(ref _timerHandleRef, null, timerHandleRef) == timerHandleRef)
                     {
                         timerHandleRef.Dispose();
@@ -342,10 +342,7 @@ namespace System.Runtime.Caching
                 {
                     Thread.Sleep(100);
                 }
-                if (_cacheMemoryMonitor != null)
-                {
-                    _cacheMemoryMonitor.Dispose();
-                }
+                _cacheMemoryMonitor?.Dispose();
                 // Don't need to call GC.SuppressFinalize(this) for sealed types without finalizers.
             }
         }

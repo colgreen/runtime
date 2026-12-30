@@ -4,14 +4,9 @@
 // WARNING: This file is generated and should not be modified directly.
 // Instead, modify HtmlRawTextWriterGenerator.ttinclude
 
-#nullable disable
-using System;
-using System.IO;
-using System.Text;
-using System.Xml;
-using System.Xml.Schema;
 using System.Diagnostics;
-using MS.Internal.Xml;
+using System.Diagnostics.CodeAnalysis;
+using System.IO;
 
 namespace System.Xml
 {
@@ -24,11 +19,8 @@ namespace System.Xml
         private bool _endsWithAmpersand;
         private byte[] _uriEscapingBuffer;
 
-        private string _mediaType;
+        private string? _mediaType;
         private bool _doNotEscapeUriAttributes;
-
-        protected static TernaryTreeReadOnly _elementPropertySearch;
-        protected static TernaryTreeReadOnly _attributePropertySearch;
 
         private const int StackIncrement = 10;
 
@@ -53,11 +45,11 @@ namespace System.Xml
         }
 
         /// Html rules allow public ID without system ID and always output "html"
-        public override void WriteDocType(string name, string pubid, string sysid, string subset)
+        public override void WriteDocType(string name, string? pubid, string? sysid, string? subset)
         {
             Debug.Assert(name != null && name.Length > 0);
 
-            if (_trackTextContent && _inTextContent != false) { ChangeTextContentMark(false); }
+            if (_trackTextContent && _inTextContent) { ChangeTextContentMark(false); }
 
             RawText("<!DOCTYPE ");
 
@@ -100,9 +92,9 @@ namespace System.Xml
         }
 
         // For the HTML element, it should call this method with ns and prefix as String.Empty
-        public override void WriteStartElement(string prefix, string localName, string ns)
+        public override void WriteStartElement(string? prefix, string localName, string? ns)
         {
-            Debug.Assert(localName != null && localName.Length != 0 && prefix != null && ns != null);
+            Debug.Assert(!string.IsNullOrEmpty(localName) && prefix != null && ns != null);
 
             _elementScope.Push((byte)_currentElementProperties);
 
@@ -110,9 +102,9 @@ namespace System.Xml
             {
                 Debug.Assert(prefix.Length == 0);
 
-                if (_trackTextContent && _inTextContent != false) { ChangeTextContentMark(false); }
+                if (_trackTextContent && _inTextContent) { ChangeTextContentMark(false); }
 
-                _currentElementProperties = (ElementProperties)_elementPropertySearch.FindCaseInsensitiveString(localName);
+                _currentElementProperties = TernaryTreeReadOnly.FindElementProperty(localName);
                 base._bufChars[_bufPos++] = (char)'<';
                 base.RawText(localName);
                 base._attrEndPos = _bufPos;
@@ -150,7 +142,7 @@ namespace System.Xml
             {
                 Debug.Assert(prefix.Length == 0);
 
-                if (_trackTextContent && _inTextContent != false) { ChangeTextContentMark(false); }
+                if (_trackTextContent && _inTextContent) { ChangeTextContentMark(false); }
 
                 if ((_currentElementProperties & ElementProperties.EMPTY) == 0)
                 {
@@ -175,7 +167,7 @@ namespace System.Xml
             {
                 Debug.Assert(prefix.Length == 0);
 
-                if (_trackTextContent && _inTextContent != false) { ChangeTextContentMark(false); }
+                if (_trackTextContent && _inTextContent) { ChangeTextContentMark(false); }
 
                 if ((_currentElementProperties & ElementProperties.EMPTY) == 0)
                 {
@@ -291,15 +283,15 @@ namespace System.Xml
         //          output amp;
         //     }
         //
-        public override void WriteStartAttribute(string prefix, string localName, string ns)
+        public override void WriteStartAttribute(string? prefix, string localName, string? ns)
         {
-            Debug.Assert(localName != null && localName.Length != 0 && prefix != null && ns != null);
+            Debug.Assert(!string.IsNullOrEmpty(localName) && prefix != null && ns != null);
 
             if (ns.Length == 0)
             {
                 Debug.Assert(prefix.Length == 0);
 
-                if (_trackTextContent && _inTextContent != false) { ChangeTextContentMark(false); }
+                if (_trackTextContent && _inTextContent) { ChangeTextContentMark(false); }
 
                 if (base._attrEndPos == _bufPos)
                 {
@@ -309,7 +301,7 @@ namespace System.Xml
 
                 if ((_currentElementProperties & (ElementProperties.BOOL_PARENT | ElementProperties.URI_PARENT | ElementProperties.NAME_PARENT)) != 0)
                 {
-                    _currentAttributeProperties = (AttributeProperties)_attributePropertySearch.FindCaseInsensitiveString(localName) &
+                    _currentAttributeProperties = TernaryTreeReadOnly.FindAttributeProperty(localName) &
                                                  (AttributeProperties)_currentElementProperties;
 
                     if ((_currentAttributeProperties & AttributeProperties.BOOLEAN) != 0)
@@ -350,7 +342,7 @@ namespace System.Xml
                     _endsWithAmpersand = false;
                 }
 
-                if (_trackTextContent && _inTextContent != false) { ChangeTextContentMark(false); }
+                if (_trackTextContent && _inTextContent) { ChangeTextContentMark(false); }
 
                 base._bufChars[_bufPos++] = (char)'"';
             }
@@ -359,11 +351,11 @@ namespace System.Xml
         }
 
         // HTML PI's use ">" to terminate rather than "?>".
-        public override void WriteProcessingInstruction(string target, string text)
+        public override void WriteProcessingInstruction(string target, string? text)
         {
-            Debug.Assert(target != null && target.Length != 0 && text != null);
+            Debug.Assert(!string.IsNullOrEmpty(target) && text != null);
 
-            if (_trackTextContent && _inTextContent != false) { ChangeTextContentMark(false); }
+            if (_trackTextContent && _inTextContent) { ChangeTextContentMark(false); }
 
             _bufChars[base._bufPos++] = (char)'<';
             _bufChars[base._bufPos++] = (char)'?';
@@ -381,22 +373,30 @@ namespace System.Xml
         }
 
         // Serialize either attribute or element text using HTML rules.
-        public override unsafe void WriteString(string text)
+        public override void WriteString(string? text)
         {
             Debug.Assert(text != null);
 
-            if (_trackTextContent && _inTextContent != true) { ChangeTextContentMark(true); }
+            if (_trackTextContent && !_inTextContent) { ChangeTextContentMark(true); }
 
             fixed (char* pSrc = text)
             {
                 char* pSrcEnd = pSrc + text.Length;
                 if (base._inAttributeValue)
                 {
-                    WriteHtmlAttributeTextBlock(pSrc, pSrcEnd);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        WriteHtmlAttributeTextBlock(pSrc, pSrcEnd);
+                    }
                 }
                 else
                 {
-                    WriteHtmlElementTextBlock(pSrc, pSrcEnd);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        WriteHtmlElementTextBlock(pSrc, pSrcEnd);
+                    }
                 }
             }
         }
@@ -416,23 +416,31 @@ namespace System.Xml
             throw new InvalidOperationException(SR.Xml_InvalidOperation);
         }
 
-        public override unsafe void WriteChars(char[] buffer, int index, int count)
+        public override void WriteChars(char[] buffer, int index, int count)
         {
             Debug.Assert(buffer != null);
             Debug.Assert(index >= 0);
             Debug.Assert(count >= 0 && index + count <= buffer.Length);
 
-            if (_trackTextContent && _inTextContent != true) { ChangeTextContentMark(true); }
+            if (_trackTextContent && !_inTextContent) { ChangeTextContentMark(true); }
 
             fixed (char* pSrcBegin = &buffer[index])
             {
                 if (_inAttributeValue)
                 {
-                    WriteAttributeTextBlock(pSrcBegin, pSrcBegin + count);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        WriteAttributeTextBlock(pSrcBegin, pSrcBegin + count);
+                    }
                 }
                 else
                 {
-                    WriteElementTextBlock(pSrcBegin, pSrcBegin + count);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        WriteElementTextBlock(pSrcBegin, pSrcBegin + count);
+                    }
                 }
             }
         }
@@ -441,18 +449,13 @@ namespace System.Xml
         // Private methods
         //
 
+        [MemberNotNull(nameof(_elementScope))]
+        [MemberNotNull(nameof(_uriEscapingBuffer))]
         private void Init(XmlWriterSettings settings)
         {
             Debug.Assert((int)ElementProperties.URI_PARENT == (int)AttributeProperties.URI);
             Debug.Assert((int)ElementProperties.BOOL_PARENT == (int)AttributeProperties.BOOLEAN);
             Debug.Assert((int)ElementProperties.NAME_PARENT == (int)AttributeProperties.NAME);
-
-            if (_elementPropertySearch == null)
-            {
-                // _elementPropertySearch should be init last for the mutli thread safe situation.
-                _attributePropertySearch = new TernaryTreeReadOnly(HtmlTernaryTree.htmlAttributes);
-                _elementPropertySearch = new TernaryTreeReadOnly(HtmlTernaryTree.htmlElements);
-            }
 
             _elementScope = new ByteStack(StackIncrement);
             _uriEscapingBuffer = new byte[5];
@@ -466,15 +469,12 @@ namespace System.Xml
         {
             base.RawText("<META http-equiv=\"Content-Type\"");
 
-            if (_mediaType == null)
-            {
-                _mediaType = "text/html";
-            }
+            _mediaType ??= "text/html";
 
             base.RawText(" content=\"");
             base.RawText(_mediaType);
             base.RawText("; charset=");
-            base.RawText(base._encoding.WebName);
+            base.RawText(base._encoding!.WebName);
             base.RawText("\">");
         }
 
@@ -491,11 +491,19 @@ namespace System.Xml
         {
             if ((_currentElementProperties & ElementProperties.NO_ENTITIES) != 0)
             {
-                base.RawText(pSrc, pSrcEnd);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    base.RawText(pSrc, pSrcEnd);
+                }
             }
             else
             {
-                base.WriteElementTextBlock(pSrc, pSrcEnd);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    base.WriteElementTextBlock(pSrc, pSrcEnd);
+                }
             }
         }
 
@@ -511,20 +519,36 @@ namespace System.Xml
 
                 if ((_currentAttributeProperties & (AttributeProperties.URI | AttributeProperties.NAME)) != 0 && !_doNotEscapeUriAttributes)
                 {
-                    WriteUriAttributeText(pSrc, pSrcEnd);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        WriteUriAttributeText(pSrc, pSrcEnd);
+                    }
                 }
                 else
                 {
-                    WriteHtmlAttributeText(pSrc, pSrcEnd);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        WriteHtmlAttributeText(pSrc, pSrcEnd);
+                    }
                 }
             }
             else if ((_currentElementProperties & ElementProperties.HAS_NS) != 0)
             {
-                base.WriteAttributeTextBlock(pSrc, pSrcEnd);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    base.WriteAttributeTextBlock(pSrc, pSrcEnd);
+                }
             }
             else
             {
-                WriteHtmlAttributeText(pSrc, pSrcEnd);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    WriteHtmlAttributeText(pSrc, pSrcEnd);
+                }
             }
         }
 
@@ -552,9 +576,13 @@ namespace System.Xml
         {
             if (_endsWithAmpersand)
             {
-                if (pSrcEnd - pSrc > 0 && pSrc[0] != '{')
+                // SAFETY: To be audited
+                unsafe
                 {
-                    OutputRestAmps();
+                    if (pSrcEnd - pSrc > 0 && pSrc[0] != '{')
+                    {
+                        OutputRestAmps();
+                    }
                 }
                 _endsWithAmpersand = false;
             }
@@ -572,10 +600,14 @@ namespace System.Xml
                         pDstEnd = pDstBegin + _bufLen;
                     }
 
-                    while (pDst < pDstEnd && XmlCharType.IsAttributeValueChar((char)(ch = *pSrc)))
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        *pDst++ = (char)ch;
-                        pSrc++;
+                        while (pDst < pDstEnd && XmlCharType.IsAttributeValueChar((char)(ch = *pSrc)))
+                        {
+                            *pDst++ = (char)ch;
+                            pSrc++;
+                        }
                     }
                     Debug.Assert(pSrc <= pSrcEnd);
 
@@ -598,36 +630,64 @@ namespace System.Xml
                     switch (ch)
                     {
                         case '&':
-                            if (pSrc + 1 == pSrcEnd)
+                            // SAFETY: To be audited
+                            unsafe
                             {
-                                _endsWithAmpersand = true;
+                                if (pSrc + 1 == pSrcEnd)
+                                {
+                                    _endsWithAmpersand = true;
+                                }
+                                else if (pSrc[1] != '{')
+                                {
+                                    pDst = AmpEntity(pDst);
+                                    break;
+                                }
                             }
-                            else if (pSrc[1] != '{')
+                            // SAFETY: To be audited
+                            unsafe
                             {
-                                pDst = AmpEntity(pDst);
-                                break;
+                                *pDst++ = (char)ch;
                             }
-                            *pDst++ = (char)ch;
                             break;
                         case '"':
-                            pDst = QuoteEntity(pDst);
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                pDst = QuoteEntity(pDst);
+                            }
                             break;
                         case '<':
                         case '>':
                         case '\'':
                         case (char)0x9:
-                            *pDst++ = (char)ch;
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                *pDst++ = (char)ch;
+                            }
                             break;
                         case (char)0xD:
                             // do not normalize new lines in attributes - just escape them
-                            pDst = CarriageReturnEntity(pDst);
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                pDst = CarriageReturnEntity(pDst);
+                            }
                             break;
                         case (char)0xA:
                             // do not normalize new lines in attributes - just escape them
-                            pDst = LineFeedEntity(pDst);
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                pDst = LineFeedEntity(pDst);
+                            }
                             break;
                         default:
-                            EncodeChar(ref pSrc, pSrcEnd, ref pDst);
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                EncodeChar(ref pSrc, pSrcEnd, ref pDst);
+                            }
                             continue;
                     }
                     pSrc++;
@@ -640,9 +700,13 @@ namespace System.Xml
         {
             if (_endsWithAmpersand)
             {
-                if (pSrcEnd - pSrc > 0 && pSrc[0] != '{')
+                // SAFETY: To be audited
+                unsafe
                 {
-                    OutputRestAmps();
+                    if (pSrcEnd - pSrc > 0 && pSrc[0] != '{')
+                    {
+                        OutputRestAmps();
+                    }
                 }
                 _endsWithAmpersand = false;
             }
@@ -660,10 +724,14 @@ namespace System.Xml
                         pDstEnd = pDstBegin + _bufLen;
                     }
 
-                    while (pDst < pDstEnd && (XmlCharType.IsAttributeValueChar((char)(ch = *pSrc)) && ch < 0x80))
+                    // SAFETY: To be audited
+                    unsafe
                     {
-                        *pDst++ = (char)ch;
-                        pSrc++;
+                        while (pDst < pDstEnd && XmlCharType.IsAttributeValueChar((char)(ch = *pSrc)) && ch < 0x80)
+                        {
+                            *pDst++ = (char)ch;
+                            pSrc++;
+                        }
                     }
                     Debug.Assert(pSrc <= pSrcEnd);
 
@@ -686,33 +754,57 @@ namespace System.Xml
                     switch (ch)
                     {
                         case '&':
-                            if (pSrc + 1 == pSrcEnd)
+                            // SAFETY: To be audited
+                            unsafe
                             {
-                                _endsWithAmpersand = true;
+                                if (pSrc + 1 == pSrcEnd)
+                                {
+                                    _endsWithAmpersand = true;
+                                }
+                                else if (pSrc[1] != '{')
+                                {
+                                    pDst = AmpEntity(pDst);
+                                    break;
+                                }
                             }
-                            else if (pSrc[1] != '{')
+                            // SAFETY: To be audited
+                            unsafe
                             {
-                                pDst = AmpEntity(pDst);
-                                break;
+                                *pDst++ = (char)ch;
                             }
-                            *pDst++ = (char)ch;
                             break;
                         case '"':
-                            pDst = QuoteEntity(pDst);
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                pDst = QuoteEntity(pDst);
+                            }
                             break;
                         case '<':
                         case '>':
                         case '\'':
                         case (char)0x9:
-                            *pDst++ = (char)ch;
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                *pDst++ = (char)ch;
+                            }
                             break;
                         case (char)0xD:
                             // do not normalize new lines in attributes - just escape them
-                            pDst = CarriageReturnEntity(pDst);
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                pDst = CarriageReturnEntity(pDst);
+                            }
                             break;
                         case (char)0xA:
                             // do not normalize new lines in attributes - just escape them
-                            pDst = LineFeedEntity(pDst);
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                pDst = LineFeedEntity(pDst);
+                            }
                             break;
                         default:
                             Debug.Assert(_uriEscapingBuffer?.Length > 0);
@@ -721,13 +813,21 @@ namespace System.Xml
                                 byte* pByte = pUriEscapingBuffer;
                                 byte* pEnd = pByte;
 
-                                XmlUtf8RawTextWriter.CharToUTF8(ref pSrc, pSrcEnd, ref pEnd);
+                                // SAFETY: To be audited
+                                unsafe
+                                {
+                                    XmlUtf8RawTextWriter.CharToUTF8(ref pSrc, pSrcEnd, ref pEnd);
+                                }
 
                                 while (pByte < pEnd)
                                 {
-                                    *pDst++ = (char)'%';
-                                    *pDst++ = (char)HexConverter.ToCharUpper(*pByte >> 4);
-                                    *pDst++ = (char)HexConverter.ToCharUpper(*pByte);
+                                    // SAFETY: To be audited
+                                    unsafe
+                                    {
+                                        *pDst++ = (char)'%';
+                                        *pDst++ = (char)HexConverter.ToCharUpper(*pByte >> 4);
+                                        *pDst++ = (char)HexConverter.ToCharUpper(*pByte);
+                                    }
                                     pByte++;
                                 }
                             }
@@ -819,7 +919,7 @@ namespace System.Xml
         /// <summary>
         /// Serialize the document type declaration.
         /// </summary>
-        public override void WriteDocType(string name, string pubid, string sysid, string subset)
+        public override void WriteDocType(string name, string? pubid, string? sysid, string? subset)
         {
             base.WriteDocType(name, pubid, sysid, subset);
 
@@ -827,11 +927,11 @@ namespace System.Xml
             _endBlockPos = base._bufPos;
         }
 
-        public override void WriteStartElement(string prefix, string localName, string ns)
+        public override void WriteStartElement(string? prefix, string localName, string? ns)
         {
-            Debug.Assert(localName != null && localName.Length != 0 && prefix != null && ns != null);
+            Debug.Assert(!string.IsNullOrEmpty(localName) && prefix != null && ns != null);
 
-            if (_trackTextContent && _inTextContent != false) { ChangeTextContentMark(false); }
+            if (_trackTextContent && _inTextContent) { ChangeTextContentMark(false); }
 
             base._elementScope.Push((byte)base._currentElementProperties);
 
@@ -839,7 +939,7 @@ namespace System.Xml
             {
                 Debug.Assert(prefix.Length == 0);
 
-                base._currentElementProperties = (ElementProperties)_elementPropertySearch.FindCaseInsensitiveString(localName);
+                base._currentElementProperties = TernaryTreeReadOnly.FindElementProperty(localName);
 
                 if (_endBlockPos == base._bufPos && (base._currentElementProperties & ElementProperties.BLOCK_WS) != 0)
                 {
@@ -890,10 +990,10 @@ namespace System.Xml
             }
         }
 
-        internal override void WriteEndElement(string prefix, string localName, string ns)
+        internal override void WriteEndElement(string? prefix, string localName, string? ns)
         {
             bool isBlockWs;
-            Debug.Assert(localName != null && localName.Length != 0 && prefix != null && ns != null);
+            Debug.Assert(!string.IsNullOrEmpty(localName) && prefix != null && ns != null);
 
             _indentLevel--;
 
@@ -922,7 +1022,7 @@ namespace System.Xml
             }
         }
 
-        public override void WriteStartAttribute(string prefix, string localName, string ns)
+        public override void WriteStartAttribute(string? prefix, string localName, string? ns)
         {
             if (_newLineOnAttributes)
             {
@@ -944,6 +1044,7 @@ namespace System.Xml
         //
         // Private methods
         //
+        [MemberNotNull(nameof(_indentChars))]
         private void Init(XmlWriterSettings settings)
         {
             _indentLevel = 0;

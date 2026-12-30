@@ -10,28 +10,38 @@ internal static partial class Interop
 {
     internal static partial class AndroidCrypto
     {
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_EcKeyCreateByOid")]
-        private static extern SafeEcKeyHandle AndroidCryptoNative_EcKeyCreateByOid(string oid);
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_EcKeyCreateByOid", StringMarshalling = StringMarshalling.Utf8)]
+        private static unsafe partial SafeEcKeyHandle AndroidCryptoNative_EcKeyCreateByOid(string oid);
         internal static SafeEcKeyHandle? EcKeyCreateByOid(string oid)
         {
-            SafeEcKeyHandle handle = AndroidCryptoNative_EcKeyCreateByOid(oid);
+            SafeEcKeyHandle handle;
+            // SAFETY: To be audited
+            unsafe
+            {
+                handle = AndroidCryptoNative_EcKeyCreateByOid(oid);
+            }
 
             return handle;
         }
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_EcKeyDestroy")]
-        internal static extern void EcKeyDestroy(IntPtr a);
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_EcKeyDestroy")]
+        internal static unsafe partial void EcKeyDestroy(IntPtr a);
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_EcKeyUpRef")]
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_EcKeyUpRef")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        internal static extern bool EcKeyUpRef(IntPtr r);
+        internal static unsafe partial bool EcKeyUpRef(IntPtr r);
 
-        [DllImport(Libraries.AndroidCryptoNative)]
-        private static extern int AndroidCryptoNative_EcKeyGetSize(SafeEcKeyHandle ecKey, out int keySize);
+        [LibraryImport(Libraries.AndroidCryptoNative)]
+        private static unsafe partial int AndroidCryptoNative_EcKeyGetSize(SafeEcKeyHandle ecKey, out int keySize);
         internal static int EcKeyGetSize(SafeEcKeyHandle key)
         {
             int keySize;
-            int rc = AndroidCryptoNative_EcKeyGetSize(key, out keySize);
+            int rc;
+            // SAFETY: To be audited
+            unsafe
+            {
+                rc = AndroidCryptoNative_EcKeyGetSize(key, out keySize);
+            }
             if (rc == 1)
             {
                 return keySize;
@@ -39,12 +49,18 @@ internal static partial class Interop
             throw new CryptographicException();
         }
 
-        [DllImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_EcKeyGetCurveName")]
-        private static extern int AndroidCryptoNative_EcKeyGetCurveName(SafeEcKeyHandle ecKey, out IntPtr curveName);
+        [LibraryImport(Libraries.AndroidCryptoNative, EntryPoint = "AndroidCryptoNative_EcKeyGetCurveName")]
+        private static unsafe partial int AndroidCryptoNative_EcKeyGetCurveName(SafeEcKeyHandle ecKey, out IntPtr curveName);
 
         internal static string? EcKeyGetCurveName(SafeEcKeyHandle key)
         {
-            int rc = AndroidCryptoNative_EcKeyGetCurveName(key, out IntPtr curveName);
+            IntPtr curveName;
+            int rc;
+            // SAFETY: To be audited
+            unsafe
+            {
+                rc = AndroidCryptoNative_EcKeyGetCurveName(key, out curveName);
+            }
             if (rc == 1)
             {
                 if (curveName == IntPtr.Zero)
@@ -52,8 +68,13 @@ internal static partial class Interop
                     return null;
                 }
 
-                string curveNameStr = Marshal.PtrToStringUni(curveName)!;
-                Marshal.FreeHGlobal(curveName);
+                string curveNameStr;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    curveNameStr = Marshal.PtrToStringUni(curveName)!;
+                    Marshal.FreeHGlobal(curveName);
+                }
                 return curveNameStr;
             }
             throw new CryptographicException();
@@ -61,11 +82,21 @@ internal static partial class Interop
 
         internal static bool EcKeyHasCurveName(SafeEcKeyHandle key)
         {
-            int rc = AndroidCryptoNative_EcKeyGetCurveName(key, out IntPtr curveName);
+            IntPtr curveName;
+            int rc;
+            // SAFETY: To be audited
+            unsafe
+            {
+                rc = AndroidCryptoNative_EcKeyGetCurveName(key, out curveName);
+            }
             if (rc == 1)
             {
                 bool hasName = curveName != IntPtr.Zero;
-                Marshal.FreeHGlobal(curveName);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.FreeHGlobal(curveName);
+                }
                 return hasName;
             }
             throw new CryptographicException();
@@ -88,7 +119,11 @@ namespace System.Security.Cryptography
 
         protected override bool ReleaseHandle()
         {
-            Interop.AndroidCrypto.EcKeyDestroy(handle);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.AndroidCrypto.EcKeyDestroy(handle);
+            }
             SetHandle(IntPtr.Zero);
             return true;
         }
@@ -101,9 +136,14 @@ namespace System.Security.Cryptography
             // that we don't lose a tracked reference in low-memory situations.
             SafeEcKeyHandle safeHandle = new SafeEcKeyHandle();
 
-            if (!Interop.AndroidCrypto.EcKeyUpRef(handle))
+            // SAFETY: To be audited
+            unsafe
             {
-                throw new CryptographicException();
+                if (!Interop.AndroidCrypto.EcKeyUpRef(handle))
+                {
+                    safeHandle.Dispose();
+                    throw new CryptographicException();
+                }
             }
 
             safeHandle.SetHandle(handle);

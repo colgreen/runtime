@@ -1,67 +1,53 @@
-Requirements to build dotnet/runtime on FreeBSD
-=====================
+# Requirements to build dotnet/runtime for FreeBSD
 
-This guide will walk you through the requirements needed to build dotnet/runtime on FreeBSD. We'll start by showing how to set up your environment from scratch.
-Since there is no official build and FreeBSD package, native build on FreeBSD is not trivial. There are generally three options, sorted by ease of use:
-- cross-compile on Linux using Docker
-- cross-compile on Linux using Toolchain
-- build on FreeBSD
+This guide lists the prerequisites for cross-building and native FreeBSD development.
 
+## Docker
 
-Environment
-===========
+The repository's FreeBSD cross-build images contain all required build tools. See the
+[Docker workflow documentation](/docs/workflow/using-docker.md).
 
-These instructions were validated for and on FreeBSD 11.3 and 12.1.
+## Linux Environment
 
-Build using Docker on Linux
----------------------------
+Install the normal [Linux prerequisites](/docs/workflow/requirements/linux-requirements.md), plus:
 
-This is similar to [Linux](linux-requirements.md) instructions. https://github.com/dotnet/dotnet-buildtools-prereqs-docker repro provides images
-with all needed prerequisites to build. As the example bellow may become stale, https://github.com/dotnet/versions/blob/master/build-info/docker/image-info.dotnet-dotnet-buildtools-prereqs-docker-master.json offers list of latest Docker tags.
+* `libarchive-dev`
+* `libbsd-dev`
+* `libbz2-dev`
+* `liblzma-dev`
 
-```sh
-TAG=mcr.microsoft.com/dotnet-buildtools/prereqs:ubuntu-18.04-cross-freebsd-11-20200430154008-a84b0d2
-docker run --rm --volume $(pwd):$(pwd) --workdir $(pwd) --env ROOTFS_DIR=/crossrootfs/x64 -ti  $TAG ./build.sh -cross -os FreeBSD
-```
+These packages are used to construct the FreeBSD cross root filesystem.
 
-Build using Toolchain Setup
----------------------------
-To build FreeBSD images, prerequisites described in [Linux](linux-requirements.md) are needed. Additionally, crossrootfs  for FreeBSD needs to be constructed.
-In order to successfully build FreeBSD crossrootfs, few more packages needs to be installed. Following example is for Ubuntu 18:
-```sh
-apt-get install -y libbz2-dev libz-dev liblzma-dev libarchive-dev libbsd-dev
-```
-With prerequisites for crossrootfs one can run:
-```sh
-./eng/common/cross/build-rootfs.sh freebsd11 $(pwd)/rootfs/freebsd
-```
-After that, FreeBSD build can be started by running
-```
-ROOTFS_DIR=$(pwd)/rootfs/freebsd ./build.sh -cross -os FreeBSD
-```
+## FreeBSD Environment
 
-
-Building on FreeBSD
--------------------
-
-Building dotnet/runtime depends on several tools to be installed.
-
-Install the following packages:
-
-- cmake
-- icu
-- libunwind
-- lttng-ust
-- krb5
-- openssl (optional)
-- ninja (optional, enables building native code with ninja instead of make)
-
-The lines to install all the packages above using package manager.
+Install the build tools and native dependencies with FreeBSD's `pkg`:
 
 ```sh
-sudo pkg install --yes libunwind icu libinotify lttng-ust krb5 cmake openssl ninja
+sudo pkg install --yes \
+  bash \
+  brotli \
+  cmake \
+  dotnet \
+  git \
+  ggrep \
+  icu \
+  krb5 \
+  libinotify \
+  libunwind-devel \
+  llvm \
+  ninja \
+  pkgconf \
+  python \
+  terminfo-db
 ```
 
-Additionally, working dotnet cli with SDK is needed. On other platforms this would be downloaded automatically during build but it is not currently available for FreeBSD.
-It needs to be built once on supported platform or obtained via community resources.
+The `dotnet` package comes from the community-maintained
+[`lang/dotnet`](https://cgit.freebsd.org/ports/tree/lang/dotnet) port. Package availability and
+versions vary by FreeBSD release and package repository branch. Use `pkg search dotnet` to inspect
+the configured repository.
 
+The installed SDK must satisfy the repository's [`global.json`](/global.json). If the package is
+older than the SDK required by the current development branch, use the Docker or Linux cross-build
+workflow instead of a native build.
+
+The FreeBSD base system provides OpenSSL.

@@ -2,9 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Runtime.CompilerServices;
-#if !DEBUG
-using Internal.Runtime.CompilerServices;
-#endif
+using System.Runtime.InteropServices;
 
 namespace System.Runtime
 {
@@ -29,7 +27,7 @@ namespace System.Runtime
     /// properties are instead thread-safe, and safe to use if <see cref="Dispose"/> is not concurrently invoked as well.
     /// </para>
     /// </remarks>
-    public struct DependentHandle : IDisposable
+    public partial struct DependentHandle : IDisposable
     {
         // =========================================================================================
         // This struct collects all operations on native DependentHandles. The DependentHandle
@@ -65,8 +63,10 @@ namespace System.Runtime
         /// <param name="dependent">The dependent object instance to associate with <paramref name="target"/>.</param>
         public DependentHandle(object? target, object? dependent)
         {
-            // no need to check for null result: InternalInitialize expected to throw OOM.
-            _handle = InternalInitialize(target, dependent);
+            IntPtr handle = TryAlloc(target, dependent);
+            if (handle == 0)
+                handle = AllocWithGCTransition(target, dependent);
+            _handle = handle;
         }
 
         /// <summary>
@@ -74,7 +74,7 @@ namespace System.Runtime
         /// <see cref="DependentHandle(object?, object?)"/> and has not yet been disposed.
         /// </summary>
         /// <remarks>This property is thread-safe.</remarks>
-        public bool IsAllocated => (nint)_handle != 0;
+        public readonly bool IsAllocated => _handle != 0;
 
         /// <summary>
         /// Gets or sets the target object instance for the current handle. The target can only be set to a <see langword="null"/> value
@@ -86,27 +86,27 @@ namespace System.Runtime
         /// <remarks>This property is thread-safe.</remarks>
         public object? Target
         {
-            get
+            readonly get
             {
                 IntPtr handle = _handle;
 
-                if ((nint)handle == 0)
+                if (handle == 0)
                 {
                     ThrowHelper.ThrowInvalidOperationException();
                 }
 
-                return InternalGetTarget(handle);
+                return GetTarget(handle);
             }
             set
             {
                 IntPtr handle = _handle;
 
-                if ((nint)handle == 0 || value is not null)
+                if (handle == 0 || value is not null)
                 {
                     ThrowHelper.ThrowInvalidOperationException();
                 }
 
-                InternalSetTargetToNull(handle);
+                SetTargetToNull(handle);
             }
         }
 
@@ -123,27 +123,27 @@ namespace System.Runtime
         /// <remarks>This property is thread-safe.</remarks>
         public object? Dependent
         {
-            get
+            readonly get
             {
                 IntPtr handle = _handle;
 
-                if ((nint)handle == 0)
+                if (handle == 0)
                 {
                     ThrowHelper.ThrowInvalidOperationException();
                 }
 
-                return InternalGetDependent(handle);
+                return GetDependent(handle);
             }
             set
             {
                 IntPtr handle = _handle;
 
-                if ((nint)handle == 0)
+                if (handle == 0)
                 {
                     ThrowHelper.ThrowInvalidOperationException();
                 }
 
-                InternalSetDependent(handle, value);
+                SetDependent(handle, value);
             }
         }
 
@@ -157,18 +157,18 @@ namespace System.Runtime
         /// <returns>The values of <see cref="Target"/> and <see cref="Dependent"/>.</returns>
         /// <exception cref="InvalidOperationException">Thrown if <see cref="IsAllocated"/> is <see langword="false"/>.</exception>
         /// <remarks>This property is thread-safe.</remarks>
-        public (object? Target, object? Dependent) TargetAndDependent
+        public readonly (object? Target, object? Dependent) TargetAndDependent
         {
             get
             {
                 IntPtr handle = _handle;
 
-                if ((nint)handle == 0)
+                if (handle == 0)
                 {
                     ThrowHelper.ThrowInvalidOperationException();
                 }
 
-                object? target = InternalGetTargetAndDependent(handle, out object? dependent);
+                object? target = GetTargetAndDependent(handle, out object? dependent);
 
                 return (target, dependent);
             }
@@ -179,9 +179,9 @@ namespace System.Runtime
         /// </summary>
         /// <returns>The target object instance, if present.</returns>
         /// <remarks>This method mirrors <see cref="Target"/>, but without the allocation check.</remarks>
-        internal object? UnsafeGetTarget()
+        internal readonly object? UnsafeGetTarget()
         {
-            return InternalGetTarget(_handle);
+            return GetTarget(_handle);
         }
 
         /// <summary>
@@ -194,27 +194,27 @@ namespace System.Runtime
         /// The signature is also kept the same as the one for the internal call, to improve the codegen.
         /// Note that <paramref name="dependent"/> is required to be on the stack (or it might not be tracked).
         /// </remarks>
-        internal object? UnsafeGetTargetAndDependent(out object? dependent)
+        internal readonly object? UnsafeGetTargetAndDependent(out object? dependent)
         {
-            return InternalGetTargetAndDependent(_handle, out dependent);
+            return GetTargetAndDependent(_handle, out dependent);
         }
 
         /// <summary>
         /// Sets the dependent object instance for the current handle to <see langword="null"/>.
         /// </summary>
         /// <remarks>This method mirrors the <see cref="Target"/> setter, but without allocation and input checks.</remarks>
-        internal void UnsafeSetTargetToNull()
+        internal readonly void UnsafeSetTargetToNull()
         {
-            InternalSetTargetToNull(_handle);
+            SetTargetToNull(_handle);
         }
 
         /// <summary>
         /// Sets the dependent object instance for the current handle.
         /// </summary>
         /// <remarks>This method mirrors <see cref="Dependent"/>, but without the allocation check.</remarks>
-        internal void UnsafeSetDependent(object? dependent)
+        internal readonly void UnsafeSetDependent(object? dependent)
         {
-            InternalSetDependent(_handle, dependent);
+            SetDependent(_handle, dependent);
         }
 
         /// <inheritdoc cref="IDisposable.Dispose"/>
@@ -225,43 +225,61 @@ namespace System.Runtime
             // (if not already there) and frees the handle if needed.
             IntPtr handle = _handle;
 
-            if ((nint)handle != 0)
+            if (handle != 0)
             {
-                _handle = IntPtr.Zero;
+                _handle = 0;
 
-                InternalFree(handle);
+                if (!TryFree(handle))
+                {
+                    FreeWithGCTransition(handle);
+                }
             }
         }
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern IntPtr InternalInitialize(object? target, object? dependent);
+        private static extern IntPtr TryAlloc(object? target, object? dependent);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static IntPtr AllocWithGCTransition(object? target, object? dependent)
+            => AllocWithGCTransition(ObjectHandleOnStack.Create(ref target), ObjectHandleOnStack.Create(ref dependent));
+
+        [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
+        [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "DependentHandle_AllocWithGCTransition")]
+        private static partial IntPtr AllocWithGCTransition(ObjectHandleOnStack target, ObjectHandleOnStack dependent);
 
 #if DEBUG
-        [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern object? InternalGetTarget(IntPtr dependentHandle);
+        private static object? GetTarget(IntPtr dependentHandle) => GetTargetWithDebugValidation(dependentHandle);
 #else
-        private static unsafe object? InternalGetTarget(IntPtr dependentHandle)
-        {
-            // This optimization is the same that is used in GCHandle in RELEASE mode.
-            // This is not used in DEBUG builds as the runtime performs additional checks.
-            // The logic below is the inlined copy of ObjectFromHandle in the unmanaged runtime.
-            return Unsafe.As<IntPtr, object>(ref *(IntPtr*)(nint)dependentHandle);
-        }
+        // This optimization is the same that is used in GCHandle in RELEASE mode.
+        // This is not used in DEBUG builds as the runtime performs additional checks.
+        // The logic below is the inlined copy of ObjectFromHandle in the unmanaged runtime.
+        private static unsafe object? GetTarget(IntPtr dependentHandle) => *(object*)dependentHandle;
 #endif
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern object? InternalGetDependent(IntPtr dependentHandle);
+        private static extern object? GetTargetWithDebugValidation(IntPtr dependentHandle);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern object? InternalGetTargetAndDependent(IntPtr dependentHandle, out object? dependent);
+        private static extern object? GetDependent(IntPtr dependentHandle);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern void InternalSetDependent(IntPtr dependentHandle, object? dependent);
+        private static extern object? GetTargetAndDependent(IntPtr dependentHandle, out object? dependent);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern void InternalSetTargetToNull(IntPtr dependentHandle);
+        private static extern void SetDependent(IntPtr dependentHandle, object? dependent);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern void InternalFree(IntPtr dependentHandle);
+        private static extern void SetTargetToNull(IntPtr dependentHandle);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern bool TryFree(IntPtr dependentHandle);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void FreeWithGCTransition(IntPtr dependentHandle)
+            => FreeWithGCTransitionInternal(dependentHandle);
+
+        [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
+        [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "DependentHandle_FreeWithGCTransition")]
+        private static partial void FreeWithGCTransitionInternal(IntPtr dependentHandle);
     }
 }

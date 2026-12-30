@@ -265,9 +265,7 @@ namespace System.Security.Cryptography.Xml.Tests
             Assert.Equal(x509.Subject, s);
         }
 
-        // There's a bug in the framework 1.0 where a CRL entry cannot be included
-        // in a same X509Data entry. This is not per XMLDSIG spec so Mono will accept
-        // this (anyway the bug should be fixed by Microsoft in future release).
+        // XMLDSIG permits a CRL entry in the same X509Data entry.
         [Fact]
         public void CRL()
         {
@@ -334,6 +332,15 @@ namespace System.Security.Cryptography.Xml.Tests
             doc.LoadXml(bad);
             KeyInfoX509Data data1 = new KeyInfoX509Data();
             Assert.Throws<CryptographicException>(() => data1.LoadXml(doc.DocumentElement));
+        }
+
+        [Fact]
+        public void AddIssuerSerial_NegativeSerial()
+        {
+            KeyInfoX509Data data = new KeyInfoX509Data();
+            data.AddIssuerSerial("CN=Vince", "FF");
+            X509IssuerSerial serial = (X509IssuerSerial)Assert.Single(data.IssuerSerials);
+            Assert.Equal("255", serial.SerialNumber);
         }
     }
 }

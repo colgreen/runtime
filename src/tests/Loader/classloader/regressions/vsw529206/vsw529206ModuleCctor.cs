@@ -8,8 +8,10 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using Xunit;
+using TestLibrary;
 
-class Test
+public class Test_vsw529206ModuleCctor
 {
 	public static bool pass;
     	
@@ -28,7 +30,8 @@ class Test
 		TriggerModuleCctorClass.intStatic = 5;
 	}
 
-    	public static int Main()
+    	[Fact]
+    	public static int TestEntryPoint()
     	{
     		pass = true;
 			

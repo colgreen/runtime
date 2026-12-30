@@ -1,15 +1,54 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Tests;
 using System.Linq;
 using System.Security.Authentication;
+using System.Threading;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace System.Net.Security.Tests
 {
     public class TlsFrameHelperTests
     {
+        [Theory]
+        [InlineData(1)]
+        [InlineData(4)]
+        [InlineData(5)]
+        [InlineData(8)]
+        public async Task TlsRecordReadBuffer_Cancellation_PreservesConsumedBytes(int prefixLength)
+        {
+            byte[] record = [23, 3, 3, 0, 5, 1, 2, 3, 4, 5];
+            using MemoryStream transport = new(record);
+            using CancellationTokenSource cts = new();
+            using DelegateDelegatingStream stream = new(transport)
+            {
+                ReadAsyncMemoryFunc = (destination, token) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    int read = transport.Read(destination.Span.Slice(0, Math.Min(destination.Length, prefixLength - (int)transport.Position)));
+                    if (transport.Position == prefixLength)
+                    {
+                        cts.Cancel();
+                    }
+
+                    return ValueTask.FromResult(read);
+                }
+            };
+            TlsFrameHelper.TlsRecordReadBuffer buffer = new(new byte[record.Length]);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => buffer.FillAsync(stream, record.Length, cts.Token).AsTask());
+            Assert.Equal(record.AsSpan(0, prefixLength).ToArray(), buffer.BufferedData.ToArray());
+
+            Assert.True(await buffer.FillAsync(transport, record.Length, CancellationToken.None));
+            Assert.Equal(record, buffer.BufferedData.ToArray());
+        }
+
         [Fact]
         public void SniHelper_ValidData_Ok()
         {
@@ -30,6 +69,20 @@ namespace System.Net.Security.Tests
             InvalidClientHello(clientHello, id, shouldPass: false);
         }
 
+        [Theory]
+        [InlineData(255, true)]
+        [InlineData(256, false)]
+        public void SniHelper_HostNameLength_ValidatesMaximum(int hostNameLength, bool isValid)
+        {
+            string? expected = isValid ? new string('a', hostNameLength) : null;
+            byte[] clientHello = CreateClientHello(hostNameLength);
+            TlsFrameHelper.TlsFrameInfo info = default;
+
+            Assert.True(TlsFrameHelper.TryGetFrameInfo(clientHello, ref info));
+            Assert.Equal(expected, info.TargetName);
+            Assert.Equal(expected, TlsFrameHelper.GetServerName(clientHello));
+        }
+
         private void InvalidClientHello(byte[] clientHello, int id, bool shouldPass)
         {
             string ret = TlsFrameHelper.GetServerName(clientHello);
@@ -39,14 +92,19 @@ namespace System.Net.Security.Tests
                 Assert.Null(ret);
         }
 
+        private const TlsFrameHelper.ProcessingOptions AllExtensions =
+            TlsFrameHelper.ProcessingOptions.ServerName |
+            TlsFrameHelper.ProcessingOptions.ApplicationProtocol |
+            TlsFrameHelper.ProcessingOptions.Versions;
+
         [Fact]
         public void TlsFrameHelper_ValidData_Ok()
         {
             TlsFrameHelper.TlsFrameInfo info = default;
-            Assert.True(TlsFrameHelper.TryGetFrameInfo(s_validClientHello, ref info));
+            Assert.True(TlsFrameHelper.TryGetFrameInfo(s_validClientHello, ref info, AllExtensions));
 
             Assert.Equal(SslProtocols.Tls12, info.Header.Version);
-            Assert.Equal(203, info.Header.Length);
+            Assert.Equal(208, info.Header.Length);
             Assert.Equal(SslProtocols.Tls12, info.SupportedVersions);
             Assert.Equal(TlsFrameHelper.ApplicationProtocolInfo.None, info.ApplicationProtocols);
         }
@@ -55,10 +113,12 @@ namespace System.Net.Security.Tests
         public void TlsFrameHelper_Tls12ClientHello_Ok()
         {
             TlsFrameHelper.TlsFrameInfo info = default;
-            Assert.True(TlsFrameHelper.TryGetFrameInfo(s_Tls12ClientHello, ref info));
+            Assert.True(TlsFrameHelper.TryGetFrameInfo(s_Tls12ClientHello, ref info, AllExtensions));
 
+#pragma warning disable SYSLIB0039
             Assert.Equal(SslProtocols.Tls, info.Header.Version);
-            Assert.Equal(SslProtocols.Tls|SslProtocols.Tls12, info.SupportedVersions);
+            Assert.Equal(SslProtocols.Tls | SslProtocols.Tls12, info.SupportedVersions);
+#pragma warning restore SYSLIB0039
             Assert.Equal(TlsFrameHelper.ApplicationProtocolInfo.Http11 | TlsFrameHelper.ApplicationProtocolInfo.Http2, info.ApplicationProtocols);
         }
 
@@ -66,10 +126,12 @@ namespace System.Net.Security.Tests
         public void TlsFrameHelper_Tls13ClientHello_Ok()
         {
             TlsFrameHelper.TlsFrameInfo info = default;
-            Assert.True(TlsFrameHelper.TryGetFrameInfo(s_Tls13ClientHello, ref info));
+            Assert.True(TlsFrameHelper.TryGetFrameInfo(s_Tls13ClientHello, ref info, AllExtensions));
 
+#pragma warning disable SYSLIB0039
             Assert.Equal(SslProtocols.Tls, info.Header.Version);
             Assert.Equal(SslProtocols.Tls | SslProtocols.Tls11 | SslProtocols.Tls12 | SslProtocols.Tls13, info.SupportedVersions);
+#pragma warning restore SYSLIB0039
             Assert.Equal(TlsFrameHelper.ApplicationProtocolInfo.Other, info.ApplicationProtocols);
         }
 
@@ -77,11 +139,42 @@ namespace System.Net.Security.Tests
         public void TlsFrameHelper_Tls12ServerHello_Ok()
         {
             TlsFrameHelper.TlsFrameInfo info = default;
-            Assert.True(TlsFrameHelper.TryGetFrameInfo(s_Tls12ServerHello, ref info));
+            Assert.True(TlsFrameHelper.TryGetFrameInfo(s_Tls12ServerHello, ref info, AllExtensions));
 
             Assert.Equal(SslProtocols.Tls12, info.Header.Version);
             Assert.Equal(SslProtocols.Tls12, info.SupportedVersions);
             Assert.Equal(TlsFrameHelper.ApplicationProtocolInfo.Http2, info.ApplicationProtocols);
+        }
+
+        [Fact]
+        public void TlsFrameHelper_UnifiedClientHello_Ok()
+        {
+            TlsFrameHelper.TlsFrameInfo info = default;
+            Assert.True(TlsFrameHelper.TryGetFrameHeader(s_UnifiedHello,  ref info.Header));
+            Assert.Equal(75, info.Header.Length);
+
+            Assert.True(TlsFrameHelper.TryGetFrameInfo(s_UnifiedHello, ref info, AllExtensions));
+#pragma warning disable CS0618      // Ssl2 and Ssl3 are obsolete
+#pragma warning disable SYSLIB0039  // Tls is obsolete
+            Assert.Equal(SslProtocols.Ssl2, info.Header.Version);
+            Assert.Equal(SslProtocols.Ssl2 | SslProtocols.Tls, info.SupportedVersions);
+#pragma warning restore CS0618
+#pragma warning restore SYSLIB0039
+            Assert.Equal(TlsContentType.Handshake, info.Header.Type);
+            Assert.Equal(TlsFrameHelper.ApplicationProtocolInfo.None, info.ApplicationProtocols);
+            Assert.Equal(TlsHandshakeType.ClientHello, info.HandshakeType);
+        }
+
+        [Fact]
+        public void TlsFrameHelper_TlsClientHelloNoExtensions_Ok()
+        {
+            TlsFrameHelper.TlsFrameInfo info = default;
+            Assert.True(TlsFrameHelper.TryGetFrameInfo(s_TlsClientHelloNoExtensions, ref info, AllExtensions));
+            Assert.Equal(SslProtocols.Tls12, info.Header.Version);
+            Assert.Equal(SslProtocols.Tls12, info.SupportedVersions);
+            Assert.Equal(TlsContentType.Handshake, info.Header.Type);
+            Assert.Equal(TlsFrameHelper.ApplicationProtocolInfo.None, info.ApplicationProtocols);
+            Assert.Equal(TlsHandshakeType.ClientHello, info.HandshakeType);
         }
 
         public static IEnumerable<object[]> InvalidClientHelloData()
@@ -100,13 +193,13 @@ namespace System.Net.Security.Tests
             var uniqueInvalidHellos = new HashSet<string>();
             foreach (byte[] invalidClientHello in InvalidClientHello())
             {
-                for (int i = 0; i < invalidClientHello.Length - 1; i++)
+                for (int i = 0; i < invalidClientHello.Length; i++)
                 {
                     uniqueInvalidHellos.Add(Convert.ToBase64String(invalidClientHello.Take(i).ToArray()));
                 }
             }
 
-            for (int i = 0; i < s_validClientHello.Length - 1; i++)
+            for (int i = 0; i < s_validClientHello.Length; i++)
             {
                 uniqueInvalidHellos.Add(Convert.ToBase64String(s_validClientHello.Take(i).ToArray()));
             }
@@ -117,6 +210,39 @@ namespace System.Net.Security.Tests
                 id++;
                 yield return new object[] { id, Convert.FromBase64String(invalidClientHello) };
             }
+        }
+
+        private static byte[] CreateClientHello(int hostNameLength)
+        {
+            const int HostNameOffset = 61;
+            byte[] clientHello = new byte[HostNameOffset + hostNameLength];
+
+            clientHello[0] = (byte)TlsContentType.Handshake;
+            clientHello[1] = 3;
+            clientHello[2] = 3;
+            BinaryPrimitives.WriteUInt16BigEndian(clientHello.AsSpan(3), checked((ushort)(clientHello.Length - TlsFrameHelper.HeaderSize)));
+            clientHello[5] = (byte)TlsHandshakeType.ClientHello;
+            int handshakeLength = clientHello.Length - 9;
+            clientHello[6] = (byte)(handshakeLength >> 16);
+            clientHello[7] = (byte)(handshakeLength >> 8);
+            clientHello[8] = (byte)handshakeLength;
+            clientHello[9] = 3;
+            clientHello[10] = 3;
+            clientHello[43] = 0; // Session ID length
+            BinaryPrimitives.WriteUInt16BigEndian(clientHello.AsSpan(44), 2);
+            clientHello[46] = 0x13;
+            clientHello[47] = 0x01;
+            clientHello[48] = 1;
+            clientHello[49] = 0;
+            BinaryPrimitives.WriteUInt16BigEndian(clientHello.AsSpan(50), checked((ushort)(hostNameLength + 9)));
+            BinaryPrimitives.WriteUInt16BigEndian(clientHello.AsSpan(52), (ushort)ExtensionType.ServerName);
+            BinaryPrimitives.WriteUInt16BigEndian(clientHello.AsSpan(54), checked((ushort)(hostNameLength + 5)));
+            BinaryPrimitives.WriteUInt16BigEndian(clientHello.AsSpan(56), checked((ushort)(hostNameLength + 3)));
+            clientHello[58] = 0;
+            BinaryPrimitives.WriteUInt16BigEndian(clientHello.AsSpan(59), checked((ushort)hostNameLength));
+            clientHello.AsSpan(HostNameOffset).Fill((byte)'a');
+
+            return clientHello;
         }
 
         private static byte[] s_validClientHello = new byte[] {
@@ -375,6 +501,36 @@ namespace System.Net.Security.Tests
             0x00, 0x0B, 0x00, 0x02, 0x01, 0x00,
             // Extension.extension_type (application_level_Protocol)
             0x00, 0x10, 0x00, 0x05, 0x00, 0x03, 0x02, 0x68, 0x32,
+        };
+
+        internal static byte[] s_UnifiedHello = new byte[]
+        {
+            // Length
+            0x80, 0x49,
+            // ClientHello
+            0x01,
+            // Version
+            0x03, 0x01,
+            0x00, 0x30, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
+            0x2F, 0x00, 0x00, 0x35, 0x00, 0x00, 0x04, 0x00,
+            0x00, 0x05, 0x00, 0x00, 0x0A, 0x01, 0x00, 0x80,
+            0x07, 0x00, 0xC0, 0x03, 0x00, 0x80, 0x00, 0x00,
+            0x09, 0x06, 0x00, 0x40, 0x00, 0x00, 0x64, 0x00,
+            0x00, 0x62, 0x00, 0x00, 0x03, 0x00, 0x00, 0x06,
+            0x02, 0x00, 0x80, 0x04, 0x00, 0x80, 0x5B, 0x0B,
+            0xA1, 0xEB, 0xBF, 0x2D, 0x57, 0xF5, 0xD1, 0x0F,
+            0x52, 0x3B, 0x12, 0x9C, 0xF8, 0xD4,
+        };
+
+        private static byte[] s_TlsClientHelloNoExtensions = new byte[] {
+            0x16, 0x03, 0x03, 0x00, 0x39, 0x01, 0x00, 0x00,
+            0x35, 0x03, 0x03, 0x62, 0x5d, 0x50, 0x2a, 0x41,
+            0x2f, 0xd8, 0xc3, 0x65, 0x35, 0xea, 0x01, 0x70,
+            0x03, 0x7e, 0x7e, 0x2d, 0xd4, 0xfe, 0x93, 0x39,
+            0xa4, 0x04, 0x66, 0xbb, 0x46, 0x91, 0x41, 0xc3,
+            0x48, 0x87, 0x3d, 0x00, 0x00, 0x0e, 0x00, 0x3d,
+            0x00, 0x3c, 0x00, 0x0a, 0x00, 0x35, 0x00, 0x2f,
+            0x00, 0x05, 0x00, 0x04, 0x01, 0x00
         };
 
         private static IEnumerable<byte[]> InvalidClientHello()

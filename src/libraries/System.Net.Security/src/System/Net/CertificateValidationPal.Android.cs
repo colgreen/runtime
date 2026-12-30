@@ -14,23 +14,55 @@ namespace System.Net
             X509Chain chain,
             X509Certificate2? remoteCertificate,
             bool checkCertName,
-            bool isServer,
+            bool _ /*isServer*/,
             string? hostName)
         {
             if (remoteCertificate == null)
-                return  SslPolicyErrors.RemoteCertificateNotAvailable;
+                return SslPolicyErrors.RemoteCertificateNotAvailable;
 
-            SslPolicyErrors errors = chain.Build(remoteCertificate)
+            SafeDeleteSslContext sslContext = (SafeDeleteSslContext)securityContext;
+            IntPtr platformTrustAnchor = sslContext.SslStreamProxy.PlatformTrustAnchor;
+            bool valid;
+            if (platformTrustAnchor != IntPtr.Zero && chain.ChainPolicy.TrustMode == X509ChainTrustMode.System)
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    using (X509Certificate2 hint = new X509Certificate2(platformTrustAnchor))
+                    {
+                        int hintIndex = chain.ChainPolicy.ExtraStore.Count;
+                        chain.ChainPolicy.ExtraStore.Add(hint);
+                        try
+                        {
+                            valid = chain.Build(remoteCertificate);
+                        }
+                        finally
+                        {
+                            // Do not expose the temporary platform hint through the user's TLS callback.
+                            chain.ChainPolicy.ExtraStore.RemoveAt(hintIndex);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                valid = chain.Build(remoteCertificate);
+            }
+
+            SslPolicyErrors errors = valid
                 ? SslPolicyErrors.None
                 : SslPolicyErrors.RemoteCertificateChainErrors;
 
             if (checkCertName)
             {
                 System.Diagnostics.Debug.Assert(hostName != null);
-                SafeDeleteSslContext sslContext = (SafeDeleteSslContext)securityContext;
-                if (!Interop.AndroidCrypto.SSLStreamVerifyHostname(sslContext.SslContext, hostName!))
+                // SAFETY: To be audited
+                unsafe
                 {
-                    errors |= SslPolicyErrors.RemoteCertificateNameMismatch;
+                    if (!Interop.AndroidCrypto.SSLStreamVerifyHostname(sslContext.SslContext, hostName!))
+                    {
+                        errors |= SslPolicyErrors.RemoteCertificateNameMismatch;
+                    }
                 }
             }
 
@@ -40,62 +72,60 @@ namespace System.Net
         //
         // Extracts a remote certificate upon request.
         //
-        internal static X509Certificate2? GetRemoteCertificate(SafeDeleteContext securityContext)
-        {
-            return GetRemoteCertificate(securityContext, null);
-        }
-
-        internal static X509Certificate2? GetRemoteCertificate(
-            SafeDeleteContext? securityContext,
-            out X509Certificate2Collection? remoteCertificateStore)
-        {
-            if (securityContext == null)
-            {
-                remoteCertificateStore = null;
-                return null;
-            }
-
-            remoteCertificateStore = new X509Certificate2Collection();
-            return GetRemoteCertificate(securityContext, remoteCertificateStore);
-        }
 
         private static X509Certificate2? GetRemoteCertificate(
-            SafeDeleteContext securityContext,
-            X509Certificate2Collection? remoteCertificateStore)
+            SafeDeleteContext? securityContext,
+            bool retrieveChainCertificates,
+            ref X509Chain? chain,
+            X509ChainPolicy? chainPolicy)
         {
-            if (securityContext == null)
-                return null;
-
-            SafeSslHandle sslContext = ((SafeDeleteSslContext)securityContext).SslContext;
+            SafeSslHandle? sslContext = ((SafeDeleteSslContext?)securityContext)?.SslContext;
             if (sslContext == null)
                 return null;
 
             X509Certificate2? cert = null;
-            if (remoteCertificateStore == null)
+            if (!retrieveChainCertificates)
             {
                 // Constructing a new X509Certificate2 adds a global reference to the pointer, so we dispose this handle
-                using (SafeX509Handle handle = Interop.AndroidCrypto.SSLStreamGetPeerCertificate(sslContext))
+                // SAFETY: To be audited
+                unsafe
                 {
-                    if (!handle.IsInvalid)
+                    using (SafeX509Handle handle = Interop.AndroidCrypto.SSLStreamGetPeerCertificate(sslContext))
                     {
-                        cert = new X509Certificate2(handle.DangerousGetHandle());
+                        if (!handle.IsInvalid)
+                        {
+                            cert = new X509Certificate2(handle.DangerousGetHandle());
+                        }
                     }
                 }
             }
             else
             {
+                chain ??= new X509Chain();
+                if (chainPolicy != null)
+                {
+                    chain.ChainPolicy = chainPolicy;
+                }
                 IntPtr[]? ptrs = Interop.AndroidCrypto.SSLStreamGetPeerCertificates(sslContext);
                 if (ptrs != null && ptrs.Length > 0)
                 {
                     // This is intentionally a different object from the cert added to the remote certificate store
                     // to match the behaviour on other platforms.
-                    cert = new X509Certificate2(ptrs[0]);
+                    // SAFETY: To be audited
+                    unsafe
+                    {
+                        cert = new X509Certificate2(ptrs[0]);
+                    }
                     foreach (IntPtr ptr in ptrs)
                     {
                         // Constructing a new X509Certificate2 adds a global reference to the pointer, so we dispose this handle
                         using (var handle = new SafeX509Handle(ptr))
                         {
-                            remoteCertificateStore.Add(new X509Certificate2(handle.DangerousGetHandle()));
+                            // SAFETY: To be audited
+                            unsafe
+                            {
+                                chain.ChainPolicy.ExtraStore.Add(new X509Certificate2(handle.DangerousGetHandle()));
+                            }
                         }
                     }
 
@@ -103,6 +133,20 @@ namespace System.Net
             }
 
             return cert;
+        }
+
+        // Check if the local certificate has been sent to the peer during the handshake.
+        internal static bool IsLocalCertificateUsed(SafeFreeCredentials? _, SafeDeleteContext? securityContext)
+        {
+            SafeSslHandle? sslContext = ((SafeDeleteSslContext?)securityContext)?.SslContext;
+            if (sslContext == null)
+                return false;
+
+            // SAFETY: To be audited
+            unsafe
+            {
+                return Interop.AndroidCrypto.SSLStreamIsLocalCertificateUsed(sslContext);
+            }
         }
 
         //

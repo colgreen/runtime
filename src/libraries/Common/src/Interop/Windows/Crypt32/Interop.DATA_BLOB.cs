@@ -19,6 +19,31 @@ internal static partial class Interop
                 cbData = size;
                 pbData = handle;
             }
+
+            internal byte[] ToByteArray()
+            {
+                if (cbData == 0)
+                {
+                    return Array.Empty<byte>();
+                }
+
+                byte[] array = new byte[cbData];
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.Copy(pbData, array, 0, (int)cbData);
+                }
+                return array;
+            }
+
+            internal ReadOnlySpan<byte> DangerousAsSpan()
+            {
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return new ReadOnlySpan<byte>((void*)pbData, (int)cbData);
+                }
+            }
         }
     }
 }

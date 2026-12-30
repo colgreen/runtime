@@ -9,6 +9,7 @@ using System.Numerics;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 
+using Internal;
 using Internal.Text;
 using Internal.TypeSystem.Ecma;
 
@@ -21,7 +22,6 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
         public override int ClassCode => 56456113;
 
         public AttributePresenceFilterNode(EcmaModule module)
-            : base(module.Context.Target)
         {
             _module = module;
         }
@@ -29,7 +29,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
         public override void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)
         {
             sb.Append(nameMangler.CompilationUnitPrefix);
-            sb.Append("__ReadyToRunAttributePresenceFilter__");
+            sb.Append("__ReadyToRunAttributePresenceFilter__"u8);
             sb.Append(_module.Assembly.GetName().Name);
         }
 
@@ -80,6 +80,15 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                         addToTable = true;
                     }
                 }
+                else if (customAttributeTypeNamespace == "System.Diagnostics.CodeAnalysis")
+                {
+                    // Consulted by the JIT (via canValueClassInstancePointerEscape) to reason
+                    // about escaping receivers of value type instance methods.
+                    if (customAttributeTypeName == "UnscopedRefAttribute")
+                    {
+                        addToTable = true;
+                    }
+                }
 
                 if (!addToTable)
                     continue;
@@ -114,7 +123,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                 {
                     _firstTypeHandle = handle;
                 }
-                return new DummyType();
+                return DummyType.Instance;
             }
 
             public DummyType GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
@@ -177,7 +186,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
             public DummyType GetPrimitiveType(PrimitiveTypeCode typeCode)
             {
-                return new DummyType();
+                return DummyType.Instance;
             }
 
             public DummyType GetSZArrayType(DummyType elementType)
@@ -195,9 +204,11 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
         #region Uninteresting dummy types
 
-        private class DummyType
+        private sealed class DummyType
         {
-            public static DummyType Instance = new DummyType();
+            public static readonly DummyType Instance = new DummyType();
+
+            private DummyType() { }
         }
 
         private class DummyGenericContext
@@ -281,7 +292,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             typeName = _module.MetadataReader.GetString(typeNameHandle);
         }
 
-        internal uint Xoshiro128StarStar(uint[] s)
+        internal static uint Xoshiro128StarStar(uint[] s)
         {
             uint result = BitOperations.RotateLeft(s[1] * 5, 7) * 9;
             uint t = s[1] << 9;
@@ -321,7 +332,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             }
 
             // Resize the array.
-            bool tryAgainWithBiggerTable = false;
+            bool tryAgainWithBiggerTable;
             int countOfRetries = 0;
             ushort[] pTable;
             do
@@ -335,8 +346,8 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                 {
                     string name = customAttributeEntry.TypeNamespace + "." + customAttributeEntry.TypeName;
                     // This hashing algorithm MUST match exactly the logic in NativeCuckooFilter
-                    int hashOfAttribute = ReadyToRunHashCode.NameHashCode(name);
-                    uint hash = unchecked((uint)ReadyToRunHashCode.CombineTwoValuesIntoHash((uint)hashOfAttribute, (uint)customAttributeEntry.Parent));
+                    int hashOfAttribute = VersionResilientHashCode.NameHashCode(System.Text.Encoding.UTF8.GetBytes(name));
+                    uint hash = unchecked((uint)VersionResilientHashCode.CombineTwoValuesIntoHash((uint)hashOfAttribute, (uint)customAttributeEntry.Parent));
                     ushort fingerprint = (ushort)(hash >> 16);
                     if (fingerprint == 0)
                     {
@@ -384,7 +395,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                                 return;
                             }
                         }
-                        Debug.Assert(false, "Not possible to reach here");
+                        Debug.Fail("Not possible to reach here");
                     };
                     // Scan for pre-existing fingerprint entry in buckets
                     if (hasEntryInBucket(bucketAIndex, fingerprint) || hasEntryInBucket(bucketBIndex, fingerprint))
@@ -418,7 +429,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
                         // Find other bucket
                         fingerprintHash = (uint)fingerprint;
-                        bucketAIndex = bucketAIndex ^ (fingerprintHash % bucketCount);
+                        bucketAIndex ^= (fingerprintHash % bucketCount);
                         if (isEmptyEntryInBucket(bucketAIndex))
                         {
                             fillEmptyEntryInBucket(bucketAIndex, fingerprint);
@@ -440,7 +451,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                     bucketCount *= 2;
                 }
             }
-            while(tryAgainWithBiggerTable && ((countOfRetries++) < 2));
+            while (tryAgainWithBiggerTable && ((countOfRetries++) < 2));
 
             byte[] result;
             if (tryAgainWithBiggerTable)

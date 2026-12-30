@@ -61,7 +61,7 @@ namespace System.Net.Sockets
 
         public static SocketError Set(SafeSocketHandle handle, SocketOptionName optionName, int optionValueSeconds)
         {
-            IOControlKeepAlive ioControlKeepAlive = s_socketKeepAliveTable.GetValue(handle, (SafeSocketHandle handle) => new IOControlKeepAlive());
+            IOControlKeepAlive ioControlKeepAlive = s_socketKeepAliveTable.GetOrAdd(handle, (SafeSocketHandle handle) => new IOControlKeepAlive());
             if (optionName == SocketOptionName.TcpKeepAliveTime)
             {
                 ioControlKeepAlive._timeMs = SecondsToMilliseconds(optionValueSeconds);
@@ -71,7 +71,7 @@ namespace System.Net.Sockets
                 ioControlKeepAlive._intervalMs = SecondsToMilliseconds(optionValueSeconds);
             }
 
-            byte[] buffer = s_keepAliveValuesBuffer ?? (s_keepAliveValuesBuffer = new byte[3 * sizeof(uint)]);
+            byte[] buffer = s_keepAliveValuesBuffer ??= new byte[3 * sizeof(uint)];
             ioControlKeepAlive.Fill(buffer);
             int realOptionLength = 0;
             Debug.Assert(OperatingSystem.IsWindows());
@@ -84,20 +84,30 @@ namespace System.Net.Sockets
             using (Socket socket = new Socket(addressFamily, SocketType.Stream, ProtocolType.Tcp))
             {
                 int time = MillisecondsToSeconds(WindowsDefaultTimeMs);
-                SocketError timeErrCode = Interop.Winsock.setsockopt(
-                    socket.SafeHandle,
-                    SocketOptionLevel.Tcp,
-                    SocketOptionName.TcpKeepAliveTime,
-                    ref time,
-                    sizeof(int));
+                SocketError timeErrCode;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    timeErrCode = Interop.Winsock.setsockopt(
+                        socket.SafeHandle,
+                        SocketOptionLevel.Tcp,
+                        SocketOptionName.TcpKeepAliveTime,
+                        ref time,
+                        sizeof(int));
+                }
 
                 int interval = MillisecondsToSeconds(WindowsDefaultIntervalMs);
-                SocketError intervalErrCode = Interop.Winsock.setsockopt(
-                    socket.SafeHandle,
-                    SocketOptionLevel.Tcp,
-                    SocketOptionName.TcpKeepAliveInterval,
-                    ref interval,
-                    sizeof(int));
+                SocketError intervalErrCode;
+                // SAFETY: To be audited
+                unsafe
+                {
+                    intervalErrCode = Interop.Winsock.setsockopt(
+                        socket.SafeHandle,
+                        SocketOptionLevel.Tcp,
+                        SocketOptionName.TcpKeepAliveInterval,
+                        ref interval,
+                        sizeof(int));
+                }
 
                 return
                     timeErrCode == SocketError.Success &&

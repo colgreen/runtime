@@ -7,7 +7,9 @@ internal static partial class Interop
 {
     internal static partial class Sys
     {
-        [DllImport(Libraries.SystemNative, EntryPoint = "SystemNative_StdinReady")]
-        internal static extern bool StdinReady();
+        // SAFETY: Only polls stdin and adjusts terminal settings.
+        [LibraryImport(Libraries.SystemNative, EntryPoint = "SystemNative_StdinReady")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static safe partial bool StdinReady();
     }
 }

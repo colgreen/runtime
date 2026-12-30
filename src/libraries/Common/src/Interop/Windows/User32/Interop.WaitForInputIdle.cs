@@ -9,7 +9,8 @@ internal static partial class Interop
 {
     internal static partial class User32
     {
-        [DllImport(Libraries.User32)]
-        public static extern int WaitForInputIdle(SafeProcessHandle handle, int milliseconds);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.User32)]
+        public static unsafe partial int WaitForInputIdle(SafeProcessHandle handle, int milliseconds);
     }
 }

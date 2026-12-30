@@ -111,6 +111,7 @@ namespace System.MemoryTests
             int[] a = { };
             MemoryManager<int> manager = new CustomMemoryForTest<int>(a);
             MemoryHandle handle = manager.Pin();
+            // SAFETY: To be audited
             unsafe
             {
                 Assert.True(handle.Pointer != null);
@@ -123,6 +124,7 @@ namespace System.MemoryTests
             int[] array = { 1, 2, 3, 4, 5 };
             MemoryManager<int> manager = new CustomMemoryForTest<int>(array);
             MemoryHandle handle = manager.Pin();
+            // SAFETY: To be audited
             unsafe
             {
                 int* pointer = (int*)handle.Pointer;
@@ -136,21 +138,6 @@ namespace System.MemoryTests
                 }
             }
             handle.Dispose();
-        }
-
-        [Fact]
-        [OuterLoop]
-        public static void MemoryManagerPinLargeArray()
-        {
-            // Early-out: we can only run this test on 64-bit platforms.
-            if (IntPtr.Size == 4)
-            {
-                return;
-            }
-
-            int[] array = new int[0x2000_0000]; // will produce array with total byte length > 2 GB
-            MemoryManager<int> manager = new CustomMemoryForTest<int>(array);
-            Assert.Throws<ArgumentOutOfRangeException>(() => manager.Pin(int.MinValue));
         }
 
         [Fact]

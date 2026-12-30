@@ -2,8 +2,8 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections;
-using System.Runtime.InteropServices;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace System.DirectoryServices.ActiveDirectory
 {
@@ -21,25 +21,37 @@ namespace System.DirectoryServices.ActiveDirectory
             if (advanced)
             {
                 DS_REPL_ATTR_META_DATA_2 attrMetaData = new DS_REPL_ATTR_META_DATA_2();
-                Marshal.PtrToStructure(info, attrMetaData);
-                Debug.Assert(attrMetaData != null);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.PtrToStructure(info, attrMetaData);
+                    Debug.Assert(attrMetaData != null);
 
-                Name = Marshal.PtrToStringUni(attrMetaData.pszAttributeName)!;
+                    Name = Marshal.PtrToStringUni(attrMetaData.pszAttributeName)!;
+                }
                 Version = attrMetaData.dwVersion;
                 long ftimeChangeValue = (long)((uint)attrMetaData.ftimeLastOriginatingChange1 + (((long)attrMetaData.ftimeLastOriginatingChange2) << 32));
                 LastOriginatingChangeTime = DateTime.FromFileTime(ftimeChangeValue);
                 LastOriginatingInvocationId = attrMetaData.uuidLastOriginatingDsaInvocationID;
                 OriginatingChangeUsn = attrMetaData.usnOriginatingChange;
                 LocalChangeUsn = attrMetaData.usnLocalChange;
-                _pszLastOriginatingDsaDN = Marshal.PtrToStringUni(attrMetaData.pszLastOriginatingDsaDN);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    _pszLastOriginatingDsaDN = Marshal.PtrToStringUni(attrMetaData.pszLastOriginatingDsaDN);
+                }
             }
             else
             {
                 DS_REPL_ATTR_META_DATA attrMetaData = new DS_REPL_ATTR_META_DATA();
-                Marshal.PtrToStructure(info, attrMetaData);
-                Debug.Assert(attrMetaData != null);
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Marshal.PtrToStructure(info, attrMetaData);
+                    Debug.Assert(attrMetaData != null);
 
-                Name = Marshal.PtrToStringUni(attrMetaData.pszAttributeName)!;
+                    Name = Marshal.PtrToStringUni(attrMetaData.pszAttributeName)!;
+                }
                 Version = attrMetaData.dwVersion;
                 long ftimeChangeValue = (long)((uint)attrMetaData.ftimeLastOriginatingChange1 + (((long)attrMetaData.ftimeLastOriginatingChange2) << 32));
                 LastOriginatingChangeTime = DateTime.FromFileTime(ftimeChangeValue);

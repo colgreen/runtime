@@ -8,7 +8,6 @@ namespace System.Reflection.Emit.Tests
     public class GenericTypeParameterBuilderSetInterfaceConstraints
     {
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         public void SetInterfaceConstraints_OneCustomInterface()
         {
             TypeBuilder type = Helpers.DynamicType(TypeAttributes.Public);
@@ -16,7 +15,7 @@ namespace System.Reflection.Emit.Tests
             GenericTypeParameterBuilder[] typeParams = type.DefineGenericParameters(typeParamNames);
 
             typeParams[0].SetInterfaceConstraints(typeof(EmptyNonGenericInterface1));
-            Type resultType = type.CreateTypeInfo().AsType();
+            Type resultType = type.CreateType();
             Type[] genericTypeParams = resultType.GetGenericArguments();
 
             Assert.Equal(1, genericTypeParams.Length);
@@ -31,7 +30,7 @@ namespace System.Reflection.Emit.Tests
             GenericTypeParameterBuilder[] typeParams = type.DefineGenericParameters(typeParamNames);
 
             typeParams[0].SetInterfaceConstraints(null);
-            Type resultType = type.CreateTypeInfo().AsType();
+            Type resultType = type.CreateType();
             Type[] genericTypeParams = resultType.GetGenericArguments();
 
             Assert.Equal(1, genericTypeParams.Length);
@@ -39,7 +38,6 @@ namespace System.Reflection.Emit.Tests
         }
 
         [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/2389", TestRuntimes.Mono)]
         public void SetInterfaceConstraints_MultipleCustomInterfaces()
         {
             TypeBuilder type = Helpers.DynamicType(TypeAttributes.Public);
@@ -47,7 +45,7 @@ namespace System.Reflection.Emit.Tests
             GenericTypeParameterBuilder[] typeParams = type.DefineGenericParameters(typeParamNames);
 
             typeParams[0].SetInterfaceConstraints(new Type[] { typeof(EmptyNonGenericInterface1), typeof(EmptyNonGenericInterface2) });
-            Type resultType = type.CreateTypeInfo().AsType();
+            Type resultType = type.CreateType();
             Type[] genericTypeParams = resultType.GetGenericArguments();
 
             Assert.Equal(1, genericTypeParams.Length);

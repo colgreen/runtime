@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Diagnostics;
+using System.Threading;
 
 namespace System.Globalization
 {
@@ -21,7 +22,7 @@ namespace System.Globalization
     {
         public static readonly int PersianEra = 1;
 
-        private static readonly long s_persianEpoch = new DateTime(622, 3, 22).Ticks / GregorianCalendar.TicksPerDay;
+        private static readonly long s_persianEpoch = new DateTime(622, 3, 22).Ticks / TimeSpan.TicksPerDay;
         private const int ApproximateHalfYear = 180;
 
         private const int DatePartYear = 0;
@@ -30,7 +31,7 @@ namespace System.Globalization
         private const int DatePartDay = 3;
         private const int MonthsPerYear = 12;
 
-        private static readonly int[] s_daysToMonth = { 0, 31, 62, 93, 124, 155, 186, 216, 246, 276, 306, 336, 366 };
+        private static ReadOnlySpan<int> DaysToMonth => [0, 31, 62, 93, 124, 155, 186, 216, 246, 276, 306, 336, 366];
 
         private const int MaxCalendarYear = 9378;
         private const int MaxCalendarMonth = 10;
@@ -64,10 +65,78 @@ namespace System.Globalization
 
             // day is one based, make 0 based since this will be the number of days we add to beginning of year below
             int ordinalDay = DaysInPreviousMonths(month) + day - 1;
-            int approximateDaysFromEpochForYearStart = (int)(CalendricalCalculationsHelper.MeanTropicalYearInDays * (year - 1));
-            long yearStart = CalendricalCalculationsHelper.PersianNewYearOnOrBefore(s_persianEpoch + approximateDaysFromEpochForYearStart + ApproximateHalfYear);
-            yearStart += ordinalDay;
+            return GetYearStart(year) + ordinalDay;
+        }
+
+        // Computing the first day of a Persian year requires an expensive astronomical calculation, so the results are
+        // remembered. The cache is split into chunks that are allocated on first use, so only the ranges of years
+        // actually used by the application take memory. Year starts are always positive, so 0 means "not computed yet".
+        private const int YearStartCacheChunkSize = 64;
+        private static readonly int[]?[] s_yearStartCache = new int[]?[MaxCalendarYear / YearStartCacheChunkSize + 1];
+
+        // Returns the number of days from January 1st, 1 A.D. (0 based) to the first day of the given Persian year.
+        private static long GetYearStart(int year)
+        {
+            Debug.Assert(year >= 1 && year <= MaxCalendarYear);
+            int[] chunk = s_yearStartCache[year / YearStartCacheChunkSize] ?? CreateYearStartCacheChunk(year / YearStartCacheChunkSize);
+            ref int entry = ref chunk[year % YearStartCacheChunkSize];
+            int yearStart = entry;
+            if (yearStart == 0)
+            {
+                int approximateDaysFromEpochForYearStart = (int)(CalendricalCalculationsHelper.MeanTropicalYearInDays * (year - 1));
+                yearStart = (int)CalendricalCalculationsHelper.PersianNewYearOnOrBefore(s_persianEpoch + approximateDaysFromEpochForYearStart + ApproximateHalfYear);
+                Debug.Assert(yearStart > 0);
+
+                // Threads racing to fill the same entry all store the same value.
+                entry = yearStart;
+            }
+
             return yearStart;
+        }
+
+        private static int[] CreateYearStartCacheChunk(int index)
+        {
+            ref int[]? slot = ref s_yearStartCache[index];
+            Interlocked.CompareExchange(ref slot, new int[YearStartCacheChunkSize], null);
+            return slot;
+        }
+
+        // Returns the Persian year containing the given day (number of days from January 1st, 1 A.D., 0 based) and the first day of that year.
+        private static int GetYearFromDayNumber(long dayNumber, out long yearStart)
+        {
+            Debug.Assert(dayNumber >= s_persianEpoch);
+
+            // Estimate the year from the mean year length, then correct it using the exact year starts.
+            int year = Math.Clamp((int)((dayNumber - s_persianEpoch) / CalendricalCalculationsHelper.MeanTropicalYearInDays) + 1, 1, MaxCalendarYear);
+            yearStart = GetYearStart(year);
+            while (yearStart > dayNumber)
+            {
+                yearStart = GetYearStart(--year);
+            }
+
+            while (year < MaxCalendarYear)
+            {
+                long nextYearStart = GetYearStart(year + 1);
+                if (nextYearStart > dayNumber)
+                {
+                    break;
+                }
+
+                year++;
+                yearStart = nextYearStart;
+            }
+
+            Debug.Assert(year >= 1);
+            return year;
+        }
+
+        // Returns the number of days from January 1st, 1 A.D. (0 based) to the first day of the given year. Derived classes
+        // may override ToDateTime, so for them the value keeps coming from ToDateTime(year, 1, 1) as it always has.
+        private long GetYearStartForDatePart(int year, long yearStart)
+        {
+            return GetType() == typeof(PersianCalendar) ?
+                yearStart :
+                CalendricalCalculationsHelper.GetNumberOfDays(this.ToDateTime(year, 1, 1, 0, 0, 0, 0, 1));
         }
 
         internal static void CheckTicksRange(long ticks)
@@ -125,7 +194,7 @@ namespace System.Globalization
         {
             Debug.Assert(ordinalDay <= 366);
             int index = 0;
-            while (ordinalDay > s_daysToMonth[index])
+            while (ordinalDay > DaysToMonth[index])
             {
                 index++;
             }
@@ -138,21 +207,19 @@ namespace System.Globalization
             Debug.Assert(1 <= month && month <= 12);
             // months are one based but for calculations use 0 based
             --month;
-            return s_daysToMonth[month];
+            return DaysToMonth[month];
         }
 
-        internal int GetDatePart(long ticks, int part)
+        private int GetDatePart(long ticks, int part)
         {
             CheckTicksRange(ticks);
 
             // Get the absolute date. The absolute date is the number of days from January 1st, 1 A.D.
             // 1/1/0001 is absolute date 1.
-            long numDays = ticks / GregorianCalendar.TicksPerDay + 1;
+            long numDays = ticks / TimeSpan.TicksPerDay + 1;
 
-            // Calculate the appromixate Persian Year.
-            long yearStart = CalendricalCalculationsHelper.PersianNewYearOnOrBefore(numDays);
-            int y = (int)(Math.Floor(((yearStart - s_persianEpoch) / CalendricalCalculationsHelper.MeanTropicalYearInDays) + 0.5)) + 1;
-            Debug.Assert(y >= 1);
+            // Calculate the Persian Year.
+            int y = GetYearFromDayNumber(numDays - 1, out long yearStart);
 
             if (part == DatePartYear)
             {
@@ -160,7 +227,7 @@ namespace System.Globalization
             }
 
             // Calculate the Persian Month.
-            int ordinalDay = (int)(numDays - CalendricalCalculationsHelper.GetNumberOfDays(this.ToDateTime(y, 1, 1, 0, 0, 0, 0, 1)));
+            int ordinalDay = (int)(numDays - GetYearStartForDatePart(y, yearStart));
             if (part == DatePartDayOfYear)
             {
                 return ordinalDay;
@@ -188,6 +255,32 @@ namespace System.Globalization
             throw new InvalidOperationException(SR.InvalidOperation_DateTimeParsing);
         }
 
+        // Exactly the same as GetDatePart, except computing all of
+        // year/month/day rather than just one of them. Used when all three
+        // are needed rather than redoing the computations for each.
+        internal void GetDate(long ticks, out int year, out int month, out int day)
+        {
+            CheckTicksRange(ticks);
+
+            // Get the absolute date. The absolute date is the number of days from January 1st, 1 A.D.
+            // 1/1/0001 is absolute date 1.
+            long numDays = ticks / TimeSpan.TicksPerDay + 1;
+
+            // Calculate the Persian Year.
+            year = GetYearFromDayNumber(numDays - 1, out long yearStart);
+
+            // Calculate the Persian Month.
+            int ordinalDay = (int)(numDays - GetYearStartForDatePart(year, yearStart));
+
+            month = MonthFromOrdinalDay(ordinalDay);
+            Debug.Assert(ordinalDay >= 1);
+            Debug.Assert(month >= 1 && month <= 12);
+
+            day = ordinalDay - DaysInPreviousMonths(month);
+            Debug.Assert(1 <= day);
+            Debug.Assert(day <= 31);
+        }
+
         public override DateTime AddMonths(DateTime time, int months)
         {
             if (months < -120000 || months > 120000)
@@ -199,9 +292,7 @@ namespace System.Globalization
             }
 
             // Get the date in Persian calendar.
-            int y = GetDatePart(time.Ticks, DatePartYear);
-            int m = GetDatePart(time.Ticks, DatePartMonth);
-            int d = GetDatePart(time.Ticks, DatePartDay);
+            GetDate(time.Ticks, out int y, out int m, out int d);
             int i = m - 1 + months;
             if (i >= 0)
             {
@@ -219,8 +310,8 @@ namespace System.Globalization
                 d = days;
             }
 
-            long ticks = GetAbsoluteDatePersian(y, m, d) * TicksPerDay + time.Ticks % TicksPerDay;
-            Calendar.CheckAddResult(ticks, MinSupportedDateTime, MaxSupportedDateTime);
+            long ticks = GetAbsoluteDatePersian(y, m, d) * TimeSpan.TicksPerDay + time.Ticks % TimeSpan.TicksPerDay;
+            CheckAddResult(ticks, MinSupportedDateTime, MaxSupportedDateTime);
             return new DateTime(ticks);
         }
 
@@ -234,10 +325,7 @@ namespace System.Globalization
             return GetDatePart(time.Ticks, DatePartDay);
         }
 
-        public override DayOfWeek GetDayOfWeek(DateTime time)
-        {
-            return (DayOfWeek)((int)(time.Ticks / TicksPerDay + 1) % 7);
-        }
+        public override DayOfWeek GetDayOfWeek(DateTime time) => time.DayOfWeek;
 
         public override int GetDayOfYear(DateTime time)
         {
@@ -253,7 +341,7 @@ namespace System.Globalization
                 return MaxCalendarDay;
             }
 
-            int daysInMonth = s_daysToMonth[month] - s_daysToMonth[month - 1];
+            int daysInMonth = DaysToMonth[month] - DaysToMonth[month - 1];
             if ((month == MonthsPerYear) && !IsLeapYear(year))
             {
                 Debug.Assert(daysInMonth == 30);
@@ -268,7 +356,7 @@ namespace System.Globalization
             CheckYearRange(year, era);
             if (year == MaxCalendarYear)
             {
-                return s_daysToMonth[MaxCalendarMonth - 1] + MaxCalendarDay;
+                return DaysToMonth[MaxCalendarMonth - 1] + MaxCalendarDay;
             }
 
             return IsLeapYear(year, CurrentEra) ? 366 : 365;
@@ -280,7 +368,7 @@ namespace System.Globalization
             return PersianEra;
         }
 
-        public override int[] Eras => new int[] { PersianEra };
+        public override int[] Eras => [PersianEra];
 
         public override int GetMonth(DateTime time)
         {
@@ -361,7 +449,7 @@ namespace System.Globalization
                 throw new ArgumentOutOfRangeException(null, SR.ArgumentOutOfRange_BadYearMonthDay);
             }
 
-            return new DateTime(lDate * GregorianCalendar.TicksPerDay + TimeToTicks(hour, minute, second, millisecond));
+            return new DateTime(lDate * TimeSpan.TicksPerDay + TimeToTicks(hour, minute, second, millisecond));
         }
 
         private const int DefaultTwoDigitYearMax = 1410;
@@ -394,10 +482,7 @@ namespace System.Globalization
 
         public override int ToFourDigitYear(int year)
         {
-            if (year < 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(year), year, SR.ArgumentOutOfRange_NeedNonNegNum);
-            }
+            ArgumentOutOfRangeException.ThrowIfNegative(year);
             if (year < 100)
             {
                 return base.ToFourDigitYear(year);

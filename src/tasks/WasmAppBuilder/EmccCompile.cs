@@ -7,13 +7,12 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Build.Framework;
 using Microsoft.Build.Utilities;
-
-#nullable enable
 
 namespace Microsoft.WebAssembly.Build.Tasks
 {
@@ -35,6 +34,8 @@ namespace Microsoft.WebAssembly.Build.Tasks
         public string       Arguments              { get; set; } = string.Empty;
         public string?      WorkingDirectory       { get; set; }
         public string       OutputMessageImportance{ get; set; } = "Low";
+        public string?      MessageToIndicateCompiling { get; set; }
+        public string       CompilerBinaryPath     { get; set; } = "emcc";
 
         [Output]
         public ITaskItem[]? OutputFiles            { get; private set; }
@@ -42,8 +43,23 @@ namespace Microsoft.WebAssembly.Build.Tasks
         private string? _tempPath;
         private int _totalFiles;
         private int _numCompiled;
+        private static readonly char[] s_semicolon = new char[] { ';' };
+        private static readonly char[] s_equalTo = new char[] { '=' };
 
         public override bool Execute()
+        {
+            try
+            {
+                return ExecuteActual();
+            }
+            catch (LogAsErrorException laee)
+            {
+                Log.LogError(laee.Message);
+                return false;
+            }
+        }
+
+        private bool ExecuteActual()
         {
             if (SourceFiles.Length == 0)
             {
@@ -65,7 +81,7 @@ namespace Microsoft.WebAssembly.Build.Tasks
             }
 
             _totalFiles = SourceFiles.Length;
-            IDictionary<string, string> envVarsDict = GetEnvironmentVariablesDict();
+            Dictionary<string, string> envVarsDict = GetEnvironmentVariablesDict();
             ConcurrentBag<ITaskItem> outputItems = new();
             try
             {
@@ -77,11 +93,12 @@ namespace Microsoft.WebAssembly.Build.Tasks
                     string depMetadata = srcItem.GetMetadata("Dependencies");
                     string[] depFiles = string.IsNullOrEmpty(depMetadata)
                                             ? Array.Empty<string>()
-                                            : depMetadata.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+                                            : depMetadata.Split(s_semicolon, StringSplitOptions.RemoveEmptyEntries);
 
                     if (!ShouldCompile(srcFile, objFile, depFiles, out string reason))
                     {
                         Log.LogMessage(MessageImportance.Low, $"Skipping {srcFile} because {reason}.");
+                        outputItems.Add(CreateOutputItemFor(srcFile, objFile));
                     }
                     else
                     {
@@ -94,11 +111,15 @@ namespace Microsoft.WebAssembly.Build.Tasks
                 if (_numCompiled == _totalFiles)
                 {
                     // nothing to do!
-                    return true;
+                    OutputFiles = outputItems.ToArray();
+                    return !Log.HasLoggedErrors;
                 }
 
                 if (_numCompiled > 0)
                     Log.LogMessage(MessageImportance.High, $"[{_numCompiled}/{SourceFiles.Length}] skipped unchanged files");
+
+                if (!string.IsNullOrEmpty(MessageToIndicateCompiling))
+                    Log.LogMessage(MessageImportance.High, MessageToIndicateCompiling);
 
                 Log.LogMessage(MessageImportance.Low, "Using environment variables:");
                 foreach (var kvp in envVarsDict)
@@ -110,31 +131,63 @@ namespace Microsoft.WebAssembly.Build.Tasks
                 _tempPath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
                 Directory.CreateDirectory(_tempPath);
 
-                int allowedParallelism = Math.Min(SourceFiles.Length, Environment.ProcessorCount);
-                if (BuildEngine is IBuildEngine9 be9)
-                    allowedParallelism = be9.RequestCores(allowedParallelism);
-
-                if (DisableParallelCompile || allowedParallelism == 1)
+                int allowedParallelism = DisableParallelCompile ? 1 : Math.Min(SourceFiles.Length, Environment.ProcessorCount);
+                IBuildEngine9? be9 = BuildEngine as IBuildEngine9;
+                try
                 {
-                    foreach ((string srcFile, string outFile) in filesToCompile)
-                    {
-                        if (!ProcessSourceFile(srcFile, outFile))
-                            return false;
-                    }
+                    if (be9 is not null)
+                        allowedParallelism = be9.RequestCores(allowedParallelism);
                 }
-                else
+                catch (NotImplementedException)
                 {
-                    ParallelLoopResult result = Parallel.ForEach(filesToCompile,
-                                                    new ParallelOptions { MaxDegreeOfParallelism = allowedParallelism },
-                                                    (toCompile, state) =>
+                    // RequestCores is not implemented in TaskHostFactory
+                    be9 = null;
+                }
+
+                /*
+                    From: https://github.com/dotnet/runtime/issues/46146#issuecomment-754021690
+
+                    Stephen Toub:
+                    "As such, by default ForEach works on a scheme whereby each
+                    thread takes one item each time it goes back to the enumerator,
+                    and then after a few times of this upgrades to taking two items
+                    each time it goes back to the enumerator, and then four, and
+                    then eight, and so on. This amortizes the cost of taking and
+                    releasing the lock across multiple items, while still enabling
+                    parallelization for enumerables containing just a few items. It
+                    does, however, mean that if you've got a case where the body
+                    takes a really long time and the work for every item is
+                    heterogeneous, you can end up with an imbalance."
+
+                    The time taken by individual compile jobs here can vary a
+                    lot, depending on various factors like file size. This can
+                    create an imbalance, like mentioned above, and we can end up
+                    in a situation where one of the partitions has a job that
+                    takes very long to execute, by which time other partitions
+                    have completed, so some cores are idle.  But the idle
+                    ones won't get any of the remaining jobs, because they are
+                    all assigned to that one partition.
+
+                    Instead, we want to use work-stealing so jobs can be run by any partition.
+                */
+                try
+                {
+                    ParallelLoopResult result = Parallel.ForEach(
+                                                Partitioner.Create(filesToCompile, EnumerablePartitionerOptions.NoBuffering),
+                                                new ParallelOptions { MaxDegreeOfParallelism = allowedParallelism },
+                                                (toCompile, state) =>
                     {
                         if (!ProcessSourceFile(toCompile.Item1, toCompile.Item2))
                             state.Stop();
                     });
-
                     if (!result.IsCompleted && !Log.HasLoggedErrors)
-                        Log.LogError("Unknown failed occured while compiling");
+                        Log.LogError("Unknown failure occurred while compiling. Check logs to get more details.");
                 }
+                finally
+                {
+                    be9?.ReleaseCores(allowedParallelism);
+                }
+
 
                 if (!Log.HasLoggedErrors)
                 {
@@ -157,22 +210,38 @@ namespace Microsoft.WebAssembly.Build.Tasks
                 string tmpObjFile = Path.GetTempFileName();
                 try
                 {
-                    string command = $"emcc {Arguments} -c -o \"{tmpObjFile}\" \"{srcFile}\"";
+                    string args = $"{Arguments} -c -o \"{tmpObjFile}\" \"{srcFile}\"";
                     var startTime = DateTime.Now;
 
                     // Log the command in a compact format which can be copy pasted
                     StringBuilder envStr = new StringBuilder(string.Empty);
                     foreach (var key in envVarsDict.Keys)
                         envStr.Append($"{key}={envVarsDict[key]} ");
-                    Log.LogMessage(MessageImportance.Low, $"Exec: {envStr}{command}");
-                    (int exitCode, string output) = Utils.RunShellCommand(
+                    Log.LogMessage(MessageImportance.Low, $"Exec: {envStr}\"{CompilerBinaryPath}\" {args}");
+
+                    // On Windows, the emsdk ships emcc.bat to invoke emcc. Use 'cmd' to execute the batch file.
+                    // Switch to UTF-8 code page to enable cmd to handle non-ASCII paths, and decode the
+                    // process output using the matching encoding.
+                    string processPath = CompilerBinaryPath;
+                    Encoding? outputEncoding = null;
+                    if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                    {
+                        args = $"/S /c \"chcp 65001 > nul && \"{CompilerBinaryPath}\" {args}\"";
+                        processPath = "cmd";
+                        outputEncoding = Encoding.UTF8;
+                    }
+
+                    (int exitCode, string output) = Utils.TryRunProcess(
                                                             Log,
-                                                            command,
+                                                            processPath,
+                                                            args,
                                                             envVarsDict,
                                                             workingDir: Environment.CurrentDirectory,
+                                                            silent: false,
                                                             logStdErrAsMessage: true,
                                                             debugMessageImportance: messageImportance,
-                                                            label: Path.GetFileName(srcFile));
+                                                            label: Path.GetFileName(srcFile),
+                                                            outputEncoding: outputEncoding);
 
                     var endTime = DateTime.Now;
                     var elapsedSecs = (endTime - startTime).TotalSeconds;
@@ -187,9 +256,7 @@ namespace Microsoft.WebAssembly.Build.Tasks
                     else
                         Log.LogMessage(MessageImportance.Low, $"Copied {tmpObjFile} to {objFile}");
 
-                    ITaskItem newItem = new TaskItem(objFile);
-                    newItem.SetMetadata("SourceFile", srcFile);
-                    outputItems.Add(newItem);
+                    outputItems.Add(CreateOutputItemFor(srcFile, objFile));
 
                     int count = Interlocked.Increment(ref _numCompiled);
                     Log.LogMessage(MessageImportance.High, $"[{count}/{_totalFiles}] {Path.GetFileName(srcFile)} -> {Path.GetFileName(objFile)} [took {elapsedSecs:F}s]");
@@ -206,12 +273,19 @@ namespace Microsoft.WebAssembly.Build.Tasks
                     File.Delete(tmpObjFile);
                 }
             }
+
+            ITaskItem CreateOutputItemFor(string srcFile, string objFile)
+            {
+                TaskItem newItem = new TaskItem(objFile);
+                newItem.SetMetadata("SourceFile", srcFile);
+                return newItem;
+            }
         }
 
-        private bool ShouldCompile(string srcFile, string objFile, string[] depFiles, out string reason)
+        private static bool ShouldCompile(string srcFile, string objFile, string[] depFiles, out string reason)
         {
             if (!File.Exists(srcFile))
-                throw new ArgumentException($"Could not find source file {srcFile}");
+                throw new LogAsErrorException($"Could not find source file {srcFile}");
 
             if (!File.Exists(objFile))
             {
@@ -228,15 +302,14 @@ namespace Microsoft.WebAssembly.Build.Tasks
                     return true;
             }
 
-            reason = "everything is up-to-date.";
+            reason = "everything is up-to-date";
             return false;
 
             bool IsNewerThanOutput(string inFile, string outFile, out string reason)
             {
                 if (!File.Exists(inFile))
                 {
-                    reason = $"Could not find dependency file {inFile} needed for compiling {srcFile} to {outFile}";
-                    Log.LogWarning(reason);
+                    reason = $"the dependency file {inFile} needed for compiling {srcFile} to {outFile} could not be found.";
                     return true;
                 }
 
@@ -256,7 +329,7 @@ namespace Microsoft.WebAssembly.Build.Tasks
             }
         }
 
-        private IDictionary<string, string> GetEnvironmentVariablesDict()
+        private Dictionary<string, string> GetEnvironmentVariablesDict()
         {
             Dictionary<string, string> envVarsDict = new();
             if (EnvironmentVariables == null)
@@ -264,7 +337,7 @@ namespace Microsoft.WebAssembly.Build.Tasks
 
             foreach (var item in EnvironmentVariables)
             {
-                var parts = item.ItemSpec.Split(new char[] {'='}, 2, StringSplitOptions.None);
+                var parts = item.ItemSpec.Split(s_equalTo, 2, StringSplitOptions.None);
                 if (parts.Length == 0)
                     continue;
 

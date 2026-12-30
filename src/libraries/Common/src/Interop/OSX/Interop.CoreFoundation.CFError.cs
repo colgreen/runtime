@@ -8,23 +8,27 @@ using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 // Declared as signed long, which has sizeof(void*) on OSX.
-using CFIndex=System.IntPtr;
+using CFIndex = System.IntPtr;
 
 internal static partial class Interop
 {
     internal static partial class CoreFoundation
     {
-        [DllImport(Libraries.CoreFoundationLibrary)]
-        private static extern CFIndex CFErrorGetCode(SafeCFErrorHandle cfError);
+        [LibraryImport(Libraries.CoreFoundationLibrary)]
+        private static unsafe partial CFIndex CFErrorGetCode(SafeCFErrorHandle cfError);
 
-        [DllImport(Libraries.CoreFoundationLibrary)]
-        private static extern SafeCFStringHandle CFErrorCopyDescription(SafeCFErrorHandle cfError);
+        [LibraryImport(Libraries.CoreFoundationLibrary)]
+        private static unsafe partial SafeCFStringHandle CFErrorCopyDescription(SafeCFErrorHandle cfError);
 
         internal static int GetErrorCode(SafeCFErrorHandle cfError)
         {
             unchecked
             {
-                return (int)(CFErrorGetCode(cfError).ToInt64());
+                // SAFETY: To be audited
+                unsafe
+                {
+                    return (int)(CFErrorGetCode(cfError).ToInt64());
+                }
             }
         }
 
@@ -39,9 +43,13 @@ internal static partial class Interop
 
             Debug.Assert(!cfError.IsClosed);
 
-            using (SafeCFStringHandle cfString = CFErrorCopyDescription(cfError))
+            // SAFETY: To be audited
+            unsafe
             {
-                return CFStringToString(cfString);
+                using (SafeCFStringHandle cfString = CFErrorCopyDescription(cfError))
+                {
+                    return CFStringToString(cfString);
+                }
             }
         }
     }
@@ -58,7 +66,11 @@ namespace Microsoft.Win32.SafeHandles
 
         protected override bool ReleaseHandle()
         {
-            Interop.CoreFoundation.CFRelease(handle);
+            // SAFETY: To be audited
+            unsafe
+            {
+                Interop.CoreFoundation.CFRelease(handle);
+            }
             SetHandle(IntPtr.Zero);
             return true;
         }

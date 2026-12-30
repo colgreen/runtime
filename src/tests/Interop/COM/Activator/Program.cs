@@ -1,35 +1,130 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
+using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Loader;
+
+using Internal.Runtime.InteropServices;
+using TestLibrary;
+using Xunit;
+
+namespace Internal.Runtime.InteropServices
+{
+    [ComImport]
+    [ComVisible(false)]
+    [Guid("00000001-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IClassFactory
+    {
+        void CreateInstance(
+            [MarshalAs(UnmanagedType.Interface)] object pUnkOuter,
+            ref Guid riid,
+            out IntPtr ppvObject);
+
+        void LockServer([MarshalAs(UnmanagedType.Bool)] bool fLock);
+    }
+}
+
+sealed class ClassFactoryWrapper
+{
+    private static readonly MethodInfo IClassFactory_Create = typeof(object).Assembly.GetType("Internal.Runtime.InteropServices.IClassFactory").GetMethod("CreateInstance");
+    private readonly object _obj;
+
+    public ClassFactoryWrapper(object obj)
+    {
+        _obj = obj;
+    }
+
+    public void CreateInstance(
+            object pUnkOuter,
+            ref Guid riid,
+            out IntPtr ppvObject)
+    {
+        object[] args = new object[] { pUnkOuter, riid, null };
+        IClassFactory_Create.Invoke(_obj, BindingFlags.DoNotWrapExceptions, binder: null, args, culture: null);
+        riid = (Guid)args[1];
+        ppvObject = (IntPtr)args[2];
+    }
+}
 
 namespace Activator
 {
-    using Internal.Runtime.InteropServices;
-
-    using System;
-    using System.IO;
-    using System.Runtime.InteropServices;
-
-    using TestLibrary;
-
-    using Console = Internal.Console;
-
-    class Program
+    public unsafe class Program
     {
-        static void InvalidInterfaceRequest()
+        private const string SharedLoadContextIdentifier = $"{nameof(Program)}.{nameof(ValidateAssemblyLoadContext)}";
+        private const nint IsolatedContext = -1;
+
+        private enum LoadContextKind
+        {
+            Default,
+            Isolated,
+            Named
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LoadContext
+        {
+            public nuint Size;
+            public IntPtr Identifier;
+        }
+
+        private static delegate*<ComActivationContext, object> GetClassFactoryForTypeMethod = (delegate*<ComActivationContext, object>)typeof(object).Assembly.GetType("Internal.Runtime.InteropServices.ComActivator", throwOnError: true).GetMethod("GetClassFactoryForType", BindingFlags.NonPublic | BindingFlags.Static).MethodHandle.GetFunctionPointer();
+        private static delegate*<ComActivationContext, bool, void> ClassRegistrationScenarioForType = (delegate*<ComActivationContext, bool, void>)typeof(object).Assembly.GetType("Internal.Runtime.InteropServices.ComActivator", throwOnError: true).GetMethod("ClassRegistrationScenarioForType", BindingFlags.NonPublic | BindingFlags.Static).MethodHandle.GetFunctionPointer();
+
+        private static ClassFactoryWrapper GetClassFactoryForType(ComActivationContext context)
+        {
+            return new ClassFactoryWrapper(GetClassFactoryForTypeMethod(context));
+        }
+
+        private static ClassFactoryWrapper GetClassFactoryForType(ComActivationContext context, LoadContextKind loadContextKind)
+        {
+            if (loadContextKind is not LoadContextKind.Named)
+            {
+                context.LoadContext = loadContextKind switch
+                {
+                    LoadContextKind.Default => IntPtr.Zero,
+                    LoadContextKind.Isolated => IsolatedContext,
+                    _ => throw new ArgumentOutOfRangeException(nameof(loadContextKind))
+                };
+                return GetClassFactoryForType(context);
+            }
+
+            fixed (char* identifier = SharedLoadContextIdentifier)
+            {
+                LoadContext loadContext = new()
+                {
+                    Size = (nuint)sizeof(LoadContext),
+                    Identifier = (IntPtr)identifier
+                };
+                context.LoadContext = (IntPtr)(&loadContext);
+                return GetClassFactoryForType(context);
+            }
+        }
+
+        static void InvalidInterfaceRequest(bool builtInComDisabled)
         {
             Console.WriteLine($"Running {nameof(InvalidInterfaceRequest)}...");
 
-            Assert.Throws<NotSupportedException>(
-                () =>
+            Action action = () =>
                 {
                     var notIClassFactory = new Guid("ED53F949-63E4-43B5-A13D-5655478AADD5");
                     var cxt = new ComActivationContext()
                     {
                         InterfaceId = notIClassFactory
                     };
-                    ComActivator.GetClassFactoryForType(cxt);
-                },
-                "Non-IClassFactory request should fail");
+                    GetClassFactoryForType(cxt);
+                };
+
+            if (builtInComDisabled)
+            {
+                Assert.Throws<PlatformNotSupportedException>(action);
+            }
+            else
+            {
+                Assert.Throws<NotSupportedException>(action);
+            }
         }
 
         static void NonrootedAssemblyPath(bool builtInComDisabled)
@@ -43,16 +138,16 @@ namespace Activator
                         InterfaceId = typeof(IClassFactory).GUID,
                         AssemblyPath = "foo.dll"
                     };
-                    ComActivator.GetClassFactoryForType(cxt);
+                    GetClassFactoryForType(cxt);
                 };
 
             if (!builtInComDisabled)
             {
-                Assert.Throws<ArgumentException>(action, "Non-root assembly path should not be valid");
+                Assert.Throws<ArgumentException>(action);
             }
             else
             {
-                Assert.Throws<NotSupportedException>(action, "Built-in COM has been disabled via a feature switch");
+                Assert.Throws<PlatformNotSupportedException>(action);
             }
         }
 
@@ -69,24 +164,24 @@ namespace Activator
                         InterfaceId = typeof(IClassFactory).GUID,
                         AssemblyPath = @"C:\foo.dll"
                     };
-                    ComActivator.GetClassFactoryForType(cxt);
+                    GetClassFactoryForType(cxt);
                 };
 
             if (!builtInComDisabled)
             {
-                COMException e = Assert.Throws<COMException>(action, "Class should not be found");
+                COMException e = Assert.Throws<COMException>(action);
                 const int CLASS_E_CLASSNOTAVAILABLE = unchecked((int)0x80040111);
-                Assert.AreEqual(CLASS_E_CLASSNOTAVAILABLE, e.HResult, "Unexpected HRESULT");
+                Assert.Equal(CLASS_E_CLASSNOTAVAILABLE, e.HResult);
             }
             else
             {
-                Assert.Throws<NotSupportedException>(action, "Built-in COM has been disabled via a feature switch");
+                Assert.Throws<PlatformNotSupportedException>(action);
             }
         }
 
-        static void ValidateAssemblyIsolation(bool builtInComDisabled)
+        static void ValidateAssemblyLoadContext(bool builtInComDisabled, LoadContextKind loadContextKind)
         {
-            Console.WriteLine($"Running {nameof(ValidateAssemblyIsolation)}...");
+            Console.WriteLine($"Running {nameof(ValidateAssemblyLoadContext)}({nameof(loadContextKind)}={loadContextKind})...");
 
             string assemblySubPath = Path.Combine(Environment.CurrentDirectory, "Servers");
             string assemblyAPath = Path.Combine(assemblySubPath, "AssemblyA.dll");
@@ -118,12 +213,12 @@ namespace Activator
 
                 if (builtInComDisabled)
                 {
-                    Assert.Throws<NotSupportedException>(
-                        () => ComActivator.GetClassFactoryForType(cxt), "Built-in COM has been disabled via a feature switch");
+                    Assert.Throws<PlatformNotSupportedException>(
+                        () => GetClassFactoryForType(cxt, loadContextKind));
                     return;
                 }
 
-                var factory = (IClassFactory)ComActivator.GetClassFactoryForType(cxt);
+                var factory = GetClassFactoryForType(cxt, loadContextKind);
 
                 IntPtr svrRaw;
                 factory.CreateInstance(null, ref iid, out svrRaw);
@@ -147,7 +242,7 @@ namespace Activator
                     TypeName = "ClassFromB"
                 };
 
-                var factory = (IClassFactory)ComActivator.GetClassFactoryForType(cxt);
+                var factory = GetClassFactoryForType(cxt, loadContextKind);
 
                 IntPtr svrRaw;
                 factory.CreateInstance(null, ref iid, out svrRaw);
@@ -156,7 +251,23 @@ namespace Activator
                 typeCFromAssemblyB = (Type)svr.GetTypeFromC();
             }
 
-            Assert.AreNotEqual(typeCFromAssemblyA, typeCFromAssemblyB, "Types should be from different AssemblyLoadContexts");
+            if (loadContextKind is LoadContextKind.Isolated)
+            {
+                Assert.NotEqual(typeCFromAssemblyA, typeCFromAssemblyB);
+            }
+            else
+            {
+                Assert.Equal(typeCFromAssemblyA, typeCFromAssemblyB);
+            }
+
+            if (loadContextKind is LoadContextKind.Named)
+            {
+                AssemblyLoadContext alcA = AssemblyLoadContext.GetLoadContext(typeCFromAssemblyA.Assembly);
+                AssemblyLoadContext alcB = AssemblyLoadContext.GetLoadContext(typeCFromAssemblyB.Assembly);
+                Assert.NotSame(AssemblyLoadContext.Default, alcA);
+                Assert.Same(alcA, alcB);
+                Assert.Equal($"ComponentLoadContext({SharedLoadContextIdentifier})", alcA.Name);
+            }
         }
 
         static void ValidateUserDefinedRegistrationCallbacks()
@@ -200,7 +311,7 @@ namespace Activator
                         TypeName = typeName
                     };
 
-                    var factory = (IClassFactory)ComActivator.GetClassFactoryForType(cxt);
+                    var factory = GetClassFactoryForType(cxt);
 
                     IntPtr svrRaw;
                     factory.CreateInstance(null, ref iid, out svrRaw);
@@ -208,15 +319,15 @@ namespace Activator
                     Marshal.Release(svrRaw);
 
                     var inst = (IValidateRegistrationCallbacks)svr;
-                    Assert.IsFalse(inst.DidRegister());
-                    Assert.IsFalse(inst.DidUnregister());
+                    Assert.False(inst.DidRegister());
+                    Assert.False(inst.DidUnregister());
 
                     cxt.InterfaceId = Guid.Empty;
-                    ComActivator.ClassRegistrationScenarioForType(cxt, register: true);
-                    ComActivator.ClassRegistrationScenarioForType(cxt, register: false);
+                    ClassRegistrationScenarioForType(cxt, true);
+                    ClassRegistrationScenarioForType(cxt, false);
 
-                    Assert.IsTrue(inst.DidRegister(), $"User-defined register function should have been called.");
-                    Assert.IsTrue(inst.DidUnregister(), $"User-defined unregister function should have been called.");
+                    Assert.True(inst.DidRegister(), $"User-defined register function should have been called.");
+                    Assert.True(inst.DidUnregister(), $"User-defined unregister function should have been called.");
                 }
             }
 
@@ -239,7 +350,7 @@ namespace Activator
                         TypeName = typename
                     };
 
-                    var factory = (IClassFactory)ComActivator.GetClassFactoryForType(cxt);
+                    var factory = GetClassFactoryForType(cxt);
 
                     IntPtr svrRaw;
                     factory.CreateInstance(null, ref iid, out svrRaw);
@@ -251,31 +362,32 @@ namespace Activator
                     bool exceptionThrown = false;
                     try
                     {
-                        ComActivator.ClassRegistrationScenarioForType(cxt, register: true);
+                        ClassRegistrationScenarioForType(cxt, true);
                     }
                     catch
                     {
                         exceptionThrown = true;
                     }
 
-                    Assert.IsTrue(exceptionThrown || !inst.DidRegister());
+                    Assert.True(exceptionThrown || !inst.DidRegister());
 
                     exceptionThrown = false;
                     try
                     {
-                        ComActivator.ClassRegistrationScenarioForType(cxt, register: false);
+                        ClassRegistrationScenarioForType(cxt, false);
                     }
                     catch
                     {
                         exceptionThrown = true;
                     }
 
-                    Assert.IsTrue(exceptionThrown || !inst.DidUnregister());
+                    Assert.True(exceptionThrown || !inst.DidUnregister());
                 }
             }
         }
 
-        static int Main(string[] doNotUse)
+        [Fact]
+        public static int TestEntryPoint()
         {
             try
             {
@@ -287,13 +399,16 @@ namespace Activator
                 }
                 Console.WriteLine($"Built-in COM Disabled?: {builtInComDisabled}");
 
-                InvalidInterfaceRequest();
+                InvalidInterfaceRequest(builtInComDisabled);
                 ClassNotRegistered(builtInComDisabled);
                 NonrootedAssemblyPath(builtInComDisabled);
-                ValidateAssemblyIsolation(builtInComDisabled);
+                ValidateAssemblyLoadContext(builtInComDisabled, LoadContextKind.Isolated);
                 if (!builtInComDisabled)
                 {
-                    // We don't test this scenario with builtInComDisabled since it is covered by ValidateAssemblyIsolation() above
+                    // When built-in COM is disabled, the isolated case above verifies that activation fails
+                    // before load context selection, so testing the other load context kinds would be redundant.
+                    ValidateAssemblyLoadContext(builtInComDisabled, LoadContextKind.Default);
+                    ValidateAssemblyLoadContext(builtInComDisabled, LoadContextKind.Named);
                     ValidateUserDefinedRegistrationCallbacks();
                 }
             }

@@ -8,7 +8,9 @@ internal static partial class Interop
 {
     internal static partial class User32
     {
-        [DllImport(Libraries.User32, ExactSpelling = true)]
-        public static extern bool TranslateMessage([In, Out] ref MSG msg);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.User32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static unsafe partial bool TranslateMessage(ref MSG msg);
     }
 }

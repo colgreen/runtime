@@ -9,12 +9,8 @@
 #include "sstring.h"
 #include "ex.h"
 
-// Config prefixes
-#define COMPLUS_PREFIX W("COMPlus_")
-#define LEN_OF_COMPLUS_PREFIX StrLen(COMPLUS_PREFIX)
-
-#define DOTNET_PREFIX W("DOTNET_")
-#define LEN_OF_DOTNET_PREFIX StrLen(DOTNET_PREFIX)
+#include "clrconfignocache.h"
+#include <minipal/environ.h>
 
 using ConfigDWORDInfo = CLRConfig::ConfigDWORDInfo;
 using ConfigStringInfo = CLRConfig::ConfigStringInfo;
@@ -104,6 +100,9 @@ namespace
     bool s_fUseEnvCache = false;
     ProbabilisticNameSet s_EnvNames; // set of environment value names seen
 
+    CLRConfig::GetEnvironmentVariableCallback s_getEnvironmentVariable = &minipal_environ_get_variable_u16;
+    CLRConfig::EnumerateEnvironmentCallback s_enumerateEnvironment = nullptr;
+
     bool EnvCacheValueNameSeenPerhaps(LPCWSTR name)
     {
         WRAPPER_NO_CONTRACT;
@@ -112,22 +111,80 @@ namespace
             || s_EnvNames.MayContain(name);
     }
 
+#ifndef TARGET_WINDOWS
+    // Adds the name of a UTF-8 "name=value" environment entry to the cache if it has one of the prefixes.
+    // Configuration names are ASCII and shorter than the buffer used to look them up, so other names are skipped.
+    void AddEnvironmentEntryToCache(const char* entry, void* /* context */)
+    {
+        LIMITED_METHOD_CONTRACT;
+
+        size_t prefixLength;
+        if (strncmp(entry, DOTNET_PREFIX_A, LEN_OF_DOTNET_PREFIX) == 0)
+            prefixLength = LEN_OF_DOTNET_PREFIX;
+        else if (strncmp(entry, COMPLUS_PREFIX_A, LEN_OF_COMPLUS_PREFIX) == 0)
+            prefixLength = LEN_OF_COMPLUS_PREFIX;
+        else if (strncmp(entry, CORECLR_PREFIX_A, LEN_OF_CORECLR_PREFIX) == 0)
+            prefixLength = LEN_OF_CORECLR_PREFIX;
+        else
+            return;
+
+        const char* source = entry + prefixLength;
+        WCHAR name[64];
+        DWORD count = 0;
+        while (source[count] != '=')
+        {
+            if (source[count] == '\0' || (unsigned char)source[count] >= 0x80 || count == ARRAY_SIZE(name))
+                return;
+
+            name[count] = (WCHAR)source[count];
+            count++;
+        }
+
+        if (count != 0)
+            s_EnvNames.Add(name, count);
+    }
+#endif // !TARGET_WINDOWS
+
+    DWORD GetEnvironmentVariableForConfig(LPCWSTR name, SString& value)
+    {
+        CONTRACTL
+        {
+            THROWS;
+            GC_NOTRIGGER;
+        }
+        CONTRACTL_END;
+
+        COUNT_T size = value.GetUnicodeAllocation() + 1;
+        DWORD len = s_getEnvironmentVariable((const CHAR16_T*)name, (CHAR16_T*)value.OpenUnicodeBuffer(size - 1), size);
+
+        // The value may change between calls, so retry until it fits.
+        while (len > size)
+        {
+            size = len;
+            value.CloseBuffer();
+            len = s_getEnvironmentVariable((const CHAR16_T*)name, (CHAR16_T*)value.OpenUnicodeBuffer(size - 1), size);
+        }
+
+        value.CloseBuffer(len);
+        return len;
+    }
+
     bool CheckLookupOption(const ConfigDWORDInfo & info, LookupOptions option)
     {
         LIMITED_METHOD_CONTRACT;
-        return ((info.options & option) == option);
+        return (info.options & option) == option;
     }
 
     bool CheckLookupOption(const ConfigStringInfo & info, LookupOptions option)
     {
         LIMITED_METHOD_CONTRACT;
-        return ((info.options & option) == option);
+        return (info.options & option) == option;
     }
 
     bool CheckLookupOption(LookupOptions infoOptions, LookupOptions optionToCheck)
     {
         LIMITED_METHOD_CONTRACT;
-        return ((infoOptions & optionToCheck) == optionToCheck);
+        return (infoOptions & optionToCheck) == optionToCheck;
     }
 
     //*****************************************************************************
@@ -141,19 +198,20 @@ namespace
         {
             NOTHROW;
             GC_NOTRIGGER;
-            FORBID_FAULT;
             CANNOT_TAKE_LOCK;
         }
         CONTRACTL_END;
 
         WCHAR buff[64];
         const WCHAR* fallbackPrefix = NULL;
-        const size_t namelen = wcslen(name);
+        const size_t namelen = u16_strlen(name);
 
         bool noPrefix = CheckLookupOption(options, LookupOptions::DontPrependPrefix);
+        bool coreclrFallbackPrefix = CheckLookupOption(options, LookupOptions::CoreclrFallbackPrefix);
+
         if (noPrefix)
         {
-            if (namelen >= _countof(buff))
+            if (namelen >= ARRAY_SIZE(buff))
             {
                 _ASSERTE(!"Environment variable name too long.");
                 return NULL;
@@ -163,9 +221,10 @@ namespace
         }
         else
         {
-            bool dotnetValid = namelen < (size_t)(_countof(buff) - 1 - LEN_OF_DOTNET_PREFIX);
-            bool complusValid = namelen < (size_t)(_countof(buff) - 1 - LEN_OF_COMPLUS_PREFIX);
-            if(!dotnetValid || !complusValid)
+            bool dotnetValid = namelen < (size_t)(STRING_LENGTH(buff) - LEN_OF_DOTNET_PREFIX);
+            bool coreclrValid = namelen < (size_t)(STRING_LENGTH(buff) - LEN_OF_CORECLR_PREFIX);
+            bool complusValid = namelen < (size_t)(STRING_LENGTH(buff) - LEN_OF_COMPLUS_PREFIX);
+            if(!dotnetValid || !coreclrValid || !complusValid)
             {
                 _ASSERTE(!"Environment variable name too long.");
                 return NULL;
@@ -175,31 +234,42 @@ namespace
             if (!EnvCacheValueNameSeenPerhaps(name))
                 return NULL;
 
-            // Priority order is DOTNET_ and then COMPlus_.
-            wcscpy_s(buff, _countof(buff), DOTNET_PREFIX);
-            fallbackPrefix = COMPLUS_PREFIX;
+            // Priority order is DOTNET_, then (CORECLR_ or COMPlus_).
+            wcscpy_s(buff, ARRAY_SIZE(buff), DOTNET_PREFIX);
+            fallbackPrefix = coreclrFallbackPrefix ? CORECLR_PREFIX : COMPLUS_PREFIX;
         }
 
-        wcscat_s(buff, _countof(buff), name);
+        wcscat_s(buff, ARRAY_SIZE(buff), name);
 
-        FAULT_NOT_FATAL(); // We don't report OOM errors here, we return a default value.
-
-        NewArrayHolder<WCHAR> ret = NULL;
+        WStringHolder ret;
         HRESULT hr = S_OK;
         EX_TRY
         {
             PathString temp;
 
-            DWORD len = WszGetEnvironmentVariable(buff, temp);
+            DWORD len = GetEnvironmentVariableForConfig(buff, temp);
             if (len == 0 && fallbackPrefix != NULL)
             {
-                wcscpy_s(buff, _countof(buff), fallbackPrefix);
-                wcscat_s(buff, _countof(buff), name);
-                len = WszGetEnvironmentVariable(buff, temp);
+                wcscpy_s(buff, ARRAY_SIZE(buff), fallbackPrefix);
+                wcscat_s(buff, ARRAY_SIZE(buff), name);
+                len = GetEnvironmentVariableForConfig(buff, temp);
             }
 
             if (len != 0)
+            {
                 ret = temp.GetCopyOfUnicodeString();
+
+#if defined(DEBUG) && !defined(SELF_NO_HOST) && defined(TARGET_WINDOWS)
+                // Validate the cache and no-cache logic result in the same answer. On Unix, the runtime
+                // reads its own copy of the environment, which the no-cache logic does not see.
+                SString nameToConvert(name);
+
+                CLRConfigNoCache nonCache = CLRConfigNoCache::Get(nameToConvert.GetUTF8(), noPrefix, nullptr, coreclrFallbackPrefix);
+                LPCSTR valueNoCache = nonCache.AsString();
+
+                _ASSERTE(SString::_stricmp(valueNoCache, temp.GetUTF8()) == 0);
+#endif // defined(DEBUG) && !defined(SELF_NO_HOST) && defined(TARGET_WINDOWS)
+            }
         }
         EX_CATCH_HRESULT(hr);
 
@@ -209,7 +279,7 @@ namespace
         }
 
         if(ret != NULL)
-            return ret.Extract();
+            return ret.Detach();
 
         return NULL;
     }
@@ -217,42 +287,40 @@ namespace
     HRESULT GetConfigDWORD(
         LPCWSTR name,
         DWORD defValue,
-        __out DWORD *result,
+        _Out_ DWORD *result,
         LookupOptions options)
     {
         CONTRACTL
         {
             NOTHROW;
             GC_NOTRIGGER;
-            FORBID_FAULT;
             CANNOT_TAKE_LOCK;
         }
         CONTRACTL_END;
 
         SUPPORTS_DAC_HOST_ONLY;
 
-        FAULT_NOT_FATAL(); // We don't report OOM errors here, we return a default value.
 
         int radix = CheckLookupOption(options, LookupOptions::ParseIntegerAsBase10)
             ? 10
             : 16; // Parse as hex by default.
 
-        NewArrayHolder<WCHAR> val = EnvGetString(name, options);
+        WStringHolder val{ EnvGetString(name, options) };
         if (val != NULL)
         {
             errno = 0;
             LPWSTR endPtr;
-            DWORD configMaybe = wcstoul(val, &endPtr, radix);
+            DWORD configMaybe = u16_strtoul(val, &endPtr, radix);
             BOOL fSuccess = ((errno != ERANGE) && (endPtr != val));
             if (fSuccess)
             {
                 *result = configMaybe;
-                return (S_OK);
+                return S_OK;
             }
         }
 
         *result = defValue;
-        return (E_FAIL);
+        return E_FAIL;
     }
 
     LPWSTR GetConfigString(
@@ -263,23 +331,20 @@ namespace
         {
             NOTHROW;
             GC_NOTRIGGER;
-            FORBID_FAULT;
         }
         CONTRACTL_END;
 
-        NewArrayHolder<WCHAR> ret(NULL);
+        WStringHolder ret;
 
-        FAULT_NOT_FATAL(); // We don't report OOM errors here, we return a default value.
 
         ret = EnvGetString(name, options);
         if (ret != NULL)
         {
             if (*ret != W('\0'))
             {
-                ret.SuppressRelease();
-                return(ret);
+                return ret.Detach();
             }
-            ret.Clear();
+            ret.Free();
         }
 
         return NULL;
@@ -301,7 +366,7 @@ namespace
     // Return Value:
     //     HRESULT indicating success or failure.
     //
-    HRESULT TrimWhiteSpace(LPCWSTR wszOrig, __deref_out_z LPWSTR * pwszTrimmed)
+    HRESULT TrimWhiteSpace(LPCWSTR wszOrig, _Outptr_result_z_ LPWSTR * pwszTrimmed)
     {
         CONTRACTL
         {
@@ -317,7 +382,7 @@ namespace
         *pwszTrimmed = NULL;
 
         // Get pointers into internal string that show where to do the trimming.
-        size_t cchOrig = wcslen(wszOrig);
+        size_t cchOrig = u16_strlen(wszOrig);
         if (!FitsIn<DWORD>(cchOrig))
             return COR_E_OVERFLOW;
         DWORD cchAfterTrim = (DWORD) cchOrig;
@@ -339,7 +404,7 @@ namespace
 
         // Create a new buffer to hold a copy of the trimmed string.  Caller will be
         // responsible for this buffer if we return it.
-        NewArrayHolder<WCHAR> wszTrimmedCopy(new (nothrow) WCHAR[cchAfterTrim + 1]);
+        WStringHolder wszTrimmedCopy{ new (nothrow) WCHAR[cchAfterTrim + 1] };
         if (wszTrimmedCopy == NULL)
         {
             return E_OUTOFMEMORY;
@@ -353,8 +418,7 @@ namespace
 
         // Successfully made a copy of the trimmed string.  Return it. Caller will be responsible for
         // deleting it.
-        wszTrimmedCopy.SuppressRelease();
-        *pwszTrimmed = wszTrimmedCopy;
+        *pwszTrimmed = wszTrimmedCopy.Detach();
         return S_OK;
     }
 }
@@ -363,13 +427,13 @@ namespace
 // Creating structs using the macro table in CLRConfigValues.h
 //
 
-// These macros intialize ConfigDWORDInfo structs.
+// These macros initialize ConfigDWORDInfo structs.
 #define RETAIL_CONFIG_DWORD_INFO(symbol, name, defaultValue, description) \
     const CLRConfig::ConfigDWORDInfo CLRConfig::symbol = {name, defaultValue, CLRConfig::LookupOptions::Default};
 #define RETAIL_CONFIG_DWORD_INFO_EX(symbol, name, defaultValue, description, lookupOptions) \
     const CLRConfig::ConfigDWORDInfo CLRConfig::symbol = {name, defaultValue, lookupOptions};
 
-// These macros intialize ConfigStringInfo structs.
+// These macros initialize ConfigStringInfo structs.
 #define RETAIL_CONFIG_STRING_INFO(symbol, name, description) \
     const CLRConfig::ConfigStringInfo CLRConfig::symbol = {name, CLRConfig::LookupOptions::Default};
 #define RETAIL_CONFIG_STRING_INFO_EX(symbol, name, description, lookupOptions) \
@@ -405,12 +469,19 @@ namespace
 #undef CONFIG_DWORD_INFO_EX
 #undef CONFIG_STRING_INFO_EX
 
+BOOL CLRConfig::IsConfigEnabled(const ConfigDWORDInfo & info)
+{
+    WRAPPER_NO_CONTRACT;
+
+    return IsConfigOptionSpecified(info.name);
+}
+
 //
 // Look up a DWORD config value.
 //
 // Arguments:
 //     * info - see file:../inc/CLRConfig.h for details.
-//
+//     * isDefault - the value was not set or had an invalid format so the default was returned.
 //     * result - the result.
 //
 // Return value:
@@ -423,7 +494,6 @@ DWORD CLRConfig::GetConfigValue(const ConfigDWORDInfo & info, /* [Out] */ bool *
     {
         NOTHROW;
         GC_NOTRIGGER;
-        FORBID_FAULT;
     }
     CONTRACTL_END;
 
@@ -431,9 +501,7 @@ DWORD CLRConfig::GetConfigValue(const ConfigDWORDInfo & info, /* [Out] */ bool *
 
     DWORD resultMaybe;
     HRESULT hr = GetConfigDWORD(info.name, info.defaultValue, &resultMaybe, info.options);
-
-    // Ignore the default value even if it's set explicitly.
-    if (resultMaybe != info.defaultValue)
+    if (SUCCEEDED(hr))
     {
         *isDefault = false;
         return resultMaybe;
@@ -471,6 +539,8 @@ DWORD CLRConfig::GetConfigValue(const ConfigDWORDInfo & info, DWORD defaultValue
 // static
 DWORD CLRConfig::GetConfigValue(const ConfigDWORDInfo & info)
 {
+    WRAPPER_NO_CONTRACT;
+
     bool unused;
     return GetConfigValue(info, &unused);
 }
@@ -492,14 +562,12 @@ LPWSTR CLRConfig::GetConfigValue(const ConfigStringInfo & info)
     {
         NOTHROW;
         GC_NOTRIGGER;
-        FORBID_FAULT;
     }
     CONTRACTL_END;
 
     LPWSTR result = NULL;
 
     // TODO: We swallow OOM exception here. Is this OK?
-    FAULT_NOT_FATAL();
 
     // If this fails, result will stay NULL.
     GetConfigValue(info, &result);
@@ -519,14 +587,12 @@ LPWSTR CLRConfig::GetConfigValue(const ConfigStringInfo & info)
 //         not found.
 //
 // static
-HRESULT CLRConfig::GetConfigValue(const ConfigStringInfo & info, __deref_out_z LPWSTR * outVal)
+HRESULT CLRConfig::GetConfigValue(const ConfigStringInfo & info, _Outptr_result_z_ LPWSTR * outVal)
 {
-    CONTRACT(HRESULT) {
+    CONTRACTL {
         NOTHROW;
         GC_NOTRIGGER;
-        INJECT_FAULT (CONTRACT_RETURN E_OUTOFMEMORY);
-        POSTCONDITION(CheckPointer(outVal, NULL_OK)); // TODO: Should this check be *outVal instead of outVal?
-    } CONTRACT_END;
+    } CONTRACTL_END;
 
     LPWSTR result = NULL;
 
@@ -547,7 +613,7 @@ HRESULT CLRConfig::GetConfigValue(const ConfigStringInfo & info, __deref_out_z L
     }
 
     *outVal = result;
-    RETURN S_OK;
+    return S_OK;
 }
 
 //
@@ -591,7 +657,7 @@ BOOL CLRConfig::IsConfigOptionSpecified(LPCWSTR name)
 // Deallocation function for code:CLRConfig::FreeConfigString
 //
 // static
-void CLRConfig::FreeConfigString(__in_z LPWSTR str)
+void CLRConfig::FreeConfigString(_In_z_ LPWSTR str) noexcept
 {
     LIMITED_METHOD_CONTRACT;
 
@@ -616,18 +682,18 @@ void CLRConfig::Initialize()
     if (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_DisableConfigCache) != 0)
         return;
 
-    const WCHAR prefixC = towlower(COMPLUS_PREFIX[0]);
-    const WCHAR prefixD = towlower(DOTNET_PREFIX[0]);
+#ifdef TARGET_WINDOWS
+    const WCHAR prefixC = (WCHAR)towlower(COMPLUS_PREFIX[0]);
+    const WCHAR prefixD = (WCHAR)towlower(DOTNET_PREFIX[0]);
 
     // Create a cache of environment variables
     WCHAR* wszStrings = GetEnvironmentStringsW();
     if (wszStrings != NULL)
     {
-        // GetEnvironmentStrings returns pointer to a null terminated block containing
-        // null terminated strings
+        // GetEnvironmentStringsW returns pointer to a null terminated block containing null terminated strings
         for(WCHAR *wszCurr = wszStrings; *wszCurr; wszCurr++)
         {
-            WCHAR wch = towlower(*wszCurr);
+            WCHAR wch = (WCHAR)towlower(*wszCurr);
 
             // Lets only cache env variables with targeted prefixes
             bool matchC = wch == prefixC;
@@ -643,11 +709,18 @@ void CLRConfig::Initialize()
                 if (*wszCurr == W('='))
                 {
                     // Check the prefix
-                    if(matchC
-                        && SString::_wcsnicmp(wszName, COMPLUS_PREFIX, LEN_OF_COMPLUS_PREFIX) == 0)
+                    if(matchC)
                     {
-                        wszName += LEN_OF_COMPLUS_PREFIX;
-                        s_EnvNames.Add(wszName, (DWORD) (wszCurr - wszName));
+                        if(SString::_wcsnicmp(wszName, COMPLUS_PREFIX, LEN_OF_COMPLUS_PREFIX) == 0)
+                        {
+                            wszName += LEN_OF_COMPLUS_PREFIX;
+                            s_EnvNames.Add(wszName, (DWORD) (wszCurr - wszName));
+                        }
+                        else if(SString::_wcsnicmp(wszName, CORECLR_PREFIX, LEN_OF_CORECLR_PREFIX) == 0)
+                        {
+                            wszName += LEN_OF_CORECLR_PREFIX;
+                            s_EnvNames.Add(wszName, (DWORD) (wszCurr - wszName));
+                        }
                     }
                     else if (matchD
                         && SString::_wcsnicmp(wszName, DOTNET_PREFIX, LEN_OF_DOTNET_PREFIX) == 0)
@@ -666,4 +739,19 @@ void CLRConfig::Initialize()
         FreeEnvironmentStringsW(wszStrings);
         s_fUseEnvCache = true;
     }
+#else // TARGET_WINDOWS
+    // This is called during runtime startup, after the runtime has provided its environment callbacks.
+    _ASSERTE(s_enumerateEnvironment != nullptr);
+    s_enumerateEnvironment(AddEnvironmentEntryToCache, nullptr);
+    s_fUseEnvCache = true;
+#endif // TARGET_WINDOWS
+}
+
+// static
+void CLRConfig::SetEnvironmentCallbacks(GetEnvironmentVariableCallback getVariable, EnumerateEnvironmentCallback enumerate)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    s_getEnvironmentVariable = getVariable;
+    s_enumerateEnvironment = enumerate;
 }

@@ -2,17 +2,19 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
-using System.Runtime.Caching.Hosting;
-using System.Runtime.Caching.Resources;
 using System.Collections;
 using System.IO;
-using System.Security;
+using System.Runtime.Caching.Hosting;
+using System.Runtime.Caching.Resources;
 using System.Runtime.Versioning;
+using System.Security;
 
 namespace System.Runtime.Caching
 {
-#if NET5_0_OR_GREATER
-    [UnsupportedOSPlatform("browser")]
+#if NET
+    [UnsupportedOSPlatform("ios")]
+    [UnsupportedOSPlatform("tvos")]
+    [SupportedOSPlatform("maccatalyst")]
 #endif
     internal sealed class FileChangeNotificationSystem : IFileChangeNotificationSystem
     {
@@ -21,7 +23,12 @@ namespace System.Runtime.Caching
 
         internal sealed class DirectoryMonitor
         {
-            internal FileSystemWatcher Fsw;
+            internal readonly FileSystemWatcher Fsw;
+
+            internal DirectoryMonitor(string dir)
+            {
+                Fsw = new FileSystemWatcher(dir);
+            }
         }
 
         internal sealed class FileChangeEventTarget
@@ -32,7 +39,7 @@ namespace System.Runtime.Caching
             private readonly ErrorEventHandler _errorHandler;
             private readonly RenamedEventHandler _renamedHandler;
 
-            private static bool EqualsIgnoreCase(string s1, string s2)
+            private static bool EqualsIgnoreCase(string? s1, string? s2)
             {
                 if (string.IsNullOrEmpty(s1) && string.IsNullOrEmpty(s2))
                 {
@@ -42,11 +49,7 @@ namespace System.Runtime.Caching
                 {
                     return false;
                 }
-                if (s2.Length != s1.Length)
-                {
-                    return false;
-                }
-                return 0 == string.Compare(s1, 0, s2, 0, s2.Length, StringComparison.OrdinalIgnoreCase);
+                return s1.Equals(s2, StringComparison.OrdinalIgnoreCase);
             }
 
             private void OnChanged(object sender, FileSystemEventArgs e)
@@ -92,17 +95,12 @@ namespace System.Runtime.Caching
 
         void IFileChangeNotificationSystem.StartMonitoring(string filePath, OnChangedCallback onChangedCallback, out object state, out DateTimeOffset lastWriteTime, out long fileSize)
         {
-            if (filePath == null)
-            {
-                throw new ArgumentNullException(nameof(filePath));
-            }
-            if (onChangedCallback == null)
-            {
-                throw new ArgumentNullException(nameof(onChangedCallback));
-            }
+            ArgumentNullException.ThrowIfNull(filePath);
+            ArgumentNullException.ThrowIfNull(onChangedCallback);
+
             FileInfo fileInfo = new FileInfo(filePath);
-            string dir = Path.GetDirectoryName(filePath);
-            DirectoryMonitor dirMon = _dirMonitors[dir] as DirectoryMonitor;
+            string dir = Path.GetDirectoryName(filePath) ?? string.Empty;
+            DirectoryMonitor? dirMon = _dirMonitors[dir] as DirectoryMonitor;
             if (dirMon == null)
             {
                 lock (_lock)
@@ -110,8 +108,7 @@ namespace System.Runtime.Caching
                     dirMon = _dirMonitors[dir] as DirectoryMonitor;
                     if (dirMon == null)
                     {
-                        dirMon = new DirectoryMonitor();
-                        dirMon.Fsw = new FileSystemWatcher(dir);
+                        dirMon = new DirectoryMonitor(dir);
                         dirMon.Fsw.NotifyFilter = NotifyFilters.FileName
                                                   | NotifyFilters.DirectoryName
                                                   | NotifyFilters.CreationTime
@@ -142,21 +139,16 @@ namespace System.Runtime.Caching
 
         void IFileChangeNotificationSystem.StopMonitoring(string filePath, object state)
         {
-            if (filePath == null)
-            {
-                throw new ArgumentNullException(nameof(filePath));
-            }
-            if (state == null)
-            {
-                throw new ArgumentNullException(nameof(state));
-            }
-            FileChangeEventTarget target = state as FileChangeEventTarget;
+            ArgumentNullException.ThrowIfNull(filePath);
+            ArgumentNullException.ThrowIfNull(state);
+
+            FileChangeEventTarget? target = state as FileChangeEventTarget;
             if (target == null)
             {
                 throw new ArgumentException(SR.Invalid_state, nameof(state));
             }
-            string dir = Path.GetDirectoryName(filePath);
-            DirectoryMonitor dirMon = _dirMonitors[dir] as DirectoryMonitor;
+            string dir = Path.GetDirectoryName(filePath) ?? string.Empty;
+            DirectoryMonitor? dirMon = _dirMonitors[dir] as DirectoryMonitor;
             if (dirMon != null)
             {
                 lock (dirMon)

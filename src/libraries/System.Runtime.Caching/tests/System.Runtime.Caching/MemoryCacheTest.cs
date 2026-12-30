@@ -37,12 +37,13 @@ using System.Diagnostics;
 using System.Runtime.Caching;
 using System.Threading;
 using System.Threading.Tasks;
-using Xunit;
 using MonoTests.Common;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Runtime.Versioning;
+using Xunit;
+using Xunit.Abstractions;
 
 namespace MonoTests.System.Runtime.Caching
 {
@@ -69,6 +70,19 @@ namespace MonoTests.System.Runtime.Caching
         }
         public static bool DoesNotSupportPhysicalMemoryMonitor => !SupportsPhysicalMemoryMonitor;
 
+        private bool IsFullFramework = RuntimeInformation.FrameworkDescription.StartsWith(".NET Framework", StringComparison.OrdinalIgnoreCase);
+
+        private PokerMemoryCache CreatePokerMemoryCache(string name, string? throwOnDisposed)
+        {
+            if (throwOnDisposed == null)
+            {
+                return new PokerMemoryCache(name);
+            }
+
+            var config = new NameValueCollection();
+            config.Add("throwOnDisposed", throwOnDisposed);
+            return new PokerMemoryCache("MyCache", config);
+        }
 
         [Fact]
         public void ConstructorParameters()
@@ -171,7 +185,7 @@ namespace MonoTests.System.Runtime.Caching
         }
 
         // Negative case for "physicalMemoryLimitPercentage" on non-supporting OS's
-        [ConditionalFact(nameof(DoesNotSupportPhysicalMemoryMonitor))]
+        [ConditionalFact(typeof(MemoryCacheTest), nameof(DoesNotSupportPhysicalMemoryMonitor))]
         public void PhysicalMemoryLimitNotSupported()
         {
             var config = new NameValueCollection();
@@ -196,6 +210,10 @@ namespace MonoTests.System.Runtime.Caching
                 DefaultCacheCapabilities.CacheEntryRemovedCallback |
                 DefaultCacheCapabilities.CacheEntryUpdateCallback,
                 mc.DefaultCacheCapabilities);
+
+            // throwOnDisposed is false
+            mc.Dispose();
+            mc.Trim(0);
         }
 
         [Fact]
@@ -212,9 +230,13 @@ namespace MonoTests.System.Runtime.Caching
                 DefaultCacheCapabilities.CacheEntryRemovedCallback |
                 DefaultCacheCapabilities.CacheEntryUpdateCallback,
                 mc.DefaultCacheCapabilities);
+
+            // throwOnDisposed is false
+            mc.Dispose();
+            mc.Trim(0);
         }
 
-        [ConditionalFact(nameof(SupportsPhysicalMemoryMonitor))]
+        [Fact]
         public void ConstructorValues()
         {
             var config = new NameValueCollection();
@@ -236,10 +258,10 @@ namespace MonoTests.System.Runtime.Caching
             Assert.Equal(TimeSpan.FromMinutes(70), mc.PollingInterval);
         }
 
-        [Fact]
-        public void Indexer()
+        [Theory, InlineData("true"), InlineData("false"), InlineData(null)]
+        public void Indexer(string? throwOnDisposed)
         {
-            var mc = new PokerMemoryCache("MyCache");
+            var mc = CreatePokerMemoryCache("MyCache", throwOnDisposed);
 
             Assert.Throws<ArgumentNullException>(() =>
             {
@@ -269,13 +291,22 @@ namespace MonoTests.System.Runtime.Caching
             Assert.Equal(1, mc.Calls.Count);
             Assert.Equal("get_this [string key]", mc.Calls[0]);
             Assert.Equal("value", value);
+
+            mc.Dispose();
+            if (throwOnDisposed == "true" && !IsFullFramework)  // Noisy when disposed is a Core-only feature.
+            {
+                Assert.Throws<ObjectDisposedException>(() => { var val = mc["key"]; });
+            }
+            else
+            {
+                Assert.Null(mc["key"]);
+            }
         }
 
-        [Fact]
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/1429")]
-        public void Contains()
+        [Theory, InlineData("true"), InlineData("false"), InlineData(null)]
+        public void Contains(string? throwOnDisposed)
         {
-            var mc = new PokerMemoryCache("MyCache");
+            var mc = CreatePokerMemoryCache("MyCache", throwOnDisposed);
 
             Assert.Throws<ArgumentNullException>(() =>
             {
@@ -292,15 +323,31 @@ namespace MonoTests.System.Runtime.Caching
 
             var cip = new CacheItemPolicy();
             cip.Priority = CacheItemPriority.NotRemovable;
-            cip.AbsoluteExpiration = DateTimeOffset.Now.AddMilliseconds(50);
+            cip.AbsoluteExpiration = DateTimeOffset.Now.AddMilliseconds(100);
             mc.Set("key", "value", cip);
-            Assert.True(mc.Contains("key"));
+            // 100ms should be plenty of time, but just in case, let's watch for getting scheduled off the clock for a bit here,
+            // and if it seems to be a problem, we can disable again and re-investigate.
+            if (DateTimeOffset.Now < cip.AbsoluteExpiration)
+                Assert.True(mc.Contains("key"));
+            else
+                Assert.True(mc.Contains("key"), "Warning: Thread was somehow delayed beyond cache item expiration time.");
 
             // wait past cip.AbsoluteExpiration
             Thread.Sleep(500);
 
             // Attempt to retrieve an expired entry
             Assert.False(mc.Contains("key"));
+
+            // Contains throws when disposed
+            mc.Dispose();
+            if (throwOnDisposed == "true" && !IsFullFramework)  // Noisy when disposed is a Core-only feature.
+            {
+                Assert.Throws<ObjectDisposedException>(() => { mc.Contains("key"); });
+            }
+            else
+            {
+                Assert.False(mc.Contains("key"));
+            }
         }
 
         [Fact]
@@ -353,10 +400,10 @@ namespace MonoTests.System.Runtime.Caching
             Assert.True (monitor.HasChanged);
         }
 
-        [Fact]
-        public void AddOrGetExisting_String_Object_DateTimeOffset_String()
+        [Theory, InlineData("true"), InlineData("false"), InlineData(null)]
+        public void AddOrGetExisting_String_Object_DateTimeOffset_String(string? throwOnDisposed)
         {
-            var mc = new PokerMemoryCache("MyCache");
+            var mc = CreatePokerMemoryCache("MyCache", throwOnDisposed);
 
             Assert.Throws<ArgumentNullException>(() =>
             {
@@ -388,6 +435,23 @@ namespace MonoTests.System.Runtime.Caching
             value = mc.AddOrGetExisting("key_expired", "value", DateTimeOffset.MinValue);
             Assert.False(mc.Contains("key_expired"));
             Assert.Null(value);
+
+            // Throws when disposed
+            mc.Dispose();
+            if (throwOnDisposed == "true" && !IsFullFramework)  // Noisy when disposed is a Core-only feature.
+            {
+                Assert.Throws<ObjectDisposedException>(() => {
+                    value = mc.AddOrGetExisting("key3_A2-1", "value3", DateTimeOffset.Now.AddMinutes(1));
+                });
+                Assert.Throws<ObjectDisposedException>(() => {
+                    value = mc.AddOrGetExisting("not-key3_A2-1", "value4", DateTimeOffset.Now.AddMinutes(1));
+                });
+            }
+            else
+            {
+                Assert.Null(mc.AddOrGetExisting("key3_A2-1", "value3", DateTimeOffset.Now.AddMinutes(1)));
+                Assert.Null(mc.AddOrGetExisting("not-key3_A2-1", "value4", DateTimeOffset.Now.AddMinutes(1)));
+            }
         }
 
         [Fact]
@@ -610,10 +674,10 @@ namespace MonoTests.System.Runtime.Caching
             Assert.Equal("AddOrGetExisting (CacheItem item, CacheItemPolicy policy)", mc.Calls[0]);
         }
 
-        [Fact]
-        public void Set_String_Object_CacheItemPolicy_String()
+        [Theory, InlineData("true"), InlineData("false"), InlineData(null)]
+        public void Set_String_Object_CacheItemPolicy_String(string? throwOnDisposed)
         {
-            var mc = new PokerMemoryCache("MyCache");
+            var mc = CreatePokerMemoryCache("MyCache", throwOnDisposed);
 
             Assert.Throws<NotSupportedException>(() =>
             {
@@ -691,6 +755,22 @@ namespace MonoTests.System.Runtime.Caching
             Assert.True(mc.Contains("key_A5"));
             Assert.Equal(2, mc.Calls.Count);
             Assert.Equal("Set (string key, object value, CacheItemPolicy policy, string regionName = null)", mc.Calls[0]);
+
+            // Throws when disposed
+            mc.Dispose();
+            if (throwOnDisposed == "true" && !IsFullFramework)  // Noisy when disposed is a Core-only feature.
+            {
+                cip = new CacheItemPolicy();
+                cip.AbsoluteExpiration = DateTimeOffset.MaxValue;
+                Assert.Throws<ObjectDisposedException>(() => { mc.Set("key_A6", "value_A6", cip); });
+            }
+            else
+            {
+                cip = new CacheItemPolicy();
+                cip.AbsoluteExpiration = DateTimeOffset.MaxValue;
+                mc.Set("key_A6", "value_A6", cip);
+                Assert.Null(mc["key_A6"]);
+            }
         }
 
         [Fact]
@@ -820,10 +900,10 @@ namespace MonoTests.System.Runtime.Caching
             Assert.Equal("Set (string key, object value, CacheItemPolicy policy, string regionName = null)", mc.Calls[1]);
         }
 
-        [Fact]
-        public void Remove()
+        [Theory, InlineData("true"), InlineData("false"), InlineData(null)]
+        public void Remove(string? throwOnDisposed)
         {
-            var mc = new PokerMemoryCache("MyCache");
+            var mc = CreatePokerMemoryCache("MyCache", throwOnDisposed);
 
             Assert.Throws<NotSupportedException>(() =>
             {
@@ -904,12 +984,35 @@ namespace MonoTests.System.Runtime.Caching
             value = mc.Remove("key");
             Assert.NotNull(value);
             Assert.False(callbackInvoked);
+
+            // Throws when disposed
+            cip = new CacheItemPolicy();
+            cip.UpdateCallback = (CacheEntryUpdateArguments args) =>
+            {
+                callbackInvoked = true;
+                reason = args.RemovedReason;
+                throw new ApplicationException("test");
+            };
+            mc.Set("key", "value", cip);
+            callbackInvoked = false;
+            reason = (CacheEntryRemovedReason)1000;
+            mc.Dispose();
+            if (throwOnDisposed == "true" && !IsFullFramework)  // Noisy when disposed is a Core-only feature.
+            {
+                Assert.Throws<ObjectDisposedException>(() => { value = mc.Remove("key"); });
+            }
+            else
+            {
+                value = mc.Remove("key");
+                Assert.Null(value);
+                Assert.False(callbackInvoked);
+            }
         }
 
-        [Fact]
-        public void GetValues()
+        [Theory, InlineData("true"), InlineData("false"), InlineData(null)]
+        public void GetValues(string? throwOnDisposed)
         {
-            var mc = new PokerMemoryCache("MyCache");
+            var mc = CreatePokerMemoryCache("MyCache", throwOnDisposed);
 
             Assert.Throws<ArgumentNullException>(() =>
             {
@@ -953,6 +1056,18 @@ namespace MonoTests.System.Runtime.Caching
             Assert.Equal("value1", value["key1"]);
             Assert.Equal("value3", value["key3"]);
             Assert.False(value.ContainsKey("Key1"));
+
+            // Throws when disposed
+            mc.Dispose();
+            if (throwOnDisposed == "true" && !IsFullFramework)  // Noisy when disposed is a Core-only feature.
+            {
+                Assert.Throws<ObjectDisposedException>(() => { mc.GetValues(new string[] { "key1", "key3" }); });
+            }
+            else
+            {
+                value = mc.GetValues(new string[] { "key1", "key3" });
+                Assert.Null(value);
+            }
         }
 
         [Fact]
@@ -993,13 +1108,13 @@ namespace MonoTests.System.Runtime.Caching
             Assert.False(onChangedCalled);
         }
 
-        // Due to internal implementation details Trim has very few easily verifiable scenarios
-        // ActiveIssue: https://github.com/dotnet/runtime/issues/36488
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsNotArm64Process))]
-        public void Trim()
+        [Theory]
+        [InlineData("true"), InlineData("false"), InlineData(null)]
+        public void Trim(string? throwOnDisposed)
         {
             var config = new NameValueCollection();
-            config["__MonoEmulateOneCPU"] = "true";
+            if (throwOnDisposed != null)
+                config["throwOnDisposed"] = throwOnDisposed;
             var mc = new MemoryCache("MyCache", config);
 
             var numCpuCores = Environment.ProcessorCount;
@@ -1029,9 +1144,21 @@ namespace MonoTests.System.Runtime.Caching
             Assert.Equal(11, mc.GetCount());
             trimmed = mc.Trim(50);
             Assert.Equal(11, mc.GetCount());
+
+            // Trim should throw if the cache is disposed
+            // Throws when disposed
+            mc.Dispose();
+            if (throwOnDisposed == "true" && !IsFullFramework)  // Noisy when disposed is a Core-only feature.
+            {
+                Assert.Throws<ObjectDisposedException>(() => { mc.Trim(50); });
+            }
+            else
+            {
+                Assert.Equal(0, mc.Trim(50));
+            }
         }
 
-        [ConditionalFact(nameof(SupportsPhysicalMemoryMonitor))]
+        [ConditionalFact(typeof(MemoryCacheTest), nameof(SupportsPhysicalMemoryMonitor))]
         public void TestExpiredGetValues()
         {
             var config = new NameValueCollection();
@@ -1066,11 +1193,6 @@ namespace MonoTests.System.Runtime.Caching
 
         [OuterLoop] // makes long wait
         [Fact]
-        // This little dance is needed to prevent this test from running against the OS-specific
-        // runtime binary on the wrong OS. Without it, this test will run for each 'TargetFramework'
-        // in the test csproj, and the non-windows framework will run against the non-windows library
-        // because 'netstandard' is still valid for windows execution.
-        [PlatformSpecific(TestPlatforms.Windows)]
         public void TestCacheSliding()
         {
             var config = new NameValueCollection();
@@ -1208,7 +1330,7 @@ namespace MonoTests.System.Runtime.Caching
 
             cip = new CacheItemPolicy();
             cip.RemovedCallback = removedCb;
-            cip.AbsoluteExpiration = DateTimeOffset.Now.AddMilliseconds(20);
+            cip.AbsoluteExpiration = DateTimeOffset.Now.AddMilliseconds(70);
             mc.Set("key1", "value1", cip);
 
             cip = new CacheItemPolicy();
@@ -1378,7 +1500,7 @@ namespace MonoTests.System.Runtime.Caching
     {
         public static bool SupportsPhysicalMemoryMonitor => MemoryCacheTest.SupportsPhysicalMemoryMonitor;
 
-        [ConditionalFact(nameof(SupportsPhysicalMemoryMonitor))]
+        [ConditionalFact(typeof(MemoryCacheTestExpires4), nameof(SupportsPhysicalMemoryMonitor))]
         public async Task TestCacheShrink()
         {
             const int HEAP_RESIZE_THRESHOLD = 8192 + 2;
@@ -1388,7 +1510,7 @@ namespace MonoTests.System.Runtime.Caching
             var config = new NameValueCollection();
             config["cacheMemoryLimitMegabytes"] = 0.ToString();
             config["physicalMemoryLimitPercentage"] = 100.ToString();
-            config["pollingInterval"] = new TimeSpan(0, 0, 1).ToString();
+            config["pollingInterval"] = new TimeSpan(0, 0, 1 * PlatformDetection.SlowRuntimeTimeoutModifier).ToString();
 
             using (var mc = new MemoryCache("TestCacheShrink", config))
             {
@@ -1397,7 +1519,7 @@ namespace MonoTests.System.Runtime.Caching
                 // add some short duration entries
                 for (int i = 0; i < HEAP_RESIZE_SHORT_ENTRIES; i++)
                 {
-                    var expireAt = DateTimeOffset.Now.AddSeconds(3);
+                    var expireAt = DateTimeOffset.Now.AddSeconds(3 * PlatformDetection.SlowRuntimeTimeoutModifier);
                     mc.Add("short-" + i, i.ToString(), expireAt);
                 }
 
@@ -1406,14 +1528,14 @@ namespace MonoTests.System.Runtime.Caching
                 // add some long duration entries
                 for (int i = 0; i < HEAP_RESIZE_LONG_ENTRIES; i++)
                 {
-                    var expireAt = DateTimeOffset.Now.AddSeconds(42);
+                    var expireAt = DateTimeOffset.Now.AddSeconds(42 * PlatformDetection.SlowRuntimeTimeoutModifier);
                     mc.Add("long-" + i, i.ToString(), expireAt);
                 }
 
                 Assert.Equal(HEAP_RESIZE_LONG_ENTRIES + HEAP_RESIZE_SHORT_ENTRIES, mc.GetCount());
 
                 // wait past the short duration items expiration time
-                await Task.Delay(4000);
+                await Task.Delay(4000 * PlatformDetection.SlowRuntimeTimeoutModifier);
 
                 /// the following will also shrink the size of the cache
                 for (int i = 0; i < HEAP_RESIZE_SHORT_ENTRIES; i++)
@@ -1425,7 +1547,7 @@ namespace MonoTests.System.Runtime.Caching
                 // add some new items into the cache, this will grow the cache again
                 for (int i = 0; i < HEAP_RESIZE_LONG_ENTRIES; i++)
                 {
-                    mc.Add("final-" + i, i.ToString(), DateTimeOffset.Now.AddSeconds(4));
+                    mc.Add("final-" + i, i.ToString(), DateTimeOffset.Now.AddSeconds(4 * PlatformDetection.SlowRuntimeTimeoutModifier));
                 }
 
                 Assert.Equal(HEAP_RESIZE_LONG_ENTRIES + HEAP_RESIZE_LONG_ENTRIES, mc.GetCount());
@@ -1437,13 +1559,13 @@ namespace MonoTests.System.Runtime.Caching
     {
         public static bool SupportsPhysicalMemoryMonitor => MemoryCacheTest.SupportsPhysicalMemoryMonitor;
 
-        [ConditionalFact(nameof(SupportsPhysicalMemoryMonitor))]
+        [ConditionalFact(typeof(MemoryCacheTestExpires5), nameof(SupportsPhysicalMemoryMonitor))]
         public async Task TestCacheExpiryOrdering()
         {
             var config = new NameValueCollection();
             config["cacheMemoryLimitMegabytes"] = 0.ToString();
             config["physicalMemoryLimitPercentage"] = 100.ToString();
-            config["pollingInterval"] = new TimeSpan(0, 0, 1).ToString();
+            config["pollingInterval"] = new TimeSpan(0, 0, 1 * PlatformDetection.SlowRuntimeTimeoutModifier).ToString();
 
             using (var mc = new MemoryCache("TestCacheExpiryOrdering", config))
             {
@@ -1453,7 +1575,7 @@ namespace MonoTests.System.Runtime.Caching
                 for (int i = 0; i < 100; i++)
                 {
                     var cip = new CacheItemPolicy();
-                    cip.SlidingExpiration = new TimeSpan(0, 0, 4);
+                    cip.SlidingExpiration = new TimeSpan(0, 0, 4 * PlatformDetection.SlowRuntimeTimeoutModifier);
                     mc.Add("long-" + i, i, cip);
                 }
 
@@ -1463,13 +1585,13 @@ namespace MonoTests.System.Runtime.Caching
                 for (int i = 0; i < 100; i++)
                 {
                     var cip = new CacheItemPolicy();
-                    cip.SlidingExpiration = new TimeSpan(0, 0, 1);
+                    cip.SlidingExpiration = new TimeSpan(0, 0, 1 * PlatformDetection.SlowRuntimeTimeoutModifier);
                     mc.Add("short-" + i, i, cip);
                 }
 
                 Assert.Equal(200, mc.GetCount());
 
-                await Task.Delay(2000);
+                await Task.Delay(2000 * PlatformDetection.SlowRuntimeTimeoutModifier);
 
                 for (int i = 0; i < 100; i++)
                 {

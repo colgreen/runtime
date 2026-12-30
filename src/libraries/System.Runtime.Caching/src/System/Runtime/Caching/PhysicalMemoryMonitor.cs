@@ -24,11 +24,6 @@ namespace System.Runtime.Caching
             get { return _pressureHigh; }
         }
 
-        private PhysicalMemoryMonitor()
-        {
-            // hide default ctor
-        }
-
         internal PhysicalMemoryMonitor(int physicalMemoryLimitPercentage)
         {
             /*
@@ -107,7 +102,7 @@ namespace System.Runtime.Caching
             }
             _pressureHigh = Math.Max(3, physicalMemoryLimitPercentage);
             _pressureLow = Math.Max(1, _pressureHigh - 9);
-            Dbg.Trace($"MemoryCacheStats", "PhysicalMemoryMonitor.SetLimit: _pressureHigh={_pressureHigh}, _pressureLow={_pressureLow}");
+            Dbg.Trace("MemoryCacheStats", $"PhysicalMemoryMonitor.SetLimit: _pressureHigh={_pressureHigh}, _pressureLow={_pressureLow}");
         }
     }
 }

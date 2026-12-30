@@ -9,14 +9,17 @@
 #include "pal.h"
 #endif // TARGET_UNIX
 
+#include <minipal/time.h>
+
 #ifdef FEATURE_PERFTRACING
 
-UINT64 QCALLTYPE EventPipeInternal::Enable(
-    __in_z LPCWSTR outputFile,
+extern "C" UINT64 QCALLTYPE EventPipeInternal_Enable(
+    _In_z_ LPCWSTR outputFile,
     EventPipeSerializationFormat format,
     UINT32 circularBufferSizeInMB,
     /* COR_PRF_EVENTPIPE_PROVIDER_CONFIG */ LPCVOID pProviders,
-    UINT32 numProviders)
+    UINT32 numProviders,
+    QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -28,6 +31,7 @@ UINT64 QCALLTYPE EventPipeInternal::Enable(
         numProviders == 0 ||
         pProviders == nullptr)
     {
+        *qcallError = 0;
         return 0;
     }
 
@@ -44,14 +48,17 @@ UINT64 QCALLTYPE EventPipeInternal::Enable(
             nullptr,
             nullptr,
             nullptr);
-        EventPipeAdapter::StartStreaming(sessionID);
+        if (sessionID != 0)
+        {
+            EventPipeAdapter::StartStreaming(sessionID);
+        }
     }
     END_QCALL;
 
     return sessionID;
 }
 
-void QCALLTYPE EventPipeInternal::Disable(UINT64 sessionID)
+extern "C" void QCALLTYPE EventPipeInternal_Disable(UINT64 sessionID, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -60,11 +67,12 @@ void QCALLTYPE EventPipeInternal::Disable(UINT64 sessionID)
     END_QCALL;
 }
 
-bool QCALLTYPE EventPipeInternal::GetSessionInfo(UINT64 sessionID, EventPipeSessionInfo *pSessionInfo)
+extern "C" BOOL QCALLTYPE EventPipeInternal_GetSessionInfo(UINT64 sessionID, EventPipeSessionInfo *pSessionInfo, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
     bool retVal = false;
+
     BEGIN_QCALL;
 
     if (pSessionInfo != NULL)
@@ -74,7 +82,7 @@ bool QCALLTYPE EventPipeInternal::GetSessionInfo(UINT64 sessionID, EventPipeSess
         {
             pSessionInfo->StartTimeAsUTCFileTime = EventPipeAdapter::GetSessionStartTime(pSession);
             pSessionInfo->StartTimeStamp.QuadPart = EventPipeAdapter::GetSessionStartTimestamp(pSession);
-            QueryPerformanceFrequency(&pSessionInfo->TimeStampFrequency);
+            pSessionInfo->TimeStampFrequency.QuadPart = minipal_hires_tick_frequency();
             retVal = true;
         }
     }
@@ -83,9 +91,11 @@ bool QCALLTYPE EventPipeInternal::GetSessionInfo(UINT64 sessionID, EventPipeSess
     return retVal;
 }
 
-INT_PTR QCALLTYPE EventPipeInternal::CreateProvider(
-    __in_z LPCWSTR providerName,
-    EventPipeCallback pCallbackFunc)
+extern "C" INT_PTR QCALLTYPE EventPipeInternal_CreateProvider(
+    _In_z_ LPCWSTR providerName,
+    EventPipeCallback pCallbackFunc,
+    void* pCallbackContext,
+    QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -93,21 +103,22 @@ INT_PTR QCALLTYPE EventPipeInternal::CreateProvider(
 
     BEGIN_QCALL;
 
-    pProvider = EventPipeAdapter::CreateProvider(providerName, pCallbackFunc);
+    pProvider = EventPipeAdapter::CreateProvider(providerName, pCallbackFunc, pCallbackContext);
 
     END_QCALL;
 
     return reinterpret_cast<INT_PTR>(pProvider);
 }
 
-INT_PTR QCALLTYPE EventPipeInternal::DefineEvent(
+extern "C" INT_PTR QCALLTYPE EventPipeInternal_DefineEvent(
     INT_PTR provHandle,
     UINT32 eventID,
-    __int64 keywords,
+    int64_t keywords,
     UINT32 eventVersion,
     UINT32 level,
     void *pMetadata,
-    UINT32 metadataLength)
+    UINT32 metadataLength,
+    QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -115,7 +126,7 @@ INT_PTR QCALLTYPE EventPipeInternal::DefineEvent(
 
     BEGIN_QCALL;
 
-    _ASSERTE(provHandle != NULL);
+    _ASSERTE(provHandle != (INT_PTR)NULL);
     EventPipeProvider *pProvider = reinterpret_cast<EventPipeProvider *>(provHandle);
     pEvent = EventPipeAdapter::AddEvent(pProvider, eventID, keywords, eventVersion, (EventPipeEventLevel)level, /* needStack = */ true, (BYTE *)pMetadata, metadataLength);
     _ASSERTE(pEvent != NULL);
@@ -125,7 +136,7 @@ INT_PTR QCALLTYPE EventPipeInternal::DefineEvent(
     return reinterpret_cast<INT_PTR>(pEvent);
 }
 
-INT_PTR QCALLTYPE EventPipeInternal::GetProvider(__in_z LPCWSTR providerName)
+extern "C" INT_PTR QCALLTYPE EventPipeInternal_GetProvider(_In_z_ LPCWSTR providerName, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -140,12 +151,12 @@ INT_PTR QCALLTYPE EventPipeInternal::GetProvider(__in_z LPCWSTR providerName)
     return reinterpret_cast<INT_PTR>(pProvider);
 }
 
-void QCALLTYPE EventPipeInternal::DeleteProvider(INT_PTR provHandle)
+extern "C" void QCALLTYPE EventPipeInternal_DeleteProvider(INT_PTR provHandle, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
     BEGIN_QCALL;
 
-    if (provHandle != NULL)
+    if (provHandle != 0)
     {
         EventPipeProvider *pProvider = reinterpret_cast<EventPipeProvider *>(provHandle);
         EventPipeAdapter::DeleteProvider(pProvider);
@@ -154,82 +165,25 @@ void QCALLTYPE EventPipeInternal::DeleteProvider(INT_PTR provHandle)
     END_QCALL;
 }
 
-int QCALLTYPE EventPipeInternal::EventActivityIdControl(uint32_t controlCode, GUID *pActivityId)
-{
-
-    QCALL_CONTRACT;
-
-    int retVal = 0;
-
-    BEGIN_QCALL;
-
-    Thread *pThread = GetThreadNULLOk();
-    if (pThread == NULL || pActivityId == NULL)
-    {
-        retVal = 1;
-    }
-    else
-    {
-        ActivityControlCode activityControlCode = (ActivityControlCode)controlCode;
-        GUID currentActivityId;
-        switch (activityControlCode)
-        {
-        case ActivityControlCode::EVENT_ACTIVITY_CONTROL_GET_ID:
-
-            *pActivityId = *pThread->GetActivityId();
-            break;
-
-        case ActivityControlCode::EVENT_ACTIVITY_CONTROL_SET_ID:
-
-            pThread->SetActivityId(pActivityId);
-            break;
-
-        case ActivityControlCode::EVENT_ACTIVITY_CONTROL_CREATE_ID:
-
-            CoCreateGuid(pActivityId);
-            break;
-
-        case ActivityControlCode::EVENT_ACTIVITY_CONTROL_GET_SET_ID:
-
-            currentActivityId = *pThread->GetActivityId();
-            pThread->SetActivityId(pActivityId);
-            *pActivityId = currentActivityId;
-            break;
-
-        case ActivityControlCode::EVENT_ACTIVITY_CONTROL_CREATE_SET_ID:
-
-            *pActivityId = *pThread->GetActivityId();
-            CoCreateGuid(&currentActivityId);
-            pThread->SetActivityId(&currentActivityId);
-            break;
-
-        default:
-            retVal = 1;
-        }
-    }
-
-    END_QCALL;
-    return retVal;
-}
-
-void QCALLTYPE EventPipeInternal::WriteEventData(
+extern "C" void QCALLTYPE EventPipeInternal_WriteEventData(
     INT_PTR eventHandle,
     EventData *pEventData,
     UINT32 eventDataCount,
     LPCGUID pActivityId,
-    LPCGUID pRelatedActivityId)
+    LPCGUID pRelatedActivityId,
+    QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
     BEGIN_QCALL;
 
-    _ASSERTE(eventHandle != NULL);
+    _ASSERTE(eventHandle != (INT_PTR)NULL);
     EventPipeEvent *pEvent = reinterpret_cast<EventPipeEvent *>(eventHandle);
     EventPipeAdapter::WriteEvent(pEvent, pEventData, eventDataCount, pActivityId, pRelatedActivityId);
 
     END_QCALL;
 }
 
-bool QCALLTYPE EventPipeInternal::GetNextEvent(UINT64 sessionID, EventPipeEventInstanceData *pInstance)
+extern "C" BOOL QCALLTYPE EventPipeInternal_GetNextEvent(UINT64 sessionID, EventPipeEventInstanceData *pInstance, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
@@ -255,17 +209,49 @@ bool QCALLTYPE EventPipeInternal::GetNextEvent(UINT64 sessionID, EventPipeEventI
     return pNextInstance != NULL;
 }
 
-HANDLE QCALLTYPE EventPipeInternal::GetWaitHandle(UINT64 sessionID)
+extern "C" BOOL QCALLTYPE EventPipeInternal_SignalSession(UINT64 sessionID, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
-    HANDLE waitHandle;
+    bool result = false;
+
     BEGIN_QCALL;
 
-    waitHandle = EventPipeAdapter::GetWaitHandle(sessionID);
+    result = EventPipeAdapter::SignalSession(sessionID);
 
     END_QCALL;
-    return waitHandle;
+    return result;
 }
+
+extern "C" BOOL QCALLTYPE EventPipeInternal_WaitForSessionSignal(UINT64 sessionID, INT32 timeoutMs, QCallExceptionStatus* qcallError)
+{
+    QCALL_CONTRACT;
+
+    bool result = false;
+
+    BEGIN_QCALL;
+
+    result = EventPipeAdapter::WaitForSessionSignal(sessionID, timeoutMs);
+
+    END_QCALL;
+    return result;
+}
+
+#if defined(TARGET_WASI) && defined(PERFTRACING_DISABLE_THREADS)
+// Runs the queued EventPipe jobs and returns whether any are still queued, so the caller knows to run again.
+extern "C" CLR_BOOL QCALLTYPE EventPipeInternal_WasiRunJobs(QCallExceptionStatus* qcallError)
+{
+    QCALL_CONTRACT;
+
+    bool pending = false;
+
+    BEGIN_QCALL;
+
+    pending = EventPipeAdapter::RunWasiJobs();
+
+    END_QCALL;
+    return pending ? TRUE : FALSE;
+}
+#endif // TARGET_WASI && PERFTRACING_DISABLE_THREADS
 
 #endif // FEATURE_PERFTRACING

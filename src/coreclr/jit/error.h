@@ -9,51 +9,79 @@
 #include <corjit.h>   // for CORJIT_INTERNALERROR
 #include <safemath.h> // For FitsIn, used by SafeCvt methods.
 
+#include <minipal/debugger.h>
+
 #define FATAL_JIT_EXCEPTION 0x02345678
 class Compiler;
 
 struct ErrorTrapParam
 {
-    int                errc;
-    ICorJitInfo*       jitInfo;
-    EXCEPTION_POINTERS exceptionPointers;
-    ErrorTrapParam()
-    {
-        jitInfo = nullptr;
-    }
+    int          errc;
+    ICorJitInfo* jitInfo;
 };
 
-// Only catch JIT internal errors (will not catch EE generated Errors)
+// The error traps only catch the JIT's internal errors, not the EE's exceptions, which pass through them.
+// setErrorTrap is followed by impJitErrorTrap (the handler), then by endErrorTrap.
+#ifdef HOST_UNIX
+// On Unix, the JIT raises its internal errors as C++ exceptions of this type.
+struct JitFatalException
+{
+    int errorCode;
+};
+
+inline void __JITcatch(const JitFatalException& exception, ErrorTrapParam* pParam)
+{
+    pParam->errc = exception.errorCode;
+
+    if (pParam->jitInfo != nullptr)
+    {
+        pParam->jitInfo->reportFatalError((CorJitResult)pParam->errc);
+    }
+}
+
+#define setErrorTrap(compHnd, ParamType, paramDef, paramRef)                                                           \
+    {                                                                                                                  \
+        ErrorTrapParam __JITparam;                                                                                     \
+        __JITparam.errc    = CORJIT_INTERNALERROR;                                                                     \
+        __JITparam.jitInfo = compHnd;                                                                                  \
+        ParamType paramDef = paramRef;                                                                                 \
+        try                                                                                                            \
+        {
+
+#define impJitErrorTrap()                                                                                              \
+    }                                                                                                                  \
+    catch (const JitFatalException& __JITfatal)                                                                        \
+    {                                                                                                                  \
+        __JITcatch(__JITfatal, &__JITparam);                                                                           \
+        int __errc = __JITparam.errc;                                                                                  \
+        (void)__errc;
+
+#define endErrorTrap()                                                                                                 \
+    }                                                                                                                  \
+    }
+#else // !HOST_UNIX
 extern LONG __JITfilter(PEXCEPTION_POINTERS pExceptionPointers, LPVOID lpvParam);
 
 #define setErrorTrap(compHnd, ParamType, paramDef, paramRef)                                                           \
-    struct __JITParam : ErrorTrapParam                                                                                 \
     {                                                                                                                  \
-        ParamType param;                                                                                               \
-    } __JITparam;                                                                                                      \
-    __JITparam.errc    = CORJIT_INTERNALERROR;                                                                         \
-    __JITparam.jitInfo = compHnd;                                                                                      \
-    __JITparam.param   = paramRef;                                                                                     \
-    PAL_TRY(__JITParam*, __JITpParam, &__JITparam)                                                                     \
-    {                                                                                                                  \
-        ParamType paramDef = __JITpParam->param;
+        ErrorTrapParam __JITparam;                                                                                     \
+        __JITparam.errc    = CORJIT_INTERNALERROR;                                                                     \
+        __JITparam.jitInfo = compHnd;                                                                                  \
+        ParamType paramDef = paramRef;                                                                                 \
+        __try                                                                                                          \
+        {
 
-// Only catch JIT internal errors (will not catch EE generated Errors)
 #define impJitErrorTrap()                                                                                              \
     }                                                                                                                  \
-    PAL_EXCEPT_FILTER(__JITfilter)                                                                                     \
+    __except (__JITfilter(GetExceptionInformation(), &__JITparam))                                                     \
     {                                                                                                                  \
         int __errc = __JITparam.errc;                                                                                  \
         (void)__errc;
 
 #define endErrorTrap()                                                                                                 \
     }                                                                                                                  \
-    PAL_ENDTRY
-
-#define finallyErrorTrap()                                                                                             \
-    }                                                                                                                  \
-    PAL_FINALLY                                                                                                        \
-    {
+    }
+#endif // !HOST_UNIX
 
 /*****************************************************************************/
 
@@ -61,9 +89,10 @@ extern LONG __JITfilter(PEXCEPTION_POINTERS pExceptionPointers, LPVOID lpvParam)
 
 extern void debugError(const char* msg, const char* file, unsigned line);
 extern void DECLSPEC_NORETURN badCode();
-extern void DECLSPEC_NORETURN badCode3(const char* msg, const char* msg2, int arg, __in_z const char* file, unsigned line);
+extern void DECLSPEC_NORETURN badCode3(const char* msg, const char* msg2, int arg, _In_z_ const char* file, unsigned line);
 extern void DECLSPEC_NORETURN noWay();
 extern void DECLSPEC_NORETURN implLimitation();
+extern void DECLSPEC_NORETURN implReadyToRunUnsupported();
 extern void DECLSPEC_NORETURN NOMEM();
 extern void DECLSPEC_NORETURN fatal(int errCode);
 
@@ -73,23 +102,18 @@ extern void DECLSPEC_NORETURN noWayAssertBody(const char* cond, const char* file
 // Conditionally invoke the noway assert body. The conditional predicate is evaluated using a method on the tlsCompiler.
 // If a noway_assert is hit, we ask the Compiler whether to raise an exception (i.e., conditionally raise exception.)
 // To have backward compatibility between v4.5 and v4.0, in min-opts we take a shot at codegen rather than rethrow.
-extern void ANALYZER_NORETURN noWayAssertBodyConditional(
-#ifdef FEATURE_TRACELOGGING
-    const char* file, unsigned line
-#endif
-    );
+extern void ANALYZER_NORETURN noWayAssertBodyConditional();
 
 extern void ANALYZER_NORETURN noWayAssertBodyConditional(const char* cond, const char* file, unsigned line);
 
 // Define MEASURE_NOWAY to 1 to enable code to count and rank individual noway_assert calls by occurrence.
-// These asserts would be dynamically executed, but not necessarily fail. The provides some insight into
+// These asserts would be dynamically executed, but not necessarily fail. This provides some insight into
 // the dynamic prevalence of these (if not a direct measure of their cost), which exist in non-DEBUG as
-// well as DEBUG builds.
-#ifdef DEBUG
-#define MEASURE_NOWAY 1
-#else // !DEBUG
+// well as DEBUG builds. This is off by default, including in DEBUG builds, to avoid bloating every
+// noway_assert.
+#ifndef MEASURE_NOWAY
 #define MEASURE_NOWAY 0
-#endif // !DEBUG
+#endif // !defined(MEASURE_NOWAY)
 
 #if MEASURE_NOWAY
 extern void RecordNowayAssertGlobal(const char* filename, unsigned line, const char* condStr);
@@ -100,9 +124,6 @@ extern void RecordNowayAssertGlobal(const char* filename, unsigned line, const c
 
 #ifdef DEBUG
 
-#define NO_WAY(msg) (debugError(msg, __FILE__, __LINE__), noWay())
-// Used for fallback stress mode
-#define NO_WAY_NOASSERT(msg) noWay()
 #define BADCODE(msg) (debugError(msg, __FILE__, __LINE__), badCode())
 #define BADCODE3(msg, msg2, arg) badCode3(msg, msg2, arg, __FILE__, __LINE__)
 // Used for an assert that we want to convert into BADCODE to force minopts, or in minopts to force codegen.
@@ -116,7 +137,9 @@ extern void RecordNowayAssertGlobal(const char* filename, unsigned line, const c
         }                                                                                                              \
     } while (0)
 #define unreached() noWayAssertBody("unreached", __FILE__, __LINE__)
-
+#define NO_WAY(msg) noWayAssertBody(msg, __FILE__, __LINE__)
+// Used for fallback stress mode
+#define NO_WAY_NOASSERT(msg) noWay()
 #define NOWAY_MSG(msg) noWayAssertBodyConditional(msg, __FILE__, __LINE__)
 #define NOWAY_MSG_FILE_AND_LINE(msg, file, line) noWayAssertBodyConditional(msg, file, line)
 
@@ -136,25 +159,19 @@ extern void RecordNowayAssertGlobal(const char* filename, unsigned line, const c
 // limitations (that could be removed in the future)
 #define IMPL_LIMITATION(msg) implLimitation()
 
-#ifdef FEATURE_TRACELOGGING
-#define NOWAY_ASSERT_BODY_ARGUMENTS __FILE__, __LINE__
-#else
-#define NOWAY_ASSERT_BODY_ARGUMENTS
-#endif
-
 #define noway_assert(cond)                                                                                             \
     do                                                                                                                 \
     {                                                                                                                  \
         RECORD_NOWAY_ASSERT(#cond)                                                                                     \
         if (!(cond))                                                                                                   \
         {                                                                                                              \
-            noWayAssertBodyConditional(NOWAY_ASSERT_BODY_ARGUMENTS);                                                   \
+            noWayAssertBodyConditional();                                                                              \
         }                                                                                                              \
     } while (0)
 #define unreached() noWayAssertBody()
 
-#define NOWAY_MSG(msg) noWayAssertBodyConditional(NOWAY_ASSERT_BODY_ARGUMENTS)
-#define NOWAY_MSG_FILE_AND_LINE(msg, file, line) noWayAssertBodyConditional(NOWAY_ASSERT_BODY_ARGUMENTS)
+#define NOWAY_MSG(msg) noWayAssertBodyConditional()
+#define NOWAY_MSG_FILE_AND_LINE(msg, file, line) noWayAssertBodyConditional()
 
 #endif // !DEBUG
 
@@ -174,6 +191,9 @@ extern void notYetImplemented(const char* msg, const char* file, unsigned line);
 #define NYI_X86(msg)    do { } while (0)
 #define NYI_ARM(msg)    do { } while (0)
 #define NYI_ARM64(msg)  do { } while (0)
+#define NYI_LOONGARCH64(msg) do { } while (0)
+#define NYI_RISCV64(msg) do { } while (0)
+#define NYI_WASM(msg) do { } while (0)
 
 #elif defined(TARGET_X86)
 
@@ -181,6 +201,9 @@ extern void notYetImplemented(const char* msg, const char* file, unsigned line);
 #define NYI_X86(msg)    NYIRAW("NYI_X86: " msg)
 #define NYI_ARM(msg)    do { } while (0)
 #define NYI_ARM64(msg)  do { } while (0)
+#define NYI_LOONGARCH64(msg) do { } while (0)
+#define NYI_RISCV64(msg) do { } while (0)
+#define NYI_WASM(msg) do { } while (0)
 
 #elif defined(TARGET_ARM)
 
@@ -188,6 +211,9 @@ extern void notYetImplemented(const char* msg, const char* file, unsigned line);
 #define NYI_X86(msg)    do { } while (0)
 #define NYI_ARM(msg)    NYIRAW("NYI_ARM: " msg)
 #define NYI_ARM64(msg)  do { } while (0)
+#define NYI_LOONGARCH64(msg) do { } while (0)
+#define NYI_RISCV64(msg) do { } while (0)
+#define NYI_WASM(msg) do { } while (0)
 
 #elif defined(TARGET_ARM64)
 
@@ -195,10 +221,41 @@ extern void notYetImplemented(const char* msg, const char* file, unsigned line);
 #define NYI_X86(msg)    do { } while (0)
 #define NYI_ARM(msg)    do { } while (0)
 #define NYI_ARM64(msg)  NYIRAW("NYI_ARM64: " msg)
+#define NYI_LOONGARCH64(msg) do { } while (0)
+#define NYI_RISCV64(msg) do { } while (0)
+#define NYI_WASM(msg) do { } while (0)
+
+#elif defined(TARGET_LOONGARCH64)
+#define NYI_AMD64(msg)  do { } while (0)
+#define NYI_X86(msg)    do { } while (0)
+#define NYI_ARM(msg)    do { } while (0)
+#define NYI_ARM64(msg)  do { } while (0)
+#define NYI_LOONGARCH64(msg) NYIRAW("NYI_LOONGARCH64: " msg)
+#define NYI_RISCV64(msg) do { } while (0)
+#define NYI_WASM(msg) do { } while (0)
+
+#elif defined(TARGET_RISCV64)
+#define NYI_AMD64(msg)  do { } while (0)
+#define NYI_X86(msg)    do { } while (0)
+#define NYI_ARM(msg)    do { } while (0)
+#define NYI_ARM64(msg)  do { } while (0)
+#define NYI_LOONGARCH64(msg) do { } while (0)
+#define NYI_RISCV64(msg) NYIRAW("NYI_RISCV64: " msg)
+#define NYI_WASM(msg) do { } while (0)
+
+#elif defined(TARGET_WASMARCH)
+#define NYI_AMD64(msg)  do { } while (0)
+#define NYI_X86(msg)    do { } while (0)
+#define NYI_ARM(msg)    do { } while (0)
+#define NYI_ARM64(msg)  do { } while (0)
+#define NYI_LOONGARCH64(msg) do { } while (0)
+#define NYI_RISCV64(msg) do { } while (0)
+
+#define NYI_WASM(msg) NYIRAW("NYI_WASM: " msg)
 
 #else
 
-#error "Unknown platform, not x86, ARM, or AMD64?"
+#error "Unknown platform, not x86, ARM, LOONGARCH64, AMD64, or RISCV64?"
 
 #endif
 
@@ -213,7 +270,7 @@ extern void notYetImplemented(const char* msg, const char* file, unsigned line);
 
 // clang-format on
 
-#if defined(HOST_X86) && !defined(TARGET_UNIX)
+#if defined(HOST_X86) && !defined(HOST_UNIX)
 
 // While debugging in an Debugger, the "int 3" will cause the program to break
 // Outside, the exception handler will just filter out the "int 3".
@@ -234,8 +291,8 @@ extern void notYetImplemented(const char* msg, const char* file, unsigned line);
 #define BreakIfDebuggerPresent()                                                                                       \
     do                                                                                                                 \
     {                                                                                                                  \
-        if (IsDebuggerPresent())                                                                                       \
-            DebugBreak();                                                                                              \
+        if (minipal_is_native_debugger_present())                                                                      \
+            minipal_debugbreak();                                                                                      \
     } while (0)
 #endif
 

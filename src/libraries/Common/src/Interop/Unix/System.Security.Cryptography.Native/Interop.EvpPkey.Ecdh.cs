@@ -11,32 +11,40 @@ internal static partial class Interop
 {
     internal static partial class Crypto
     {
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpPKeyCtxCreate")]
-        internal static extern SafeEvpPKeyCtxHandle EvpPKeyCtxCreate(SafeEvpPKeyHandle pkey, SafeEvpPKeyHandle peerkey, out uint secretLength);
-
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpPKeyDeriveSecretAgreement")]
-        private static extern int EvpPKeyDeriveSecretAgreement(
+        [LibraryImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpPKeyDeriveSecretAgreement")]
+        private static unsafe partial int EvpPKeyDeriveSecretAgreement(
+            SafeEvpPKeyHandle pkey,
+            IntPtr extraHandle,
+            SafeEvpPKeyHandle peerKey,
             ref byte secret,
-            uint secretLength,
-            SafeEvpPKeyCtxHandle ctx);
+            uint secretLength);
 
-        [DllImport(Libraries.CryptoNative, EntryPoint = "CryptoNative_EvpPKeyCtxDestroy")]
-        internal static extern void EvpPKeyCtxDestroy(IntPtr ctx);
-
-        internal static void EvpPKeyDeriveSecretAgreement(SafeEvpPKeyCtxHandle ctx, Span<byte> destination)
+        internal static int EvpPKeyDeriveSecretAgreement(SafeEvpPKeyHandle pkey, SafeEvpPKeyHandle peerKey, Span<byte> destination)
         {
-            Debug.Assert(ctx != null);
-            Debug.Assert(!ctx.IsInvalid);
+            Debug.Assert(pkey != null);
+            Debug.Assert(!pkey.IsInvalid);
+            Debug.Assert(peerKey != null);
+            Debug.Assert(!peerKey.IsInvalid);
 
-            int ret = EvpPKeyDeriveSecretAgreement(
-                ref MemoryMarshal.GetReference(destination),
-                (uint)destination.Length,
-                ctx);
-
-            if (ret != 1)
+            int written;
+            // SAFETY: To be audited
+            unsafe
             {
+                written = EvpPKeyDeriveSecretAgreement(
+                    pkey,
+                    pkey.ExtraHandle,
+                    peerKey,
+                    ref MemoryMarshal.GetReference(destination),
+                    (uint)destination.Length);
+            }
+
+            if (written <= 0)
+            {
+                Debug.Assert(written == 0);
                 throw CreateOpenSslCryptographicException();
             }
+
+            return written;
         }
     }
 }

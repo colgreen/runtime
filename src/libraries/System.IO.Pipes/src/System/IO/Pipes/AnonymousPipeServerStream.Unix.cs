@@ -17,14 +17,23 @@ namespace System.IO.Pipes
             Debug.Assert(direction != PipeDirection.InOut, "Anonymous pipe direction shouldn't be InOut");
             // Ignore bufferSize.  It's optional, and the fcntl F_SETPIPE_SZ for changing it is Linux specific.
 
-            SafePipeHandle serverHandle, clientHandle;
-            if (direction == PipeDirection.In)
+            SafePipeHandle? serverHandle = null, clientHandle = null;
+            try
             {
-                CreateAnonymousPipe(reader: out serverHandle, writer: out clientHandle);
+                if (direction == PipeDirection.In)
+                {
+                    CreateAnonymousPipe(reader: out serverHandle, writer: out clientHandle);
+                }
+                else
+                {
+                    CreateAnonymousPipe(reader: out clientHandle, writer: out serverHandle);
+                }
             }
-            else
+            catch
             {
-                CreateAnonymousPipe(reader: out clientHandle, writer: out serverHandle);
+                serverHandle?.Dispose();
+                clientHandle?.Dispose();
+                throw;
             }
 
             // We always create pipes with both file descriptors being O_CLOEXEC.
@@ -34,10 +43,16 @@ namespace System.IO.Pipes
             // as if we allowed the server fd to be inherited, then when this process
             // closes its end of the pipe, the client won't receive an EOF or broken
             // pipe notification, as the child will still have open its dup of the fd.
-            if (inheritability == HandleInheritability.Inheritable &&
-                Interop.Sys.Fcntl.SetFD(clientHandle, 0) == -1)
+            // SAFETY: To be audited
+            unsafe
             {
-                throw Interop.GetExceptionForIoErrno(Interop.Sys.GetLastErrorInfo());
+                if (inheritability == HandleInheritability.Inheritable &&
+                    Interop.Sys.Fcntl.SetFD(clientHandle, 0) == -1)
+                {
+                    serverHandle.Dispose();
+                    clientHandle.Dispose();
+                    throw Interop.GetExceptionForIoErrno(Interop.Sys.GetLastErrorInfo());
+                }
             }
 
             // Configure the pipe.  For buffer size, the size applies to the pipe, rather than to
@@ -45,7 +60,11 @@ namespace System.IO.Pipes
             // bufferSize is just advisory and ignored if platform does not support setting pipe capacity via fcntl.
             if (bufferSize > 0 && Interop.Sys.Fcntl.CanGetSetPipeSz)
             {
-                Interop.Sys.Fcntl.SetPipeSz(serverHandle, bufferSize); // advisory, ignore errors
+                // SAFETY: To be audited
+                unsafe
+                {
+                    Interop.Sys.Fcntl.SetPipeSz(serverHandle, bufferSize); // advisory, ignore errors
+                }
             }
 
             // We're connected.  Finish initialization using the newly created handles.

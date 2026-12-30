@@ -2,10 +2,13 @@ using System;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Diagnostics;
+using Xunit;
+using TestLibrary;
 
 public class Program 
 {
-    public static int Main() 
+    [Fact]
+    public static int TestEntryPoint() 
     {
         return RunTest();
     }

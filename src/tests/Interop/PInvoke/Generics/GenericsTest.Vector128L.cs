@@ -4,11 +4,14 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using TestLibrary;
+using System.Runtime.Versioning;
+using Xunit;
 
 unsafe partial class GenericsNative
 {
     [DllImport(nameof(GenericsNative))]
+    [UnsupportedOSPlatform("browser")] // Workaround for https://github.com/dotnet/runtime/issues/131811
+    [UnsupportedOSPlatform("wasi")] // Workaround for https://github.com/dotnet/runtime/issues/131811
     public static extern Vector128<long> GetVector128L(long e00, long e01);
 
     [DllImport(nameof(GenericsNative))]
@@ -24,34 +27,43 @@ unsafe partial class GenericsNative
     public static extern ref readonly Vector128<long> GetVector128LRef(long e00, long e01);
 
     [DllImport(nameof(GenericsNative))]
+    [UnsupportedOSPlatform("browser")] // Workaround for https://github.com/dotnet/runtime/issues/131811
+    [UnsupportedOSPlatform("wasi")] // Workaround for https://github.com/dotnet/runtime/issues/131811
     public static extern Vector128<long> AddVector128L(Vector128<long> lhs, Vector128<long> rhs);
 
     [DllImport(nameof(GenericsNative))]
+    [UnsupportedOSPlatform("browser")] // Workaround for https://github.com/dotnet/runtime/issues/131811
+    [UnsupportedOSPlatform("wasi")] // Workaround for https://github.com/dotnet/runtime/issues/131811
     public static extern Vector128<long> AddVector128Ls(Vector128<long>* pValues, int count);
 
     [DllImport(nameof(GenericsNative))]
+    [UnsupportedOSPlatform("browser")] // Workaround for https://github.com/dotnet/runtime/issues/131811
+    [UnsupportedOSPlatform("wasi")] // Workaround for https://github.com/dotnet/runtime/issues/131811
     public static extern Vector128<long> AddVector128Ls([MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] Vector128<long>[] pValues, int count);
 
     [DllImport(nameof(GenericsNative))]
+    [UnsupportedOSPlatform("browser")] // Workaround for https://github.com/dotnet/runtime/issues/131811
+    [UnsupportedOSPlatform("wasi")] // Workaround for https://github.com/dotnet/runtime/issues/131811
     public static extern Vector128<long> AddVector128Ls(in Vector128<long> pValues, int count);
 }
 
-unsafe partial class GenericsTest
+public unsafe partial class GenericsTest
 {
-    private static void TestVector128L()
+    [Fact]
+    public static void TestVector128L()
     {
         Assert.Throws<MarshalDirectiveException>(() => GenericsNative.GetVector128L(1L, 2L));
 
         Vector128<long> value2;
         GenericsNative.GetVector128LOut(1L, 2L, &value2);
-        Assert.AreEqual(value2.GetElement(0), 1L);
-        Assert.AreEqual(value2.GetElement(1), 2L);
+        Assert.Equal(1L, value2.GetElement(0));
+        Assert.Equal(2L, value2.GetElement(1));
 
         Assert.Throws<MarshalDirectiveException>(() => GenericsNative.GetVector128LOut(1L, 2L, out Vector128<long> value3));
 
         Vector128<long>* value4 = GenericsNative.GetVector128LPtr(1L, 2L);
-        Assert.AreEqual(value4->GetElement(0), 1L);
-        Assert.AreEqual(value4->GetElement(1), 2L);
+        Assert.Equal(1L, value4->GetElement(0));
+        Assert.Equal(2L, value4->GetElement(1));
 
         Assert.Throws<MarshalDirectiveException>(() => GenericsNative.GetVector128LRef(1L, 2L));
 
